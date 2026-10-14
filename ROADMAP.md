@@ -10,7 +10,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 
 ## Phase 1: Spark (v0.1)
 - [x] Ledger: hash chain, per-subject encryption, crypto-shredding, retention [62 base] (U1)
-- [ ] Event bus, projections with rebuild, replay (U1)
+- [x] Event bus, projections with rebuild, replay (U1)
 - [ ] Event type registry, data classes, risk tiers, reversibility classes (U19)
 - [ ] Ollama client by tier, streaming, timing (U3)
 - [ ] Reflex layer: volume, mute, open app, stop, undo, time (U2)
