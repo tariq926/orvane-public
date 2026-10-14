@@ -8,6 +8,7 @@ dependencies = [
   "cryptography>=43",  # Apache-2.0 OR BSD-3-Clause: Ledger AEAD (ADR 0002)
   "keyring>=25",       # MIT: OS keychain for the Ledger master key (ADR 0002)
   "pydantic>=2.6",
+  "pyyaml>=6.0.1",     # MIT: strict loading of configuration and manifests (orvane.common.documents)
 ]
 
 [project.optional-dependencies]
@@ -21,6 +22,7 @@ dev = [
   "bandit>=1.7",
   "pip-audit>=2.7",
   "pre-commit>=3.7",
+  "types-PyYAML>=6",
 ]
 
 [build-system]

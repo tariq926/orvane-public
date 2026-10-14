@@ -25,6 +25,7 @@ def test_the_kernel_appends_reserved_types_without_counting_them_as_forgetting(o
     sealed = EventSpec(
         event_type="note.sealed",
         payload=Empty,
+        meta=Empty,
         data_classes=frozenset({DataClass.PUBLIC}),
         reserved=True,
     )

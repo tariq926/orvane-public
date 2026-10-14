@@ -2,7 +2,8 @@
 
 Three shapes, one per stage:
 
-- `NewEvent`: validated input at the kernel boundary (Pydantic). Holds plaintext.
+- `NewEvent`: validated input at the kernel boundary (Pydantic). Holds plaintext. An `EventDraft`
+  is the same without its actor, which an `EventWriter` stamps.
 - `SealedEvent` inside a `LedgerRecord`: what is stored and hashed. Payloads are ciphertext.
 - `OpenedEvent`: a record plus its decrypted content, or the reason the content is gone.
 """
@@ -73,29 +74,12 @@ def new_key_id() -> KeyId:
     return KeyId(f"key_{secrets.token_hex(_ID_BYTES)}")
 
 
-class NewEvent(BaseModel):
-    """An event offered to the Ledger, validated before anything is written.
-
-    `payload` and `undo` are encrypted. `meta` is stored in plaintext and covered by the hash, so
-    it must hold only structural facts (tool name, risk tier, counts), never user content.
-
-    Attributes:
-        session: The session this event belongs to.
-        actor: Who caused the event.
-        type: Dotted lowercase event type, such as `action.executed`.
-        data_class: Sensitivity of the payload; decides key lifetime.
-        payload: The private content of the event.
-        meta: Plaintext structural metadata.
-        caused_by: The event that led to this one, if any.
-        taint: Untrusted sources that influenced this event.
-        undo: The compensating action, for events that can be undone.
-        subject: What the payload is forgotten with; `None` means the session.
-    """
+class _EventContent(BaseModel):
+    """The fields shared by `EventDraft` and `NewEvent`; documented on `EventDraft`."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     session: Identifier
-    actor: Actor
     type: EventType
     data_class: DataClass
     payload: JsonValue
@@ -109,6 +93,48 @@ class NewEvent(BaseModel):
     def effective_subject(self) -> SubjectId:
         """The subject whose key encrypts this event."""
         return SubjectId(self.subject if self.subject is not None else self.session)
+
+
+class EventDraft(_EventContent):
+    """An event without an author, for components that append through an `EventWriter`.
+
+    The writer stamps the actor it is bound to, so a component cannot attribute an event to anyone
+    else (ADR 0005).
+
+    `payload` and `undo` are encrypted. `meta` is stored in plaintext and covered by the hash, so
+    it must hold only structural facts (tool name, risk tier, counts), never user content.
+
+    Attributes:
+        session: The session this event belongs to.
+        type: Dotted lowercase event type, such as `action.executed`.
+        data_class: Sensitivity of the payload; decides key lifetime.
+        payload: The private content of the event.
+        meta: Plaintext structural metadata.
+        caused_by: The event that led to this one, if any.
+        taint: Untrusted sources that influenced this event.
+        undo: The compensating action, for events that can be undone.
+        subject: What the payload is forgotten with; `None` means the session.
+    """
+
+    def attributed_to(self, actor: str) -> NewEvent:
+        """Return this draft as an event caused by `actor`.
+
+        Raises:
+            pydantic.ValidationError: If `actor` is not a valid actor.
+        """
+        return NewEvent.model_validate({**dict(self), "actor": actor})
+
+
+class NewEvent(_EventContent):
+    """An event offered to the Ledger, validated before anything is written.
+
+    Attributes:
+        actor: Who caused the event: `user`, `system`, `model:<tier>`, `skill:<name>`,
+            `channel:<name>` or `agent:mcp:<client>`. Every other field is described on
+            `EventDraft`.
+    """
+
+    actor: Actor
 
 
 @dataclass(frozen=True, slots=True)

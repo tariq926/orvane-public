@@ -42,7 +42,7 @@ from orvane.kernel.event_types import (
 )
 from orvane.kernel.events import REDACTION_EVENT_TYPE, NewEvent, Revealed, SessionId, SubjectId
 from orvane.kernel.ledger import Ledger
-from orvane.kernel.registry import EventRegistry, EventSpec
+from orvane.kernel.registry import REDACTION_SPEC, EventRegistry, EventSpec
 
 PRIVATE_TEXT = "the launch code is 0000"
 
@@ -73,7 +73,7 @@ NOTE = EventSpec(
     data_classes=frozenset({DataClass.PERSONAL, DataClass.SENSITIVE}),
 )
 PING = EventSpec(
-    event_type="note.pinged", payload=Empty, data_classes=frozenset({DataClass.PUBLIC})
+    event_type="note.pinged", payload=Empty, meta=Empty, data_classes=frozenset({DataClass.PUBLIC})
 )
 
 REGISTRY = EventRegistry([NOTE, PING])
@@ -133,6 +133,7 @@ def test_kernel_types_cannot_be_redefined():
                 EventSpec(
                     event_type="redaction",
                     payload=Empty,
+                    meta=Empty,
                     data_classes=frozenset({DataClass.PUBLIC}),
                 )
             ]
@@ -142,12 +143,14 @@ def test_kernel_types_cannot_be_redefined():
 @pytest.mark.parametrize("name", ["Note.Created", "note..created", "note.", "", "note created"])
 def test_spec_types_must_be_dotted_lowercase_names(name):
     with pytest.raises(ValueError, match="event type"):
-        EventSpec(event_type=name, payload=Empty, data_classes=frozenset({DataClass.PUBLIC}))
+        EventSpec(
+            event_type=name, payload=Empty, meta=Empty, data_classes=frozenset({DataClass.PUBLIC})
+        )
 
 
 def test_a_spec_must_allow_some_data_class():
     with pytest.raises(ValueError, match="data class"):
-        EventSpec(event_type="note.created", payload=Empty, data_classes=frozenset())
+        EventSpec(event_type="note.created", payload=Empty, meta=Empty, data_classes=frozenset())
 
 
 def test_no_spec_may_allow_secret_data():
@@ -155,6 +158,7 @@ def test_no_spec_may_allow_secret_data():
         EventSpec(
             event_type="note.created",
             payload=Empty,
+            meta=Empty,
             data_classes=frozenset({DataClass.PERSONAL, DataClass.SECRET}),
         )
 
@@ -298,6 +302,7 @@ def test_schema_validators_that_raise_unexpectedly_refuse_the_event_without_quot
             EventSpec(
                 event_type="note.prickly",
                 payload=Prickly,
+                meta=Empty,
                 data_classes=frozenset({DataClass.PERSONAL}),
             )
         ]
@@ -324,6 +329,7 @@ def test_schemas_whose_serializer_fails_refuse_the_event_without_quoting_it():
             EventSpec(
                 event_type="note.broken",
                 payload=BrokenSerializer,
+                meta=Empty,
                 data_classes=frozenset({DataClass.PERSONAL}),
             )
         ]
@@ -373,6 +379,7 @@ def test_actor_patterns_must_be_valid_regular_expressions():
         EventSpec(
             event_type="note.created",
             payload=Empty,
+            meta=Empty,
             data_classes=frozenset({DataClass.PUBLIC}),
             actors="model:(",
         )
@@ -386,6 +393,39 @@ def test_parsing_a_malformed_payload_fails_without_quoting_it():
     with pytest.raises(EventSchemaError) as caught:
         NOTE.parse_payload({"text": PRIVATE_TEXT, "more": PRIVATE_TEXT})
     assert_quotes_no_content(caught.value)
+
+
+def test_metadata_parses_into_its_typed_model():
+    assert NOTE.parse_meta({"chars": 2}) == NoteMeta(chars=2)
+
+
+def test_parsing_malformed_metadata_fails_without_quoting_it():
+    with pytest.raises(EventSchemaError) as caught:
+        NOTE.parse_meta({"chars": PRIVATE_TEXT})
+    assert caught.value.part is EventPart.META
+    assert_quotes_no_content(caught.value)
+
+
+def test_parsing_metadata_json_cannot_represent_fails_cleanly():
+    with pytest.raises(EventSchemaError) as caught:
+        NOTE.parse_meta({"chars": float("nan")})
+    assert caught.value.codes == ("not_canonical_json",)
+
+
+def test_parse_meta_validates_strictly_as_stored():
+    with pytest.raises(EventSchemaError) as caught:
+        NOTE.parse_meta({"chars": True})
+    assert caught.value.codes == ("int_type",)
+
+
+def test_stored_redaction_metadata_parses_into_its_model(notes_ledger):
+    notes_ledger.append(note(session="ses_x"))
+    receipt = notes_ledger.forget_subject(
+        SubjectId("ses_x"), session=SessionId("ses_admin"), actor="user"
+    )
+    meta = REDACTION_SPEC.parse_meta(receipt.record.event.meta)
+    assert meta.scope is RedactionScope.SUBJECT
+    assert meta.keys_shredded == 1
 
 
 def test_kernel_events_are_validated_too():
@@ -502,6 +542,7 @@ def test_the_ledger_records_retention_with_well_formed_redactions(notes_ledger, 
 SEALED = EventSpec(
     event_type="note.sealed",
     payload=Empty,
+    meta=Empty,
     data_classes=frozenset({DataClass.PUBLIC}),
     reserved=True,
 )
@@ -600,6 +641,7 @@ REWRITING = EventRegistry(
         EventSpec(
             event_type="note.measured",
             payload=Measured,
+            meta=Empty,
             data_classes=frozenset({DataClass.PERSONAL}),
         ),
     ]
@@ -658,6 +700,7 @@ def test_booleans_turned_into_numbers_count_as_rewrites():
             EventSpec(
                 event_type="note.flagged",
                 payload=Flagged,
+                meta=Empty,
                 data_classes=frozenset({DataClass.PERSONAL}),
             )
         ]

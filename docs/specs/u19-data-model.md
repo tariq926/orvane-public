@@ -67,7 +67,8 @@ Key decisions (ADR 0004):
   back to exactly what was offered (`rewritten_by_schema` otherwise).
 - **Actors:** a spec may restrict who its type is attributed to. `model.call` admits only
   `model:<tier>`, because replay feeds recorded responses back to the planner as model output.
-  The actor is declared by the writer, so this catches mistaken attribution, not forgery.
+  Components append through an `EventWriter` bound to their principal, so the actor is not theirs
+  to choose (U19b, ADR 0005).
 - **Reserved types** are declared by their spec (`reserved=True`); `redaction` is the only one
   today.
 - **Schema evolution:** compatible changes add optional fields with defaults; incompatible changes
@@ -88,9 +89,8 @@ Key decisions (ADR 0004):
 2. **New sinks:** none.
 3. **Worst hijacked action:** a component could write malformed or misattributed events, such as
    a model response recorded under a skill. The registry refuses unknown shapes and actors a type
-   does not admit, and reserved types still need `append_reserved`. Code that can call
-   `Ledger.append` can still claim any actor; binding writers to authenticated principals is a
-   follow-up for the policy layer (U8).
+   does not admit, and reserved types still need `append_reserved`. Attribution is enforced by
+   handing components an `EventWriter` rather than the Ledger (U19b, ADR 0005).
 4. **Data leaving the machine:** none.
 5. **Undo / forgetting:** unchanged; `redaction` metadata is now schema-checked.
 
@@ -118,8 +118,6 @@ Key decisions (ADR 0004):
 
 ## Follow-ups
 
-- Tool manifests (tools increment): parse with a JSON/YAML loader that rejects duplicate keys, so
-  a repeated `risk` cannot override the first; embed `ActionSafety`; add `action.*` specs.
-- Typed metadata parsing (`parse_meta`) when the first reader needs it.
-- Bind writers to authenticated principals (U8), so an actor such as `model:<tier>` cannot be
-  claimed by other code holding the Ledger; until then, actor rules catch mistakes only.
+All resolved in `docs/specs/u19-follow-ups.md` (U19b): a strict document loader that rejects
+duplicate keys for manifests and configuration, typed `parse_meta`, and writers bound to their
+principal. `action.*` specs arrive with the tools increment.

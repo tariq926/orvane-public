@@ -26,3 +26,10 @@
   declared, because plaintext meta can never be shredded. Kernel events get typed schemas
   (`RedactionMeta`, `ModelCall`) pinned by golden fixtures. `Ledger` now requires `registry=`.
   Spec `docs/specs/u19-data-model.md`; ADR 0004.
+- U19 follow-ups: `orvane.common.documents` loads configuration and manifests as plain JSON
+  through PyYAML's safe loader, refusing duplicate and merge keys, non-text keys, non-JSON values,
+  several documents, oversized text, deep nesting and alias bombs, with content-free errors.
+  Components append through an `EventWriter` bound to their principal; an `EventDraft` has no
+  actor, so attribution is fixed by wiring (ADR 0005). `EventSpec` is generic over its metadata
+  model, declares `meta` explicitly and offers `parse_meta`. Adds the `pyyaml` dependency (MIT).
+  Spec `docs/specs/u19-follow-ups.md`.

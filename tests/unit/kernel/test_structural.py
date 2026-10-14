@@ -188,6 +188,7 @@ def test_payload_and_undo_schemas_may_hold_free_text_because_they_are_encrypted(
     EventSpec(
         event_type="note.created",
         payload=FreeString,
+        meta=Empty,
         undo=FreeString,
         data_classes=frozenset({DataClass.PUBLIC}),
     )

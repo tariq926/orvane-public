@@ -11,7 +11,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final, Generic, TypeVar
+from typing import Final, Generic, TypeAlias, TypeVar
 
 from pydantic import BaseModel, JsonValue, PydanticUserError, ValidationError
 
@@ -31,6 +31,7 @@ from orvane.kernel.events import EVENT_TYPE_PATTERN, REDACTION_EVENT_TYPE, NewEv
 from orvane.kernel.structural import VALIDATOR_LOCATION_PREFIX, free_text_location
 
 P_co = TypeVar("P_co", bound=BaseModel, covariant=True)
+M_co = TypeVar("M_co", bound=BaseModel, covariant=True)
 M = TypeVar("M", bound=BaseModel)
 
 _UNEXPECTED: Final = ("unexpected",)
@@ -47,28 +48,29 @@ _REWRITTEN: Final = ("rewritten_by_schema",)
 
 
 @dataclass(frozen=True, slots=True)
-class EventSpec(Generic[P_co]):
+class EventSpec(Generic[P_co, M_co]):
     """The declared shape of one event type.
 
     Attributes:
         event_type: The dotted lowercase type name.
         payload: Schema of the encrypted payload.
         data_classes: The data classes events of this type may carry. Never Secret.
-        meta: Schema of the plaintext metadata; `Empty` when the type has none. It may accept
-            only structure, never free text, because metadata can never be shredded.
+        meta: Schema of the plaintext metadata; `Empty` when the type has none. Required, so
+            every type states what it leaves unencrypted. It may accept only structure, never
+            free text, because metadata can never be shredded.
         undo: Schema of the encrypted compensating action, or `None` if the type has none. An
             event of a type with an undo schema may still omit its undo.
         actors: Regular expression the whole actor must match, or `None` to allow any actor.
             Catches events attributed to the wrong source, such as model output recorded by a
-            skill. The actor is declared by the writer, so this guards against mistakes, not
-            forgery; binding writers to authenticated principals is the policy layer's job (U8).
+            skill. Against forgery it relies on components appending through an `EventWriter`
+            bound to their principal (ADR 0005).
         reserved: Whether only the kernel may write this type, through `append_reserved`.
     """
 
     event_type: str
     payload: type[P_co]
     data_classes: frozenset[DataClass]
-    meta: type[BaseModel] = Empty
+    meta: type[M_co]
     undo: type[BaseModel] | None = None
     actors: str | None = None
     reserved: bool = False
@@ -119,6 +121,18 @@ class EventSpec(Generic[P_co]):
         except (ValueError, TypeError):
             raise EventSchemaError(self.event_type, EventPart.PAYLOAD, _NOT_CANONICAL) from None
         return _parse(self.payload, encoded, self.event_type, EventPart.PAYLOAD)
+
+    def parse_meta(self, meta: Mapping[str, JsonValue]) -> M_co:
+        """Return `meta`, as read back from the Ledger, as this type's metadata model.
+
+        Raises:
+            EventSchemaError: If it does not match the schema.
+        """
+        try:
+            encoded = canonical_json(dict(meta))
+        except (ValueError, TypeError):
+            raise EventSchemaError(self.event_type, EventPart.META, _NOT_CANONICAL) from None
+        return _parse(self.meta, encoded, self.event_type, EventPart.META)
 
 
 def _parse(model: type[M], encoded: bytes, event_type: str, part: EventPart) -> M:
@@ -171,7 +185,7 @@ def _same_json(left: object, right: object) -> bool:
     return (numbers or type(left) is type(right)) and left == right
 
 
-REDACTION_SPEC: Final[EventSpec[Empty]] = EventSpec(
+REDACTION_SPEC: Final[EventSpec[Empty, RedactionMeta]] = EventSpec(
     event_type=REDACTION_EVENT_TYPE,
     payload=Empty,
     meta=RedactionMeta,
@@ -180,41 +194,45 @@ REDACTION_SPEC: Final[EventSpec[Empty]] = EventSpec(
 )
 """A record that keys were shredded. Reserved, so callers cannot forge deletion records."""
 
-MODEL_CALL_SPEC: Final[EventSpec[ModelCall]] = EventSpec(
+MODEL_CALL_SPEC: Final[EventSpec[ModelCall, Empty]] = EventSpec(
     event_type=MODEL_CALL_EVENT_TYPE,
     payload=ModelCall,
+    meta=Empty,
     data_classes=frozenset({DataClass.PUBLIC, DataClass.PERSONAL, DataClass.SENSITIVE}),
     actors=r"model:[a-z0-9_.-]+",
 )
 """One model request and response, recorded for replay. Attributed only to model tiers, because
 replay feeds recorded responses back to the planner as model output."""
 
-KERNEL_EVENT_SPECS: Final[tuple[EventSpec[BaseModel], ...]] = (REDACTION_SPEC, MODEL_CALL_SPEC)
+AnyEventSpec: TypeAlias = EventSpec[BaseModel, BaseModel]
+"""A spec of any event type, as the registry holds them."""
+
+KERNEL_EVENT_SPECS: Final[tuple[AnyEventSpec, ...]] = (REDACTION_SPEC, MODEL_CALL_SPEC)
 """Events defined by the kernel; part of every registry."""
 
 
 class EventRegistry:
     """Every event type the Ledger may store, and how each must look."""
 
-    def __init__(self, specs: Iterable[EventSpec[BaseModel]] = ()) -> None:
+    def __init__(self, specs: Iterable[AnyEventSpec] = ()) -> None:
         """Combine `specs` with the kernel's own.
 
         Raises:
             ValueError: If two specs declare the same type, including a kernel type.
         """
-        by_type: dict[str, EventSpec[BaseModel]] = {}
+        by_type: dict[str, AnyEventSpec] = {}
         for spec in (*KERNEL_EVENT_SPECS, *specs):
             if spec.event_type in by_type:
                 raise ValueError(f"event type {spec.event_type} is registered twice")
             by_type[spec.event_type] = spec
-        self._specs: Mapping[str, EventSpec[BaseModel]] = MappingProxyType(by_type)
+        self._specs: Mapping[str, AnyEventSpec] = MappingProxyType(by_type)
 
     @property
     def types(self) -> frozenset[str]:
         """Every registered event type."""
         return frozenset(self._specs)
 
-    def spec(self, event_type: str) -> EventSpec[BaseModel]:
+    def spec(self, event_type: str) -> AnyEventSpec:
         """Return the spec of `event_type`.
 
         Raises:
@@ -225,7 +243,7 @@ class EventRegistry:
         except KeyError:
             raise UnknownEventTypeError(f"event type {event_type} is not registered") from None
 
-    def spec_for(self, event: NewEvent) -> EventSpec[BaseModel]:
+    def spec_for(self, event: NewEvent) -> AnyEventSpec:
         """Return the spec of `event`'s type, refusing Secret data first.
 
         Secret data is refused whatever the type, so its refusal never depends on which specs
