@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, RootModel, StringConstrai
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.event_types import Empty, RedactionMeta
 from orvane.kernel.registry import EventSpec
-from orvane.kernel.structural import free_text_location
+from orvane.kernel.structural import free_text_location, is_anchored
 
 Token = Annotated[str, StringConstraints(pattern=r"^[a-z.]{1,32}$")]
 STRICT = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -179,3 +179,50 @@ def test_payload_and_undo_schemas_may_hold_free_text_because_they_are_encrypted(
         undo=FreeString,
         data_classes=frozenset({DataClass.PUBLIC}),
     )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"^[a-z]+$",
+        r"\A[a-z]+\z",
+        r"^[a-z]+\Z",
+        r"^(a|b)$",
+        r"^[|]$",
+        r"^[]|]$",
+        r"^[^|]$",
+        r"^[^]|]$",
+        r"^\|$",
+        r"^$",
+    ],
+)
+def test_patterns_that_must_match_the_whole_string_are_anchored(pattern):
+    assert is_anchored(pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"[a-z]",
+        r"^[a-z]+",
+        r"[a-z]+$",
+        r"^a|b$",
+        r"^(a)|(b)$",
+        r"(?m)^[a-z]+$",
+        r"^[a-z]+\$",
+        r"^[a-z]+\\z",
+        r"",
+    ],
+)
+def test_patterns_that_could_match_inside_free_text_are_not_anchored(pattern):
+    assert not is_anchored(pattern)
+
+
+class Unanchored(BaseModel):
+    model_config = STRICT
+
+    tool: Annotated[str, StringConstraints(pattern=r"[a-z]")]
+
+
+def test_unanchored_patterns_count_as_free_text():
+    assert free_text_location(Unanchored) == "#/properties/tool"

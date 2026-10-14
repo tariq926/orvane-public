@@ -19,6 +19,8 @@ schemas that are versioned and evolve compatibly (`.cursor/rules/30-ledger.mdc`)
   strict JSON mode, on the exact bytes that are then stored.
 - Metadata schemas must be structural: they are refused if they could hold free text, because
   plaintext metadata can never be forgotten by shredding keys.
+- A schema must accept each part unchanged: the Ledger stores what was offered, so an event a
+  schema accepts only by rewriting it is refused.
 - The `Ledger` requires an `EventRegistry` and validates every append, kernel events included,
   before encrypting. Unknown types are refused (deny by default).
 - Each layer contributes the specs of the events it owns; the kernel's own (`redaction`,

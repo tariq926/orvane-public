@@ -1,7 +1,8 @@
-"""An event's parts as the exact bytes the Ledger stores.
+"""An event's parts as the exact bytes the Ledger validates and stores.
 
-The registry validates these bytes and the transaction encrypts the same ones, so what was checked
-is exactly what is stored, and each part is encoded once.
+The registry validates these bytes and the transaction encrypts the same payload and undo bytes,
+so what was checked is exactly what is stored. Metadata stays a plaintext dict in the record; the
+hash chain encodes it with the same canonical encoder, so it is the same bytes.
 """
 
 from __future__ import annotations
@@ -22,16 +23,14 @@ MAX_META_BYTES: Final = 16 << 10
 
 @dataclass(frozen=True, slots=True)
 class EncodedEvent:
-    """An event and the canonical JSON encoding of each part.
+    """The canonical JSON encoding of each part of an event.
 
     Attributes:
-        event: The event as offered.
         payload: Encoded payload.
         meta: Encoded metadata.
         undo: Encoded undo record, or `None` when the event has none.
     """
 
-    event: NewEvent
     payload: bytes
     meta: bytes
     undo: bytes | None
@@ -46,7 +45,6 @@ def encode_event(event: NewEvent) -> EncodedEvent:
             is not chained.
     """
     return EncodedEvent(
-        event=event,
         payload=_encode(event.payload, "payload", MAX_PAYLOAD_BYTES),
         meta=_encode(event.meta, "meta", MAX_META_BYTES),
         undo=None if event.undo is None else _encode(event.undo, "undo", MAX_PAYLOAD_BYTES),

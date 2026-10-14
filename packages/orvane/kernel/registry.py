@@ -15,7 +15,7 @@ from typing import Final, Generic, TypeVar
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from orvane.kernel.canonical import canonical_json
+from orvane.kernel.canonical import canonical_json, decode_json
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.encoded import EncodedEvent, encode_event
 from orvane.kernel.errors import (
@@ -42,6 +42,9 @@ _NOT_CANONICAL: Final = ("not_canonical_json",)
 _VALIDATOR_FAILED: Final = ("validator_failed",)
 """Error code for a schema validator that raised something other than a validation error."""
 
+_REWRITTEN: Final = ("rewritten_by_schema",)
+"""Error code for a schema that accepted a value only by changing it."""
+
 
 @dataclass(frozen=True, slots=True)
 class EventSpec(Generic[P_co]):
@@ -56,8 +59,9 @@ class EventSpec(Generic[P_co]):
         undo: Schema of the encrypted compensating action, or `None` if the type has none. An
             event of a type with an undo schema may still omit its undo.
         actors: Regular expression the whole actor must match, or `None` to allow any actor.
-            Stops components from writing events that others trust as coming from a given
-            source, such as model output.
+            Catches events attributed to the wrong source, such as model output recorded by a
+            skill. The actor is declared by the writer, so this guards against mistakes, not
+            forgery; binding writers to authenticated principals is the policy layer's job (U8).
         reserved: Whether only the kernel may write this type, through `append_reserved`.
     """
 
@@ -119,9 +123,26 @@ def _parse(model: type[M], encoded: bytes, event_type: str, part: EventPart) -> 
         codes = tuple(dict.fromkeys(str(error["type"]) for error in err.errors()))
         raise EventSchemaError(event_type, part, codes) from None
     except Exception:  # noqa: BLE001
-        # Pydantic passes on anything but ValueError raised inside a schema's own validators, and
-        # such an exception may quote the content; the event is refused all the same.
+        # Pydantic converts only ValueError and AssertionError raised inside a schema's own
+        # validators; anything else may quote the content, and the event is refused all the same.
         raise EventSchemaError(event_type, part, _VALIDATOR_FAILED) from None
+
+
+def _check_part(model: type[BaseModel], encoded: bytes, event_type: str, part: EventPart) -> None:
+    """Validate a part and require that the schema accepted it unchanged.
+
+    The Ledger stores what was offered, not what the schema produced, so a schema that drops,
+    rewrites or ignores input (a before-validator, `extra="ignore"`) would let unvalidated values
+    through. Such events are refused instead.
+    """
+    parsed = _parse(model, encoded, event_type, part)
+    try:
+        dumped = parsed.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    except Exception:  # noqa: BLE001
+        # A custom serializer failed; its error may quote the content.
+        raise EventSchemaError(event_type, part, _VALIDATOR_FAILED) from None
+    if dumped != decode_json(encoded):
+        raise EventSchemaError(event_type, part, _REWRITTEN)
 
 
 REDACTION_SPEC: Final[EventSpec[Empty]] = EventSpec(
@@ -139,7 +160,7 @@ MODEL_CALL_SPEC: Final[EventSpec[ModelCall]] = EventSpec(
     data_classes=frozenset({DataClass.PUBLIC, DataClass.PERSONAL, DataClass.SENSITIVE}),
     actors=r"model:[a-z0-9_.-]+",
 )
-"""One model request and response, recorded for replay. Only model tiers may write it, because
+"""One model request and response, recorded for replay. Attributed only to model tiers, because
 replay feeds recorded responses back to the planner as model output."""
 
 KERNEL_EVENT_SPECS: Final[tuple[EventSpec[BaseModel], ...]] = (REDACTION_SPEC, MODEL_CALL_SPEC)
@@ -198,7 +219,8 @@ class EventRegistry:
         Cheap checks run first, and the size limits before any schema is parsed.
 
         Returns:
-            The event's parts encoded exactly as validated; store these bytes and no others.
+            The event's parts encoded exactly as validated. Encrypt these payload and undo bytes;
+            the stored `meta` dict encodes canonically to the validated `meta` bytes.
 
         Raises:
             SecretDataRefusedError: For Secret data.
@@ -216,10 +238,10 @@ class EventRegistry:
                 f"{spec.event_type} may not carry {event.data_class.value} data"
             )
         encoded = encode_event(event)
-        _parse(spec.payload, encoded.payload, spec.event_type, EventPart.PAYLOAD)
-        _parse(spec.meta, encoded.meta, spec.event_type, EventPart.META)
+        _check_part(spec.payload, encoded.payload, spec.event_type, EventPart.PAYLOAD)
+        _check_part(spec.meta, encoded.meta, spec.event_type, EventPart.META)
         if encoded.undo is not None:
             if spec.undo is None:
                 raise EventSchemaError(spec.event_type, EventPart.UNDO, _UNEXPECTED)
-            _parse(spec.undo, encoded.undo, spec.event_type, EventPart.UNDO)
+            _check_part(spec.undo, encoded.undo, spec.event_type, EventPart.UNDO)
         return encoded

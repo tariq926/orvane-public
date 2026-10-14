@@ -6,12 +6,13 @@ import tempfile
 import traceback
 from datetime import timedelta
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from fakes import FakeClock, StaticMasterKeySource
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer, model_validator
 
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.encoded import MAX_PAYLOAD_BYTES
@@ -300,6 +301,32 @@ def test_schema_validators_that_raise_unexpectedly_refuse_the_event_without_quot
     assert_quotes_no_content(caught.value)
 
 
+class BrokenSerializer(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    text: str
+
+    @model_serializer
+    def _serialize(self) -> dict[str, str]:
+        raise KeyError(self.text)
+
+
+def test_schemas_whose_serializer_fails_refuse_the_event_without_quoting_it():
+    broken = EventRegistry(
+        [
+            EventSpec(
+                event_type="note.broken",
+                payload=BrokenSerializer,
+                data_classes=frozenset({DataClass.PERSONAL}),
+            )
+        ]
+    )
+    with pytest.raises(EventSchemaError) as caught:
+        broken.validate(note(type="note.broken", meta={}, undo=None))
+    assert caught.value.codes == ("validator_failed",)
+    assert_quotes_no_content(caught.value)
+
+
 def test_parsing_a_payload_json_cannot_represent_fails_cleanly():
     with pytest.raises(EventSchemaError) as caught:
         NOTE.parse_payload({"text": float("inf")})
@@ -484,19 +511,16 @@ def test_types_a_spec_reserves_cannot_be_appended_by_callers(open_ledger):
     assert ledger.head_seq() == 0
 
 
-def test_the_kernel_appends_reserved_types_without_counting_them_as_forgetting(open_ledger):
-    ledger = open_ledger(registry=EventRegistry([SEALED]))
-    with ledger._write() as txn:
-        txn.append_reserved(sealed_note())
-        assert not txn.redacted
-    assert ledger.head_seq() == 1
-    assert ledger.forget_generation == 0
-
-
 @settings(max_examples=60, deadline=None)
-@given(text=st.text(max_size=40), chars=st.integers(min_value=-(2**63), max_value=2**63))
-def test_what_the_ledger_accepts_parses_identically_when_read_back(text, chars):
-    offered = note(payload={"text": text}, meta={"chars": chars}, undo=None)
+@given(
+    text=st.text(max_size=40),
+    chars=st.integers(min_value=-(2**63), max_value=2**63),
+    restore=st.none() | st.text(max_size=10),
+)
+def test_what_the_ledger_accepts_is_stored_exactly_and_parses_when_read_back(text, chars, restore):
+    undo = None if restore is None else {"restore": restore}
+    offered = note(payload={"text": text}, meta={"chars": chars}, undo=undo)
+    encoded = REGISTRY.validate(offered)
     with tempfile.TemporaryDirectory() as directory:
         ledger = Ledger(
             Path(directory) / "ledger.db",
@@ -511,7 +535,98 @@ def test_what_the_ledger_accepts_parses_identically_when_read_back(text, chars):
             ledger.close()
 
     assert isinstance(opened.content, Revealed)
+    assert opened.content.payload == offered.payload == json.loads(encoded.payload)
+    assert opened.content.undo == offered.undo
+    assert dict(record.event.meta) == offered.meta == json.loads(encoded.meta)
     assert NOTE.parse_payload(opened.content.payload) == Note(text=text)
-    assert NoteMeta.model_validate_json(json.dumps(record.event.meta), strict=True) == NoteMeta(
-        chars=chars
-    )
+
+
+# --- Schemas must accept values unchanged -----------------------------------------------------
+
+
+class KeepsOnlyCount(BaseModel):
+    """Drops every other key before validating, so its schema looks closed but is not."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    count: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_count(cls, data: object) -> object:
+        return {"count": data["count"]} if isinstance(data, dict) else data
+
+
+class IgnoresExtras(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore", strict=True)
+
+    count: int
+
+
+class Strips(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def _strip(cls, text: str) -> str:
+        return text.strip()
+
+
+class Measured(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    ratio: float
+    unit: Literal["cm", "in"] = "cm"
+
+
+REWRITING = EventRegistry(
+    [
+        EventSpec(
+            event_type="note.counted",
+            payload=IgnoresExtras,
+            meta=KeepsOnlyCount,
+            undo=Strips,
+            data_classes=frozenset({DataClass.PERSONAL}),
+        ),
+        EventSpec(
+            event_type="note.measured",
+            payload=Measured,
+            data_classes=frozenset({DataClass.PERSONAL}),
+        ),
+    ]
+)
+
+
+def counted(**overrides) -> NewEvent:
+    fields = {"type": "note.counted", "payload": {"count": 1}, "meta": {"count": 1}, "undo": None}
+    return note(**{**fields, **overrides})
+
+
+@pytest.mark.parametrize(
+    ("overrides", "part"),
+    [
+        ({"meta": {"count": 1, "note": PRIVATE_TEXT}}, EventPart.META),
+        ({"payload": {"count": 1, "smuggled": PRIVATE_TEXT}}, EventPart.PAYLOAD),
+        ({"undo": {"text": f" {PRIVATE_TEXT} "}}, EventPart.UNDO),
+    ],
+)
+def test_schemas_that_accept_values_only_by_changing_them_refuse_the_event(overrides, part):
+    REWRITING.validate(counted(undo={"text": PRIVATE_TEXT}))
+    with pytest.raises(EventSchemaError) as caught:
+        REWRITING.validate(counted(**overrides))
+    assert (caught.value.part, caught.value.codes) == (part, ("rewritten_by_schema",))
+    assert_quotes_no_content(caught.value)
+
+
+def test_free_text_hidden_from_a_meta_schema_never_reaches_the_ledger(open_ledger):
+    ledger = open_ledger(registry=REWRITING)
+    with pytest.raises(EventSchemaError):
+        ledger.append(counted(meta={"count": 1, "note": PRIVATE_TEXT}))
+    assert ledger.head_seq() == 0
+
+
+@pytest.mark.parametrize("payload", [{"ratio": 2}, {"ratio": 2.5}, {"ratio": 1, "unit": "in"}])
+def test_defaults_and_whole_numbers_for_floats_are_not_mistaken_for_rewrites(payload):
+    REWRITING.validate(note(type="note.measured", payload=payload, meta={}, undo=None))

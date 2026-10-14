@@ -1,17 +1,25 @@
-"""Proof that a metadata schema cannot hold free text (ADR 0004).
+r"""Proof that a metadata schema cannot hold free text (ADR 0004).
 
 An event's `meta` is stored in plaintext and covered by the hash chain, so unlike the payload it
 can never be shredded. User content that slipped into it could never be forgotten (AGENTS.md
 invariant 4). Metadata schemas are therefore checked when they are registered: every value they
-accept must be a number, a boolean, null, a member of a closed set, or a string constrained by a
-pattern, and every object key must be declared or pattern-constrained.
+accept must be a number, a boolean, null, a member of a closed set, or a string constrained by an
+anchored pattern, and every object key must be declared or pattern-constrained.
 
-This is a guard against mistakes, not against a hostile spec author: a pattern such as `.*` still
-admits free text, and choosing patterns that admit only structure is the author's responsibility.
+A pattern counts only if it must match the whole string: it starts with `^` or `\A`, ends with
+`$`, `\z` or `\Z`, has no top-level alternation and does not switch on multi-line mode. Pydantic
+patterns search, so an unanchored `[a-z]` would accept any sentence containing a letter.
+
+This is a guard against mistakes, not against a hostile spec author. It reads the JSON schema, so
+a schema that claims constraints validation does not apply (`json_schema_extra`,
+`WithJsonSchema`) defeats it, as does a permissive pattern such as `^.*$`. Numbers always pass,
+yet can still carry identifiers such as phone numbers; keeping those out of meta is the spec
+author's responsibility.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Final
 
@@ -20,6 +28,7 @@ from pydantic import BaseModel
 _SCALAR_TYPES: Final = frozenset({"integer", "number", "boolean", "null"})
 _COMBINATORS: Final = ("anyOf", "oneOf", "allOf")
 _REF_PREFIX: Final = "#/$defs/"
+_MULTILINE_FLAG: Final = re.compile(r"\(\?[a-zA-Z-]*m")
 
 
 def free_text_location(model: type[BaseModel]) -> str | None:
@@ -57,7 +66,8 @@ class _Walker:
         if kind in _SCALAR_TYPES:
             return None
         if kind == "string":
-            return None if "pattern" in node else path
+            pattern = node.get("pattern")
+            return None if isinstance(pattern, str) and is_anchored(pattern) else path
         if kind == "array":
             return self._array_problem(node, path)
         if kind == "object":
@@ -117,3 +127,54 @@ class _Walker:
         if extra is None and "patternProperties" in node:
             return None
         return f"{path}/additionalProperties"
+
+
+def is_anchored(pattern: str) -> bool:
+    """Return whether `pattern` can only match a whole string, never a part of free text."""
+    starts = pattern.startswith(("^", "\\A"))
+    ends = (pattern.endswith("$") and not _escaped(pattern, len(pattern) - 1)) or (
+        pattern.endswith(("\\z", "\\Z")) and not _escaped(pattern, len(pattern) - 2)
+    )
+    return (
+        starts
+        and ends
+        and _MULTILINE_FLAG.search(pattern) is None
+        and not _has_top_level_alternation(pattern)
+    )
+
+
+def _escaped(pattern: str, index: int) -> bool:
+    """Return whether the character at `index` is escaped by an odd run of backslashes."""
+    backslashes = len(pattern[:index]) - len(pattern[:index].rstrip("\\"))
+    return backslashes % 2 == 1
+
+
+def _has_top_level_alternation(pattern: str) -> bool:
+    """Return whether `|` splits the whole pattern, as in `^a|b$`, where `b$` is unanchored."""
+    depth = 0
+    index = 0
+    in_class = False
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            index += 2
+            continue
+        if in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+            # A `]` right after `[` or `[^` is a literal, not the end of the class.
+            index += 1
+            if pattern[index : index + 1] == "^":
+                index += 1
+            if pattern[index : index + 1] == "]":
+                index += 1
+            continue
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and depth == 0:
+            return True
+        index += 1
+    return False

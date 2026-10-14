@@ -14,8 +14,10 @@ action is*, and makes the Ledger refuse anything outside it:
   classes the type does not allow, and actors it does not admit. Typos and ad-hoc event shapes can
   no longer reach the permanent log, and readers parse payloads with the same schemas.
 - **Metadata is structural by construction.** `meta` is stored in plaintext and can never be
-  shredded, so a spec whose metadata schema could hold free text (an unconstrained string, free
-  object keys, any JSON value, extra fields) is refused when it is declared.
+  shredded, so a spec whose metadata schema could hold free text (a string without an anchored
+  pattern, free object keys, any JSON value, extra fields) is refused when it is declared.
+- **Schemas accept values unchanged.** The Ledger stores what was offered, so an event that a
+  schema accepts only by rewriting, dropping or ignoring part of it is refused.
 - **Risk tiers 0 to 4** (blueprint 13.2): Observe, Reversible, Impactful, Destructive, Forbidden.
   *How impactful* an action is.
 - **Reversibility classes R0 to R3** (U19): Reversible, Compensable, Delayable, Irreversible.
@@ -56,13 +58,15 @@ Key decisions (ADR 0004):
   (`EventRegistry(specs)`); the kernel's are always included, so a Ledger can always record a
   redaction. Duplicate types are rejected when the registry is built.
 - **Order of checks:** Secret data first (whatever the type), then the type, reserved status,
-  actor and data class, then encoding and size limits, and only then the schemas, so an oversized
-  event is never parsed.
+  the kernel subject, actor and data class, then encoding and size limits, and only then the
+  schemas, so an oversized event is never parsed.
 - **What is validated is what is stored:** `EventRegistry.validate` returns the canonical bytes it
   validated (`EncodedEvent`), and the transaction encrypts those same bytes. Schemas are frozen
-  Pydantic models with `extra="forbid"`, validated in strict JSON mode.
-- **Actors:** a spec may restrict who writes its type. `model.call` admits only `model:<tier>`,
-  because replay feeds recorded responses back to the planner as model output.
+  Pydantic models with `extra="forbid"`, validated in strict JSON mode, and each part must dump
+  back to exactly what was offered (`rewritten_by_schema` otherwise).
+- **Actors:** a spec may restrict who its type is attributed to. `model.call` admits only
+  `model:<tier>`, because replay feeds recorded responses back to the planner as model output.
+  The actor is declared by the writer, so this catches mistaken attribution, not forgery.
 - **Reserved types** are declared by their spec (`reserved=True`); `redaction` is the only one
   today.
 - **Schema evolution:** compatible changes add optional fields with defaults; incompatible changes
@@ -81,9 +85,11 @@ Key decisions (ADR 0004):
 1. **Untrusted input:** event payloads can contain untrusted text; validation treats it as data and
    error messages never echo it.
 2. **New sinks:** none.
-3. **Worst hijacked action:** a component could try to write malformed or forged events, such as
-   a fake model response that replay would feed to the planner. The registry refuses unknown
-   shapes and actors a type does not admit, and reserved types still need `append_reserved`.
+3. **Worst hijacked action:** a component could write malformed or misattributed events, such as
+   a model response recorded under a skill. The registry refuses unknown shapes and actors a type
+   does not admit, and reserved types still need `append_reserved`. Code that can call
+   `Ledger.append` can still claim any actor; binding writers to authenticated principals is a
+   follow-up for the policy layer (U8).
 4. **Data leaving the machine:** none.
 5. **Undo / forgetting:** unchanged; `redaction` metadata is now schema-checked.
 
@@ -99,8 +105,10 @@ Key decisions (ADR 0004):
   (Ledger head unchanged); Secret refused first even for reserved, unknown or oversized events;
   spec-reserved types refused to callers and accepted from the kernel.
 - Property: whatever the Ledger accepts parses to the same model when read back.
-- Structural metadata: every way a schema can admit free text is located, including hand-written
-  schemas; payload and undo schemas are not restricted.
+- Structural metadata: every way a schema can admit free text is located, including unanchored
+  patterns and hand-written schemas; payload and undo schemas are not restricted.
+- Rewriting schemas (before-validators, `extra="ignore"`, normalizing validators, failing
+  serializers) refuse the event; defaults and whole numbers for floats are not false positives.
 - Golden fixtures for `redaction` and `model.call` validate; every kernel type has a fixture; what
   the kernel writes has the fixtures' shape. Redactions from forgetting and retention conform.
 
@@ -109,3 +117,5 @@ Key decisions (ADR 0004):
 - Tool manifests (tools increment): parse with a JSON/YAML loader that rejects duplicate keys, so
   a repeated `risk` cannot override the first; embed `ActionSafety`; add `action.*` specs.
 - Typed metadata parsing (`parse_meta`) when the first reader needs it.
+- Bind writers to authenticated principals (U8), so an actor such as `model:<tier>` cannot be
+  claimed by other code holding the Ledger; until then, actor rules catch mistakes only.
