@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Generic, TypeVar
 
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, PydanticUserError, ValidationError
 
 from orvane.kernel.canonical import canonical_json, decode_json
 from orvane.kernel.data_classes import DataClass
@@ -28,7 +28,7 @@ from orvane.kernel.errors import (
 )
 from orvane.kernel.event_types import MODEL_CALL_EVENT_TYPE, Empty, ModelCall, RedactionMeta
 from orvane.kernel.events import EVENT_TYPE_PATTERN, REDACTION_EVENT_TYPE, NewEvent
-from orvane.kernel.structural import free_text_location
+from orvane.kernel.structural import VALIDATOR_LOCATION_PREFIX, free_text_location
 
 P_co = TypeVar("P_co", bound=BaseModel, covariant=True)
 M = TypeVar("M", bound=BaseModel)
@@ -78,7 +78,7 @@ class EventSpec(Generic[P_co]):
 
         Raises:
             ValueError: If the type name or actor pattern is malformed, no data class is allowed,
-                Secret is, or the metadata schema could hold free text.
+                Secret is, or the metadata schema is incomplete or could hold free text.
         """
         if re.fullmatch(EVENT_TYPE_PATTERN, self.event_type) is None:
             raise ValueError(f"event type {self.event_type!r} is not a dotted lowercase name")
@@ -91,12 +91,21 @@ class EventSpec(Generic[P_co]):
                 re.compile(self.actors)
             except re.error:
                 raise ValueError(f"{self.event_type} actor pattern is not valid") from None
-        location = free_text_location(self.meta)
-        if location is not None:
+        try:
+            location = free_text_location(self.meta)
+        except PydanticUserError:
+            raise ValueError(f"{self.event_type} meta schema is not fully defined") from None
+        if location is None:
+            return
+        if location.startswith(VALIDATOR_LOCATION_PREFIX):
             raise ValueError(
-                f"{self.event_type} meta could hold free text at {location}; "
-                "constrain it with a pattern or a closed set, since meta is never encrypted"
+                f"{self.event_type} meta uses a {location.removeprefix(VALIDATOR_LOCATION_PREFIX)} "
+                "validator, which can accept values without checking them; meta is never encrypted"
             )
+        raise ValueError(
+            f"{self.event_type} meta could hold free text at {location}; "
+            "constrain it with an anchored pattern or a closed set, since meta is never encrypted"
+        )
 
     def parse_payload(self, payload: JsonValue) -> P_co:
         """Return `payload`, as read back from the Ledger, as this type's payload model.

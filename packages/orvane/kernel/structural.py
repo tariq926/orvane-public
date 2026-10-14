@@ -16,9 +16,10 @@ Wrap and plain validators are refused too, because they can accept a value witho
 schema at all. Before-validators are allowed: their result still goes through the schema, and the
 registry refuses any event a schema accepts only by changing it.
 
-This is a guard against mistakes, not against a hostile spec author. It reads the JSON schema, so
-a schema that claims constraints validation does not apply (`json_schema_extra`,
-`WithJsonSchema`) defeats it, as does a permissive pattern such as `^.*$`. Numbers always pass,
+This is a guard against mistakes, not against a hostile spec author. Shapes and patterns are read
+from the JSON schema and validators from the core schema, so a JSON schema that claims constraints
+validation does not apply (`json_schema_extra`, `WithJsonSchema`) defeats it, as does a
+permissive pattern such as `^.*$`. Numbers always pass,
 yet can still carry identifiers such as phone numbers; keeping those out of meta is the spec
 author's responsibility.
 """
@@ -39,6 +40,9 @@ _MODE_FLAGS: Final = re.compile(r"\(\?[a-zA-Z-]*[mx]")
 mode turns `#` into a comment that can hide alternation from the scanner."""
 _BYPASSING_VALIDATORS: Final = frozenset({"function-wrap", "function-plain"})
 
+VALIDATOR_LOCATION_PREFIX: Final = "validator:"
+"""Prefix of locations that name a validator rather than part of the JSON schema."""
+
 
 def free_text_location(model: type[BaseModel]) -> str | None:
     """Return where `model` would accept free text, or `None` if it accepts only structure.
@@ -49,7 +53,7 @@ def free_text_location(model: type[BaseModel]) -> str | None:
     """
     bypass = _bypassing_validator(model.__pydantic_core_schema__)
     if bypass is not None:
-        return f"validator:{bypass}"
+        return f"{VALIDATOR_LOCATION_PREFIX}{bypass}"
     schema = model.model_json_schema()
     definitions = schema.get("$defs", {})
     return _Walker(definitions).first_problem(schema, "#")
@@ -145,7 +149,11 @@ class _Walker:
 
 
 def _bypassing_validator(core_schema: object) -> str | None:
-    """Return the kind of the first validator in a Pydantic core schema that can skip validation."""
+    """Return the kind of the first validator in a Pydantic core schema that can skip validation.
+
+    Serializers are not searched: they cannot widen what validation accepts, and the registry
+    refuses any event whose dumped form differs from what was offered.
+    """
     pending: list[object] = [core_schema]
     while pending:
         node = pending.pop()
@@ -153,7 +161,7 @@ def _bypassing_validator(core_schema: object) -> str | None:
             kind = node.get("type")
             if kind in _BYPASSING_VALIDATORS:
                 return str(kind)
-            pending.extend(node.values())
+            pending.extend(value for key, value in node.items() if key != "serialization")
         elif isinstance(node, list | tuple):
             pending.extend(node)
     return None

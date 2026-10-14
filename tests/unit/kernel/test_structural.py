@@ -9,10 +9,12 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     JsonValue,
+    PlainSerializer,
     PlainValidator,
     RootModel,
     StringConstraints,
     WrapValidator,
+    field_serializer,
 )
 
 from orvane.kernel.data_classes import DataClass
@@ -278,3 +280,45 @@ def test_validators_that_can_skip_the_schema_count_as_free_text(model, location)
 
 def test_before_validators_are_allowed_because_the_schema_still_runs():
     assert free_text_location(ChecksFirst) is None
+
+
+class Serialized(BaseModel):
+    model_config = STRICT
+
+    count: Annotated[int, PlainSerializer(lambda v: v)]
+    kind: Literal["file", "folder"]
+
+    @field_serializer("kind")
+    def _kind(self, kind: str) -> str:
+        return kind
+
+
+def test_serializers_are_allowed_because_they_cannot_widen_validation():
+    assert free_text_location(Serialized) is None
+
+
+def test_specs_explain_that_validators_which_skip_the_schema_are_refused():
+    with pytest.raises(ValueError, match="function-wrap validator"):
+        EventSpec(
+            event_type="note.created",
+            payload=Empty,
+            meta=SkipsSchema,
+            data_classes=frozenset({DataClass.PUBLIC}),
+        )
+
+
+class Pending(BaseModel):
+    model_config = STRICT
+
+    later: "NotYetDefined"  # noqa: F821
+    # Deliberately unresolved: the spec must report it as a ValueError.
+
+
+def test_specs_refuse_metadata_schemas_that_are_not_fully_defined():
+    with pytest.raises(ValueError, match="not fully defined"):
+        EventSpec(
+            event_type="note.created",
+            payload=Empty,
+            meta=Pending,
+            data_classes=frozenset({DataClass.PUBLIC}),
+        )
