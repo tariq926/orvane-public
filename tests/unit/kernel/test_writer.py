@@ -1,4 +1,5 @@
 import pytest
+from assertions import assert_unchained
 from fakes import RecordingSink
 from pydantic import ValidationError
 
@@ -73,8 +74,7 @@ def test_writer_refuses_invalid_actors_when_created(actor):
 def test_invalid_actor_error_is_not_chained():
     with pytest.raises(ValueError, match="not a valid actor") as caught:
         EventWriter(RecordingSink(), actor="root")
-    assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__
+    assert_unchained(caught.value)
 
 
 def test_attributed_to_refuses_invalid_actors():

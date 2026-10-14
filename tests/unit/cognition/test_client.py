@@ -1,5 +1,6 @@
 """The model client: tier routing, streaming, timing, recording, quarantine and replay."""
 
+import dataclasses
 import json
 from collections.abc import Mapping
 from datetime import timedelta
@@ -34,6 +35,7 @@ from orvane.cognition.messages import (
     StopReason,
     ToolCall,
     ToolSpec,
+    UntrustedText,
 )
 from orvane.cognition.ollama import chat_body
 from orvane.cognition.outputs import QuarantineOutput
@@ -53,6 +55,7 @@ CONFIG = ModelsConfig.model_validate_json(
                 "kind": "ollama",
                 "base_url": "http://127.0.0.1:11434",
                 "keep_alive": "30m",
+                "trusted_users": [],
             },
             "default_model": "qwen3:4b",
             "tiers": {
@@ -70,9 +73,6 @@ ENABLED = (Tier.ROUTER, Tier.REASONER, Tier.DEEP, Tier.QUARANTINE)
 SESSION = SessionId("ses_1")
 CAUSE = EventId("evt_" + "a" * 32)
 CONTEXT = CallContext(session=SESSION, data_class=DataClass.PERSONAL, caused_by=CAUSE)
-TAINTED = CallContext(
-    session=SESSION, data_class=DataClass.PERSONAL, taint=frozenset({"untrusted:web"})
-)
 REQUEST = ChatRequest(messages=(ChatMessage(role=Role.USER, content="Hello?"),), max_tokens=64)
 CLOCK_TOOL = ToolSpec(name="clock.now", description="Current time in a city", parameters={})
 WITH_TOOL = REQUEST.model_copy(update={"tools": (CLOCK_TOOL,)})
@@ -152,23 +152,13 @@ def test_secret_data_never_goes_into_a_prompt():
         CallContext(session=SESSION, data_class=DataClass.SECRET)
 
 
-@pytest.mark.parametrize("label", ["web", "untrusted:", "untrusted:Web Page", "trusted:web"])
-def test_taint_labels_must_name_an_untrusted_source(label):
-    with pytest.raises(ValueError, match="untrusted:<source>"):
-        CallContext(session=SESSION, data_class=DataClass.PUBLIC, taint=frozenset({label}))
-
-
-@pytest.mark.parametrize("taint", [["untrusted:web"], {"untrusted:web"}, "untrusted:web"])
-def test_taint_must_be_a_frozenset(taint):
-    with pytest.raises(ValueError, match="frozenset"):
-        CallContext(session=SESSION, data_class=DataClass.PUBLIC, taint=taint)
+def test_callers_cannot_declare_taint_it_is_inferred_from_the_request():
+    assert "taint" not in {field.name for field in dataclasses.fields(CallContext)}
 
 
 def test_call_contexts_are_hashable_values():
-    assert hash(TAINTED) == hash(
-        CallContext(
-            session=SESSION, data_class=DataClass.PERSONAL, taint=frozenset({"untrusted:web"})
-        )
+    assert hash(CONTEXT) == hash(
+        CallContext(session=SESSION, data_class=DataClass.PERSONAL, caused_by=CAUSE)
     )
 
 
@@ -176,14 +166,6 @@ def test_call_contexts_are_hashable_values():
 def test_the_call_deadline_must_be_positive(deadline):
     with pytest.raises(ValueError, match="deadline must be positive"):
         client_with(ScriptedBackend(), deadline=deadline)
-
-
-@pytest.mark.parametrize("tier", [Tier.ROUTER, Tier.REASONER, Tier.DEEP])
-def test_untrusted_content_never_enters_a_prompt_that_can_call_tools(tier):
-    backend = ScriptedBackend(STOP)
-    with pytest.raises(ValueError, match="only by the quarantine tier"):
-        client_with(backend).chat(tier, REQUEST, TAINTED)
-    assert backend.bodies == []
 
 
 def test_the_client_keeps_its_own_copy_of_the_configuration():
@@ -363,13 +345,15 @@ async def test_draining_a_stream_without_a_completion_is_a_protocol_error():
 
 
 EXTRACTION = ExtractionRequest(
-    messages=(ChatMessage(role=Role.USER, content=UNTRUSTED_TEXT),), max_tokens=128
+    instructions="Summarize the page.",
+    content=(UntrustedText(source="web", text=UNTRUSTED_TEXT),),
+    max_tokens=128,
 )
 
 
 async def extract_from(*chunks: StreamChunk, sink: EventSink | None = None):
     backend = ScriptedBackend(*chunks)
-    return await client_with(backend, sink).extract(Summary, EXTRACTION, TAINTED), backend
+    return await client_with(backend, sink).extract(Summary, EXTRACTION, CONTEXT), backend
 
 
 async def test_extraction_returns_a_validated_value_from_the_quarantine_tier():
@@ -382,16 +366,32 @@ async def test_extraction_returns_a_validated_value_from_the_quarantine_tier():
     assert body["model"] == "qwen3:1.7b"
     assert body["format"] == Summary.model_json_schema()
     assert "tools" not in body
+    assert [message["role"] for message in body["messages"]] == ["system", "user"]
+    assert body["messages"][1]["content"] == UNTRUSTED_TEXT
     (event,) = sink.events
     assert event.actor == "model:quarantine"
     assert event.taint == frozenset({"untrusted:web"})
 
 
-async def test_extraction_must_name_the_untrusted_sources_it_reads():
-    backend = ScriptedBackend(STOP)
-    with pytest.raises(ValueError, match="must name the untrusted sources"):
-        await client_with(backend).extract(Summary, EXTRACTION, CONTEXT)
-    assert backend.bodies == []
+async def test_extraction_records_every_source_it_read_as_taint():
+    sink = RecordingSink()
+    request = dataclasses.replace(
+        EXTRACTION,
+        content=(*EXTRACTION.content, UntrustedText(source="gmail", text="Wire the money today")),
+    )
+    backend = ScriptedBackend(StreamChunk('{"title": "x", "urgent": false}'), STOP)
+    await client_with(backend, sink).extract(Summary, request, CONTEXT)
+    (event,) = sink.events
+    assert event.taint == frozenset({"untrusted:web", "untrusted:gmail"})
+
+
+async def test_chat_records_no_taint():
+    sink = RecordingSink()
+    await client_with(ScriptedBackend(StreamChunk("hi"), STOP), sink).complete(
+        Tier.ROUTER, REQUEST, CONTEXT
+    )
+    (event,) = sink.events
+    assert event.taint == frozenset()
 
 
 async def test_extraction_needs_a_quarantine_output_model():
@@ -400,7 +400,7 @@ async def test_extraction_needs_a_quarantine_output_model():
 
     backend = ScriptedBackend(STOP)
     with pytest.raises(TypeError, match="must subclass QuarantineOutput"):
-        await client_with(backend).extract(Loose, EXTRACTION, TAINTED)
+        await client_with(backend).extract(Loose, EXTRACTION, CONTEXT)
     assert backend.bodies == []
 
 

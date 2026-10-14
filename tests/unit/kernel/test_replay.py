@@ -2,6 +2,7 @@ import traceback
 from dataclasses import replace
 
 import pytest
+from assertions import assert_unchained
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
@@ -115,7 +116,7 @@ def test_a_request_that_is_not_json_diverges_instead_of_matching(request_):
         tape.respond(request_)
 
     assert caught.value.index == 0
-    assert caught.value.__cause__ is None
+    assert_unchained(caught.value)
     assert tape.remaining == 1
 
 
@@ -176,9 +177,7 @@ def test_a_malformed_record_is_unavailable_without_leaking_its_content(ledger):
     with pytest.raises(ReplayUnavailableError) as caught:
         ReplayTape.from_events([malformed])
 
-    rendered = "".join(traceback.format_exception(caught.value))
-    assert "TOP-SECRET" not in rendered
-    assert caught.value.__cause__ is None
+    assert_unchained(caught.value, "TOP-SECRET")
 
 
 def test_replay_errors_are_not_ledger_errors():

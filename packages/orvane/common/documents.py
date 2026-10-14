@@ -25,6 +25,7 @@ import os
 import re
 import stat
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -102,10 +103,11 @@ def read_document(path: Path) -> JsonValue:
             UTF-8, or is refused by `load_document`.
     """
     data = _read_bounded(path)
-    try:
+    text: str | None = None
+    with suppress(UnicodeDecodeError):
         text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise DocumentError(f"{path.name}: not UTF-8 text") from None
+    if text is None:
+        raise DocumentError(f"{path.name}: not UTF-8 text")
     return load_document(text, source=path.name)
 
 
@@ -113,20 +115,27 @@ def _read_bounded(path: Path) -> bytes:
     """Read at most `_MAX_FILE_BYTES` from a regular file.
 
     Opening without blocking and checking the file type first means a FIFO or device is refused
-    instead of hanging or streaming forever.
+    instead of hanging or streaming forever. Errors are raised after the `suppress` blocks so
+    that none chains an `OSError`, whose message quotes the full path.
     """
-    try:
+    fd: int | None = None
+    with suppress(OSError):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
-        raise DocumentError(f"{path.name}: cannot be read") from None
+    if fd is None:
+        raise DocumentError(f"{path.name}: cannot be read")
+    mode: int | None = None
+    data: bytes | None = None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise DocumentError(f"{path.name}: not a regular file")
-        data = _read_at_most(fd, _MAX_FILE_BYTES + 1)
-    except OSError:
-        raise DocumentError(f"{path.name}: cannot be read") from None
+        with suppress(OSError):
+            mode = os.fstat(fd).st_mode
+            if stat.S_ISREG(mode):
+                data = _read_at_most(fd, _MAX_FILE_BYTES + 1)
     finally:
         os.close(fd)
+    if mode is not None and not stat.S_ISREG(mode):
+        raise DocumentError(f"{path.name}: not a regular file")
+    if data is None:
+        raise DocumentError(f"{path.name}: cannot be read")
     if len(data) > _MAX_FILE_BYTES:
         raise DocumentError(f"{path.name}: larger than {MAX_DOCUMENT_CHARS} characters")
     return data
@@ -161,11 +170,16 @@ def load_document(text: str, *, source: str) -> JsonValue:
         raise DocumentError(f"{source}: larger than {MAX_DOCUMENT_CHARS} characters")
     if _YAML_ONLY_LINE_BREAK.search(text) is not None:
         raise DocumentError(f"{source}: contains a character YAML reads as a line break")
+    # PyYAML errors quote the offending text, so only their line is kept, and the refusal is
+    # raised outside the `except` block so that it does not chain them.
+    composed: _Composed | None = None
+    line = ""
     try:
         composed = _compose(text, source)
     except YAMLError as err:
-        # PyYAML messages quote the offending text, so at most the line is kept.
-        raise DocumentError(f"{source}: {_line_of(err)}malformed or unsupported YAML") from None
+        line = _line_of(err)
+    if composed is None:
+        raise DocumentError(f"{source}: {line}malformed or unsupported YAML")
     if composed.root is None:
         raise DocumentError(f"{source}: empty document")
     value = _Builder(source, composed.child_marks).build(composed.root, depth=0)
@@ -352,10 +366,9 @@ class _Builder:
         """
         if _SURROGATE.search(text) is None:
             return text
-        try:
+        with suppress(UnicodeDecodeError):
             return text.encode("utf-16", "surrogatepass").decode("utf-16")
-        except UnicodeDecodeError:
-            raise self._error(node.start_mark, "text is not valid Unicode") from None
+        raise self._error(node.start_mark, "text is not valid Unicode")
 
     def _plain(self, node: ScalarNode, text: str) -> JsonValue:
         """Type a plain scalar as JSON would, refusing text other YAML readers would not see."""

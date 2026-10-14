@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Generic, TypeAlias, TypeVar
@@ -91,12 +92,12 @@ class EventSpec(Generic[P_co, M_co]):
         if self.actors is not None:
             try:
                 re.compile(self.actors)
-            except re.error:
-                raise ValueError(f"{self.event_type} actor pattern is not valid") from None
+            except re.error as err:
+                raise ValueError(f"{self.event_type} actor pattern is not valid") from err
         try:
             location = free_text_location(self.meta)
-        except PydanticUserError:
-            raise ValueError(f"{self.event_type} meta schema is not fully defined") from None
+        except PydanticUserError as err:
+            raise ValueError(f"{self.event_type} meta schema is not fully defined") from err
         if location is None:
             return
         if location.startswith(VALIDATOR_LOCATION_PREFIX):
@@ -129,10 +130,11 @@ class EventSpec(Generic[P_co, M_co]):
 
 def _parse_stored(model: type[M], value: JsonValue, event_type: str, part: EventPart) -> M:
     """Validate a part read back from the Ledger, encoding it exactly as the Ledger stores it."""
-    try:
+    encoded: bytes | None = None
+    with suppress(ValueError, TypeError):
         encoded = canonical_json(value)
-    except (ValueError, TypeError):
-        raise EventSchemaError(event_type, part, _NOT_CANONICAL) from None
+    if encoded is None:
+        raise EventSchemaError(event_type, part, _NOT_CANONICAL)
     return _parse(model, encoded, event_type, part)
 
 
@@ -140,17 +142,17 @@ def _parse(model: type[M], encoded: bytes, event_type: str, part: EventPart) -> 
     """Validate encoded JSON exactly as the Ledger stores it, in strict mode.
 
     Validation errors quote their input, which may be private or untrusted, so only error codes
-    are kept and nothing is chained.
+    are kept, and the refusal is raised outside the `except` blocks so that it chains nothing.
     """
     try:
         return model.model_validate_json(encoded, strict=True)
     except ValidationError as err:
         codes = tuple(dict.fromkeys(str(error["type"]) for error in err.errors()))
-        raise EventSchemaError(event_type, part, codes) from None
     except Exception:  # noqa: BLE001
         # Pydantic converts only ValueError and AssertionError raised inside a schema's own
         # validators; anything else may quote the content, and the event is refused all the same.
-        raise EventSchemaError(event_type, part, _VALIDATOR_FAILED) from None
+        codes = _VALIDATOR_FAILED
+    raise EventSchemaError(event_type, part, codes)
 
 
 def _check_part(model: type[BaseModel], encoded: bytes, event_type: str, part: EventPart) -> None:
@@ -164,8 +166,12 @@ def _check_part(model: type[BaseModel], encoded: bytes, event_type: str, part: E
     try:
         dumped = parsed.model_dump(mode="json", by_alias=True, exclude_unset=True)
     except Exception:  # noqa: BLE001
-        # A custom serializer failed; its error may quote the content.
-        raise EventSchemaError(event_type, part, _VALIDATOR_FAILED) from None
+        # A custom serializer failed; its error may quote the content, so it is not chained.
+        serialized = False
+    else:
+        serialized = True
+    if not serialized:
+        raise EventSchemaError(event_type, part, _VALIDATOR_FAILED)
     if not _same_json(dumped, decode_json(encoded)):
         raise EventSchemaError(event_type, part, _REWRITTEN)
 
@@ -239,10 +245,10 @@ class EventRegistry:
         Raises:
             UnknownEventTypeError: If it is not registered.
         """
-        try:
-            return self._specs[event_type]
-        except KeyError:
-            raise UnknownEventTypeError(f"event type {event_type} is not registered") from None
+        spec = self._specs.get(event_type)
+        if spec is None:
+            raise UnknownEventTypeError(f"event type {event_type} is not registered")
+        return spec
 
     def spec_for(self, event: NewEvent) -> AnyEventSpec:
         """Return the spec of `event`'s type, refusing Secret data first.

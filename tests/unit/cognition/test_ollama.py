@@ -1,15 +1,18 @@
 """The Ollama backend: exact wire bodies, strict stream parsing, and content-free failures."""
 
 import json
-import time
 
 import httpx
 import pytest
+from assertions import assert_unchained
+from fakes import FakeRuntimeGuard
 
+from orvane.cognition import ollama
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.errors import (
     ModelNotInstalledError,
     ModelProtocolError,
+    ModelRuntimeUntrustedError,
     ModelTimeoutError,
     ModelUnavailableError,
 )
@@ -25,14 +28,16 @@ from orvane.cognition.ollama import (
     CHAT_PATH,
     MAX_LINE_BYTES,
     OllamaBackend,
+    OllamaHttpClient,
     _lines,
     chat_body,
-    ollama_http_client,
 )
 from orvane.cognition.tiers import OllamaSettings, TierSettings
 from orvane.kernel.canonical import canonical_json
 
-SETTINGS = OllamaSettings(kind="ollama", base_url="http://127.0.0.1:11434", keep_alive="30m")
+SETTINGS = OllamaSettings(
+    kind="ollama", base_url="http://127.0.0.1:11434", keep_alive="30m", trusted_users=()
+)
 TIER = TierSettings(model="qwen3:4b", temperature=0.3, num_ctx=4096)
 PRIVATE = "hunter2-private-prompt"
 BODY = {"model": "qwen3:4b", "messages": [{"role": "user", "content": PRIVATE}], "stream": True}
@@ -64,7 +69,11 @@ def done(reason: str = "stop", **message) -> bytes:
 
 
 def backend_answering(
-    *chunks: bytes, status: int = 200, seen: list | None = None, headers: dict | None = None
+    *chunks: bytes,
+    status: int = 200,
+    seen: list | None = None,
+    headers: dict | None = None,
+    guard: FakeRuntimeGuard | None = None,
 ):
     async def body():
         for chunk in chunks:
@@ -75,14 +84,17 @@ def backend_answering(
             seen.append(request)
         return httpx.Response(status, content=body(), headers=headers)
 
-    return OllamaBackend(ollama_http_client(SETTINGS, transport=httpx.MockTransport(handler)))
+    transport = httpx.MockTransport(handler)
+    guard = guard or FakeRuntimeGuard()
+    return OllamaBackend(OllamaHttpClient(SETTINGS, guard=guard, transport=transport))
 
 
 def backend_raising(error: type[httpx.HTTPError]):
     def handler(request: httpx.Request) -> httpx.Response:
         raise error(PRIVATE, request=request)
 
-    return OllamaBackend(ollama_http_client(SETTINGS, transport=httpx.MockTransport(handler)))
+    transport = httpx.MockTransport(handler)
+    return OllamaBackend(OllamaHttpClient(SETTINGS, guard=FakeRuntimeGuard(), transport=transport))
 
 
 async def collect(backend: OllamaBackend) -> list[StreamChunk]:
@@ -159,6 +171,73 @@ def test_free_text_bodies_without_tools_omit_those_keys():
     }
 
 
+async def test_the_runtime_owner_is_verified_before_every_call():
+    guard = FakeRuntimeGuard()
+    backend = backend_answering(delta("hi"), done(), guard=guard)
+    await collect(backend)
+    await collect(backend)
+    assert guard.checks == 2
+
+
+async def test_every_request_through_the_http_client_is_guarded():
+    seen: list[httpx.Request] = []
+    refusal = ModelRuntimeUntrustedError("the model runtime's port is held by an untrusted user")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    guard = FakeRuntimeGuard(refusal)
+    client = OllamaHttpClient(SETTINGS, guard=guard, transport=httpx.MockTransport(handler))
+    async with client:
+        with pytest.raises(ModelRuntimeUntrustedError) as caught:
+            await client.get("/api/tags")
+    assert seen == []
+    assert_unchained(caught.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:9999/api/tags",
+        "http://127.0.0.2:11434/api/tags",
+        "https://127.0.0.1:11434/api/tags",
+        "http://[::1]:11434/api/tags",
+    ],
+)
+async def test_the_client_sends_only_to_the_runtime_the_guard_checks(url):
+    seen: list[httpx.Request] = []
+    guard = FakeRuntimeGuard()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    async with OllamaHttpClient(
+        SETTINGS, guard=guard, transport=httpx.MockTransport(handler)
+    ) as client:
+        with pytest.raises(ModelProtocolError, match="only go to the configured model runtime"):
+            await client.get(url)
+        await client.get("/api/tags")
+    assert [request.url.path for request in seen] == ["/api/tags"]
+    assert guard.checks == 1
+
+
+async def test_the_backend_refuses_an_unguarded_client():
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:11434") as unguarded:
+        with pytest.raises(TypeError, match="guarded"):
+            OllamaBackend(unguarded)
+
+
+async def test_nothing_is_sent_to_a_runtime_whose_owner_is_untrusted():
+    seen: list[httpx.Request] = []
+    refusal = ModelRuntimeUntrustedError("the model runtime's port is held by an untrusted user")
+    backend = backend_answering(delta("hi"), done(), seen=seen, guard=FakeRuntimeGuard(refusal))
+    with pytest.raises(ModelRuntimeUntrustedError):
+        await collect(backend)
+    assert seen == []
+
+
 async def test_the_body_is_posted_to_the_chat_endpoint_as_canonical_json():
     seen: list[httpx.Request] = []
     await collect(backend_answering(delta("hi"), done(), seen=seen))
@@ -182,7 +261,7 @@ async def test_bodies_that_are_not_canonical_json_are_never_sent(bad):
 def test_the_http_client_ignores_proxy_settings_and_redirects(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://203.0.113.9:3128")
     monkeypatch.setenv("ALL_PROXY", "http://203.0.113.9:3128")
-    client = ollama_http_client(SETTINGS)
+    client = OllamaHttpClient(SETTINGS, guard=FakeRuntimeGuard())
     assert client.trust_env is False
     assert client.follow_redirects is False
     assert client.base_url == httpx.URL("http://127.0.0.1:11434")
@@ -321,21 +400,77 @@ async def test_oversized_lines_are_refused_before_they_end():
     assert "oversized line" in await failure(backend, ModelProtocolError)
 
 
-async def test_line_splitting_is_linear_in_the_stream_size():
-    """A 200 KB line fed one byte at a time: about 0.2 s of CPU when linear, minutes if quadratic.
+SCANNING_METHODS = (
+    "split",
+    "rsplit",
+    "splitlines",
+    "find",
+    "rfind",
+    "index",
+    "rindex",
+    "partition",
+    "rpartition",
+    "count",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "startswith",
+    "endswith",
+    "replace",
+    "__contains__",
+)
 
-    Work done inside a C call cannot be counted from Python, so CPU time is the observable; the
-    budget leaves a wide margin either way.
-    """
 
-    async def one_byte_at_a_time():
-        for byte in (b"x" * 200_000) + b"\n":
-            yield bytes([byte])
+def counting(base: type, work: list[int]) -> type:
+    """Return a subclass of `base` that adds to `work` the length of every scan and copy of it."""
 
-    started = time.process_time()
-    lines = [line async for line in _lines(one_byte_at_a_time())]
-    assert lines == [b"x" * 200_000]
-    assert time.process_time() - started < 5
+    def tallied(name: str):
+        original = getattr(base, name)
+
+        def method(self, *args, **kwargs):
+            work.append(len(self))
+            return original(self, *args, **kwargs)
+
+        return method
+
+    def copy(self) -> bytes:
+        work.append(len(self))
+        return bytes(memoryview(self))
+
+    namespace = {name: tallied(name) for name in SCANNING_METHODS}
+    return type(f"Counting{base.__name__}", (base,), {**namespace, "__bytes__": copy})
+
+
+@pytest.mark.parametrize("chunk_size", [1, 7, 4096])
+async def test_streamed_bytes_are_scanned_and_copied_a_bounded_number_of_times(
+    chunk_size, monkeypatch
+):
+    """Rescanning or recopying a growing buffer per chunk is quadratic: a slow-drip denial of
+    service. Counting the bytes every scan and copy touches proves linearity without timing."""
+    stream = b"x" * 5_000 + b"\n" + b"y" * 3_000 + b"\n\n" + b"z" * 2_000
+    chunk_work: list[int] = []
+    buffer_work: list[int] = []
+    monkeypatch.setattr(ollama, "bytearray", counting(bytearray, buffer_work), raising=False)
+    chunk_type = counting(bytes, chunk_work)
+
+    async def chunks():
+        for start in range(0, len(stream), chunk_size):
+            yield chunk_type(stream[start : start + chunk_size])
+
+    lines = [line async for line in _lines(chunks())]
+
+    assert lines == [b"x" * 5_000, b"y" * 3_000, b"z" * 2_000]
+    assert sum(chunk_work) == len(stream)
+    assert sum(buffer_work) <= len(stream)
+
+
+async def test_the_work_counter_sees_a_buffer_that_is_rescanned():
+    work: list[int] = []
+    buffer = counting(bytearray, work)()
+    for _ in range(3):
+        buffer += b"ab"
+        buffer.find(b"\n")
+    assert sum(work) == 2 + 4 + 6
 
 
 async def test_lines_spanning_many_chunks_keep_their_bytes():

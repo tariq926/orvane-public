@@ -293,17 +293,18 @@ class ProjectionRunner:
 
 def _apply_all(projections: Iterable[Projection], event: OpenedEvent) -> None:
     for projection in projections:
+        failure: str | None = None
         try:
             projection.apply(event)
         except Exception as err:  # noqa: BLE001
             # Any bug in any projection must become one typed error that clears every view, so
             # the catch is deliberately broad. The original exception may quote event content,
-            # so it is logged by type only and not chained (AGENTS.md invariant 6).
+            # so it is logged by type only and the error is raised outside this block so that it
+            # does not chain it (AGENTS.md invariant 6).
+            failure = type(err).__name__
+        if failure is not None:
             name = type(projection).__name__
             _log.error(
-                "projection.apply_failed",
-                projection=name,
-                seq=event.record.seq,
-                error=type(err).__name__,
+                "projection.apply_failed", projection=name, seq=event.record.seq, error=failure
             )
-            raise ProjectionFailedError(event.record.seq, name) from None
+            raise ProjectionFailedError(event.record.seq, name)

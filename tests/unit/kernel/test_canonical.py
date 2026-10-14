@@ -1,8 +1,11 @@
 import pytest
+from assertions import assert_unchained
 from hypothesis import given
 from hypothesis import strategies as st
 
 from orvane.kernel.canonical import canonical_json, decode_json
+
+PRIVATE = "hunter2-private-value"
 
 json_values = st.recursive(
     st.none()
@@ -34,6 +37,22 @@ def test_lone_surrogates_are_rejected():
         canonical_json("\ud800")
 
 
+@pytest.mark.parametrize(
+    "value", [PRIVATE + "\ud800", {"x": float("nan"), "secret": PRIVATE}], ids=["surrogate", "nan"]
+)
+def test_encoding_errors_do_not_carry_the_value(value):
+    with pytest.raises(ValueError) as caught:
+        canonical_json(value)
+    assert_unchained(caught.value, PRIVATE)
+
+
+def test_circular_values_are_rejected_for_what_they_are():
+    value: list[object] = []
+    value.append(value)
+    with pytest.raises(ValueError, match="must not contain themselves"):
+        canonical_json(value)
+
+
 def test_non_json_types_are_rejected():
     with pytest.raises(TypeError):
         canonical_json({"when": object()})
@@ -42,6 +61,17 @@ def test_non_json_types_are_rejected():
 def test_invalid_json_bytes_are_rejected_on_decode():
     with pytest.raises(ValueError, match="JSON"):
         decode_json(b"\xff")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [PRIVATE.encode() + b"\xff", b'{"secret": "' + PRIVATE.encode() + b'"'],
+    ids=["utf8", "json"],
+)
+def test_decoding_errors_do_not_carry_the_data(data):
+    with pytest.raises(ValueError, match="not valid JSON") as caught:
+        decode_json(data)
+    assert_unchained(caught.value, PRIVATE)
 
 
 @given(json_values)

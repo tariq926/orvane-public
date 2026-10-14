@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import pytest
+from assertions import assert_unchained
 from fakes import FakeClock, StaticMasterKeySource
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -94,9 +95,7 @@ def note(**overrides) -> NewEvent:
 
 
 def assert_quotes_no_content(error: BaseException) -> None:
-    assert PRIVATE_TEXT not in str(error)
-    assert error.__cause__ is None
-    assert error.__context__ is None or error.__suppress_context__
+    assert_unchained(error, PRIVATE_TEXT)
 
 
 # --- Building a registry ---------------------------------------------------------------------

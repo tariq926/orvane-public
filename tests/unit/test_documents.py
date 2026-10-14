@@ -5,6 +5,7 @@ import os
 import re
 
 import pytest
+from assertions import assert_unchained
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from yaml.resolver import Resolver
@@ -29,9 +30,7 @@ def refused(text: str) -> DocumentError:
     with pytest.raises(DocumentError) as caught:
         load_document(text, source="m.yaml")
     error = caught.value
-    assert PRIVATE not in str(error)
-    assert error.__cause__ is None
-    assert error.__context__ is None or error.__suppress_context__
+    assert_unchained(error, PRIVATE)
     return error
 
 
@@ -360,8 +359,7 @@ def test_any_text_loads_as_json_or_is_refused_with_a_document_error(text):
     try:
         loaded = load_document(text, source="m.yaml")
     except DocumentError as error:
-        assert error.__cause__ is None
-        assert error.__context__ is None or error.__suppress_context__
+        assert_unchained(error)
     else:
         assert json.loads(canonical_json(loaded)) == loaded
 
@@ -381,15 +379,17 @@ def test_documents_are_read_from_files(tmp_path):
 
 
 def test_unreadable_files_are_reported_by_name(tmp_path):
-    with pytest.raises(DocumentError, match=r"^missing\.yaml: cannot be read$"):
+    with pytest.raises(DocumentError, match=r"^missing\.yaml: cannot be read$") as caught:
         read_document(tmp_path / "missing.yaml")
+    assert_unchained(caught.value)
 
 
 def test_files_that_are_not_utf8_are_refused(tmp_path):
     path = tmp_path / "latin.yaml"
-    path.write_bytes(b"name: caf\xe9\n")
-    with pytest.raises(DocumentError, match=r"^latin\.yaml: not UTF-8 text$"):
+    path.write_bytes(b"name: caf\xe9 " + PRIVATE.encode() + b"\n")
+    with pytest.raises(DocumentError, match=r"^latin\.yaml: not UTF-8 text$") as caught:
         read_document(path)
+    assert_unchained(caught.value, PRIVATE)
 
 
 def test_oversized_files_are_refused_without_reading_them_whole(tmp_path):
@@ -422,4 +422,4 @@ def test_read_failures_are_reported_by_name(tmp_path, monkeypatch):
     monkeypatch.setattr(documents.os, "read", failing_read)
     with pytest.raises(DocumentError, match=r"^flaky\.yaml: cannot be read$") as caught:
         read_document(path)
-    assert caught.value.__suppress_context__
+    assert_unchained(caught.value)

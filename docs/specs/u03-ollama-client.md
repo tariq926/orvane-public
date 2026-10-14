@@ -24,14 +24,18 @@ Orvane reaches local models through one client, by tier, never by model name:
   UUIDs, strings and arrays with a capped maximum length, and closed nested models. The check is
   on the validator (pydantic core schema), not the JSON schema, which can be customised to claim
   bounds that validation lacks. It cannot carry tools.
-- Calls declare the untrusted sources in their prompt as taint (`untrusted:<source>`): `chat`
-  refuses tainted calls (invariant 2), `extract` requires at least one source, and the taint is
-  stamped on the record.
+- Untrusted content has its own type, `UntrustedText(source, text)`, accepted only by
+  `ExtractionRequest`: a `ChatRequest` cannot hold it (invariant 2). The taint stamped on the
+  record (`untrusted:<source>` per part read) is inferred from the request, never declared by the
+  caller. Extraction instructions are Orvane's own and go in the system message; each untrusted
+  part is a separate user message.
 - Every completed call is recorded as a `model.call` event by the tier's own `EventWriter`
   (`model:<tier>`), with the data class the caller declares. A replay backend serves recorded
   responses for the same requests, so a session can be re-run without a model.
 - Tier settings (model, temperature, context size) and the backend come from `config/models.yaml`,
-  loaded with the strict document loader. The backend URL must be a loopback IP literal.
+  loaded with the strict document loader. The backend URL must be a loopback IP literal, and
+  `backend.trusted_users` names the accounts, besides the user running Orvane, that may own the
+  runtime's listening socket.
 
 ## Contract
 
@@ -52,10 +56,12 @@ Orvane reaches local models through one client, by tier, never by model name:
 |--------|----------------|
 | `orvane.common.clock` (changed) | `MonotonicClock` Protocol and `SystemMonotonicClock` |
 | `orvane.cognition.tiers` | `Tier`, `TierSettings`, `OllamaSettings`, `ModelsConfig`, `load_models_config` |
-| `orvane.cognition.messages` | `Role`, `ChatMessage`, `ToolSpec`, `ToolCall`, `ChatRequest`, `ExtractionRequest`, `ModelResponse`, `StopReason` |
+| `orvane.cognition.messages` | `Role`, `ChatMessage`, `ToolSpec`, `ToolCall`, `ChatRequest`, `UntrustedText`, `ExtractionRequest`, `ModelResponse`, `StopReason` |
 | `orvane.cognition.errors` | `ModelError` hierarchy |
-| `orvane.cognition.backend` | `ModelBackend` Protocol, `ChatBody` wire request, `StreamChunk`, `ReplayBackend` |
-| `orvane.cognition.ollama` | `OllamaBackend`: NDJSON streaming over httpx with bounded lines |
+| `orvane.cognition.backend` | `ModelBackend` and `RuntimeGuard` Protocols, `ChatBody` wire request, `StreamChunk`, `ReplayBackend` |
+| `orvane.cognition.ollama` | `OllamaHttpClient` (guarded) and `OllamaBackend`: NDJSON streaming over httpx with bounded lines |
+| `orvane.cognition.runtime_owner` | `RuntimeOwnerGuard`, `runtime_owner_guard`, `system_uid` |
+| `orvane.common.listeners` | `listening_uids`: owners of listening sockets from the kernel tables |
 | `orvane.cognition.outputs` | `QuarantineOutput` and the closed, bounded schema check |
 | `orvane.cognition.client` | `ModelClient`: tier routing, taint and quarantine rules, timing, deadline, recording |
 
@@ -76,11 +82,12 @@ Key decisions (ADR 0006):
 ## Threat questions (sdlc 6.2)
 
 1. **Untrusted input:** prompt content may carry untrusted text only through `extract` (TQ),
-   whose output is closed, bounded, schema-constrained and validated; `chat` refuses calls that
-   declare taint, and its callers must pass handles (U7). The runtime's own output is untrusted
-   too: it is parsed strictly, size-capped, time-bounded and never executed. Residual risk: a
-   local process squatting on the runtime's port reads prompts (ADR 0006, follow-up in U21).
-2. **New sinks:** HTTP to the loopback model runtime.
+   whose output is closed, bounded, schema-constrained and validated; `chat` requests have no
+   type for untrusted content, and its callers must pass handles (U7). The runtime's own output is untrusted
+   too: it is parsed strictly, size-capped, time-bounded and never executed. Before every call,
+   the owner of the runtime's port must be the user running Orvane or a trusted account, so
+   another local user cannot squat on it to read prompts (ADR 0006).
+2. **New sinks:** HTTP to the loopback model runtime. Reads of `/proc/net/tcp` and `tcp6`.
 3. **Worst hijacked action:** a manipulated model answer. The client returns data only; acting on
    it requires the planner, policy and capability token path.
 4. **Data leaving the machine:** none (loopback literal, no proxies, no redirects).
@@ -101,12 +108,25 @@ Key decisions (ADR 0006):
   models, other statuses, every other HTTP failure, compressed responses, error lines, malformed
   (duplicate keys, non-finite numbers, invalid UTF-8, nesting deep enough to exhaust the decoder)
   or oversized lines and streams that end
-  early map to the right errors without content or context; line splitting is linear.
+  early map to the right errors without content or context; each streamed byte is scanned for a
+  newline exactly once, however the stream is chunked.
+- Runtime owner: every request through the HTTP client is guarded and nothing is sent if the
+  guard refuses; exact, wildcard, dual-stack, IPv4-mapped and mapped-wildcard listeners are
+  attributed, other ports, addresses and non-listening sockets ignored; an IPv6-only wildcard
+  beside an IPv4 listener cannot block calls; one untrusted IPv4 listener among trusted ones is
+  refused; nothing listening is unavailable; missing, unreadable or malformed kernel tables fail
+  closed; big-endian tables decode; the user running Orvane and configured accounts are trusted,
+  root only if listed, unknown accounts and the overflow user fail at startup; refusals are
+  logged; a real listening socket is attributed to its owner.
+- Untrusted content: `UntrustedText` is not text, fits no message, request, tool or response
+  field, never shows its content in `repr` or errors, and is unwrapped only in the client's
+  quarantine prompt builder (structural test).
 - Client: deltas stream in order; timing and the deadline use the injected clock; `chat` refuses
-  the quarantine tier and tainted calls; calls to tools not offered are refused; extraction needs
-  taint and a closed `QuarantineOutput`, and validates its output; disabled tiers fail cleanly; the
+  the quarantine tier and records no taint; calls to tools not offered are refused; extraction
+  needs a closed `QuarantineOutput`, records the taint of every source it reads, and validates its
+  output; disabled tiers fail cleanly; the
   configuration is copied; completed calls are recorded once under `model:<tier>` with the
-  declared data class and taint; abandoned streams are not; a replayed session reproduces
+  declared data class; abandoned streams are not; a replayed session reproduces
   responses and detects divergence.
 - Outputs: closed, bounded models are accepted; unbounded or over-cap strings and arrays,
   unbounded integers, non-finite floats, open dictionaries, unconstrained values, permissive

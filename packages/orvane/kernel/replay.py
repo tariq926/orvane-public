@@ -9,10 +9,11 @@ which turns any real session into a deterministic regression test of everything 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import suppress
 from copy import deepcopy
 from typing import Final, Self
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter
 
 from orvane.kernel.canonical import canonical_json
 from orvane.kernel.data_classes import DataClass
@@ -83,12 +84,12 @@ class ReplayTape:
                 continue
             if not isinstance(event.content, Revealed):
                 raise ReplayUnavailableError(f"model call at seq {event.record.seq} was forgotten")
-            try:
-                calls.append(MODEL_CALL_SPEC.parse_payload(event.content.payload))
-            except EventSchemaError:
-                raise ReplayUnavailableError(
-                    f"model call at seq {event.record.seq} is malformed"
-                ) from None
+            call: ModelCall | None = None
+            with suppress(EventSchemaError):
+                call = MODEL_CALL_SPEC.parse_payload(event.content.payload)
+            if call is None:
+                raise ReplayUnavailableError(f"model call at seq {event.record.seq} is malformed")
+            calls.append(call)
         return cls(calls)
 
     @property
@@ -127,7 +128,6 @@ def _canonical(request: JsonValue, index: int) -> bytes:
     Strict validation rejects what JSON cannot represent, such as non-string keys, which
     `canonical_json` would otherwise coerce into a false match.
     """
-    try:
+    with suppress(ValueError):
         return canonical_json(_JSON.validate_python(request, strict=True))
-    except (ValidationError, ValueError):
-        raise ReplayDivergenceError(index, "request is not canonical JSON") from None
+    raise ReplayDivergenceError(index, "request is not canonical JSON")

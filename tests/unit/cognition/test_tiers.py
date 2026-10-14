@@ -20,9 +20,16 @@ tiers:
 """
 
 
-def config_text(*, base_url="http://127.0.0.1:11434", keep_alive="30m", tiers=TIERS) -> str:
+def config_text(
+    *,
+    base_url="http://127.0.0.1:11434",
+    keep_alive="30m",
+    trusted_users="[ollama]",
+    tiers=TIERS,
+) -> str:
     return (
         f"backend:\n  kind: ollama\n  base_url: {base_url}\n  keep_alive: {keep_alive}\n"
+        f"  trusted_users: {trusted_users}\n"
         f"default_model: &m {MODEL}\n{tiers}"
     )
 
@@ -44,6 +51,7 @@ def refused(tmp_path, text) -> str:
 def test_the_shipped_configuration_loads():
     config = load_models_config(SHIPPED)
     assert config.backend.base_url == "http://127.0.0.1:11434"
+    assert config.backend.trusted_users == ("ollama",)
     for tier in (Tier.ROUTER, Tier.REASONER, Tier.DEEP, Tier.QUARANTINE):
         assert config.settings(tier).model == config.default_model
     assert isinstance(config.tiers[Tier.VISION], DisabledTier)
@@ -108,6 +116,23 @@ def test_backends_off_this_machine_are_refused(tmp_path, base_url, problem):
     assert problem in message
     assert "hunter2" not in message
     assert "backend.base_url" in message
+
+
+def test_the_runtime_may_be_trusted_to_no_one_but_the_user_running_orvane(tmp_path):
+    assert load(tmp_path, config_text(trusted_users="[]")).backend.trusted_users == ()
+
+
+@pytest.mark.parametrize(
+    "trusted_users",
+    ["ollama", "[Ollama]", "['']", "['ol lama']", "['-ollama']", "[1000]", "['" + "a" * 33 + "']"],
+)
+def test_trusted_users_are_a_list_of_system_account_names(tmp_path, trusted_users):
+    assert "backend.trusted_users" in refused(tmp_path, config_text(trusted_users=trusted_users))
+
+
+def test_at_most_eight_users_may_be_trusted(tmp_path):
+    names = "[" + ", ".join(f"u{n}" for n in range(9)) + "]"
+    assert "backend.trusted_users" in refused(tmp_path, config_text(trusted_users=names))
 
 
 @pytest.mark.parametrize("keep_alive", ["'-1'", "'30'", "'5d'", "'1.5h'", "'0m'"])

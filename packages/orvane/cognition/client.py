@@ -1,9 +1,10 @@
 """The one way Orvane calls a model: by tier, streamed, timed and recorded (blueprint U3, ADR 0006).
 
-`chat` serves the router, reasoner and deep tiers, and refuses prompts built from untrusted content
-(invariant 2). The quarantine tier is reachable only through `extract`, which must name the
-untrusted sources it reads, sends no tools, and returns nothing but a validated, closed and bounded
-`QuarantineOutput`.
+`chat` serves the router, reasoner and deep tiers; its requests have no way to hold untrusted
+content (invariant 2). The quarantine tier is reachable only through `extract`, whose request
+carries the untrusted parts it reads, sends no tools, and returns nothing but a validated, closed
+and bounded `QuarantineOutput`. The taint recorded with a call is inferred from those parts, never
+declared by the caller.
 
 Every completed call is recorded as `model.call` by the tier's own writer, with the exact wire body
 as the request, so `ReplayBackend` can re-run the session without a model. The record is written
@@ -16,12 +17,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 from types import MappingProxyType
 from typing import Final, TypeAlias, TypeVar
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, ValidationError
 
 from orvane.cognition.backend import ModelBackend
 from orvane.cognition.errors import (
@@ -31,9 +32,11 @@ from orvane.cognition.errors import (
     ModelTimeoutError,
 )
 from orvane.cognition.messages import (
+    ChatMessage,
     ChatRequest,
     ExtractionRequest,
     ModelResponse,
+    Role,
     StopReason,
     ToolCall,
 )
@@ -57,8 +60,6 @@ DEFAULT_CALL_DEADLINE: Final = timedelta(minutes=15)
 
 OutputT = TypeVar("OutputT", bound=QuarantineOutput)
 
-_TAINT_LABELS: Final = TypeAdapter(frozenset[TaintLabel])
-
 
 @dataclass(frozen=True, slots=True)
 class CallContext:
@@ -69,32 +70,20 @@ class CallContext:
         data_class: The most sensitive class of data in the prompt. It decides how long the
             record is kept, so it has no default. Secret data never goes into a prompt.
         caused_by: The event that prompted the call.
-        taint: The untrusted sources whose content is in the prompt, such as `untrusted:web`.
-            Only `extract` accepts them, and it requires at least one.
     """
 
     session: SessionId
     data_class: DataClass
     caused_by: EventId | None = None
-    taint: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
-        """Refuse secret prompts and malformed taint labels before anything is sent.
+        """Refuse secret prompts before anything is sent.
 
         Raises:
-            ValueError: If `data_class` is Secret (invariant 6), or `taint` is not a frozenset of
-                labels of the form `untrusted:<source>`.
+            ValueError: If `data_class` is Secret (invariant 6).
         """
         if self.data_class is DataClass.SECRET:
             raise ValueError("secret data never goes into a prompt")
-        try:
-            _TAINT_LABELS.validate_python(self.taint, strict=True)
-        except ValidationError:
-            malformed = True
-        else:
-            malformed = False
-        if malformed:
-            raise ValueError("taint is a frozenset of untrusted:<source> labels")
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,17 +169,14 @@ class ModelClient:
         `ReplayDivergenceError` when replaying a session that asks something different.
 
         Raises:
-            ValueError: If `tier` is the quarantine tier (use `extract`), or `context` declares
-                untrusted content (invariant 2: it never enters a prompt that can call tools).
+            ValueError: If `tier` is the quarantine tier (use `extract`).
             TierDisabledError: If the tier has no model.
         """
         if tier is Tier.QUARANTINE:
             raise ValueError("the quarantine tier is reached only through extract")
-        if context.taint:
-            raise ValueError("untrusted content is read only by the quarantine tier")
         body = chat_body(self._config.backend, self._config.settings(tier), request)
         offered = frozenset(tool.name for tool in request.tools)
-        return self._run(tier, body, context, offered)
+        return self._run(tier, body, context, offered, taint=frozenset())
 
     async def complete(self, tier: Tier, request: ChatRequest, context: CallContext) -> Completion:
         """Return the complete answer from `tier`, without streaming.
@@ -207,26 +193,24 @@ class ModelClient:
 
         The output model's closed, bounded JSON schema constrains generation, and the answer is
         validated against the model again, strictly and refusing undeclared fields at every
-        level, so nothing the caller did not ask for comes back.
+        level, so nothing the caller did not ask for comes back. The call is recorded with the
+        taint of every source in `request`.
 
         Raises:
             TypeError: If `output` is not a closed, bounded `QuarantineOutput`.
-            ValueError: If `context` names no untrusted source.
             TierDisabledError: If the quarantine tier has no model.
             ModelOutputError: If the answer was cut short or does not match `output`.
             ModelError: For runtime failures, as in `chat`; an answer that calls any tool is a
                 `ModelProtocolError`, since none is offered.
         """
         schema = closed_schema(output)
-        if not context.taint:
-            raise ValueError("extract must name the untrusted sources it reads")
         body = chat_body(
             self._config.backend,
             self._config.settings(Tier.QUARANTINE),
-            ChatRequest(messages=request.messages, max_tokens=request.max_tokens),
+            ChatRequest(messages=_quarantine_messages(request), max_tokens=request.max_tokens),
             response_format=schema,
         )
-        stream = self._run(Tier.QUARANTINE, body, context, offered=frozenset())
+        stream = self._run(Tier.QUARANTINE, body, context, offered=frozenset(), taint=request.taint)
         response = (await _completion(stream)).response
         if response.stop_reason is StopReason.LENGTH:
             raise ModelOutputError("the quarantine answer was cut short")
@@ -242,6 +226,8 @@ class ModelClient:
         body: dict[str, JsonValue],
         context: CallContext,
         offered: frozenset[str],
+        *,
+        taint: frozenset[TaintLabel],
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream, check and time one call, then record it and yield its completion.
 
@@ -286,11 +272,16 @@ class ModelClient:
         response = ModelResponse(
             content="".join(parts), tool_calls=tuple(calls), stop_reason=stop_reason
         )
-        await self._record(tier, body, response, context)
+        await self._record(tier, body, response, context, taint)
         yield Completion(response, timing)
 
     async def _record(
-        self, tier: Tier, body: dict[str, JsonValue], response: ModelResponse, context: CallContext
+        self,
+        tier: Tier,
+        body: dict[str, JsonValue],
+        response: ModelResponse,
+        context: CallContext,
+        taint: frozenset[TaintLabel],
     ) -> None:
         call = ModelCall(request=body, response=response.model_dump(mode="json"))
         draft = EventDraft(
@@ -299,9 +290,18 @@ class ModelClient:
             data_class=context.data_class,
             payload=call.model_dump(mode="json"),
             caused_by=context.caused_by,
-            taint=context.taint,
+            taint=taint,
         )
         await self._writers[tier].append(draft)
+
+
+def _quarantine_messages(request: ExtractionRequest) -> tuple[ChatMessage, ...]:
+    """Build the quarantine tier's conversation: the only place untrusted text is unwrapped."""
+    instructions = ChatMessage(role=Role.SYSTEM, content=request.instructions)
+    parts = (
+        ChatMessage(role=Role.USER, content=part.text_for_quarantine()) for part in request.content
+    )
+    return (instructions, *parts)
 
 
 async def _completion(events: AsyncGenerator[StreamEvent, None]) -> Completion:

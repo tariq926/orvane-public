@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from typing import Final, Literal, NoReturn
+from typing import Final, Literal, NoReturn, final
 
 import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from orvane.cognition.backend import StreamChunk
+from orvane.cognition.backend import RuntimeGuard, StreamChunk
 from orvane.cognition.errors import (
     ModelError,
     ModelNotInstalledError,
@@ -113,33 +113,76 @@ def _wire_tool(tool: ToolSpec) -> dict[str, JsonValue]:
     }
 
 
-def ollama_http_client(
-    settings: OllamaSettings,
-    *,
-    timeout: httpx.Timeout = DEFAULT_TIMEOUT,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> httpx.AsyncClient:
-    """Build the HTTP client for the runtime: no proxies from the environment, no redirects.
+@final
+class OllamaHttpClient(httpx.AsyncClient):
+    """The runtime's HTTP client: guarded, with no proxies from the environment and no redirects.
 
-    Args:
-        settings: Runtime settings; the URL is already known to be loopback.
-        timeout: Connection, per-chunk read, write and pool timeouts.
-        transport: Replaces the network, for tests.
+    It is its own type, required by `OllamaBackend`, and cannot be built without a guard, so no
+    request reaches the runtime unchecked.
     """
-    return httpx.AsyncClient(
-        base_url=settings.base_url,
-        timeout=timeout,
-        trust_env=False,
-        follow_redirects=False,
-        transport=transport,
-    )
+
+    def __init__(
+        self,
+        settings: OllamaSettings,
+        *,
+        guard: RuntimeGuard,
+        timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """Build the client.
+
+        Args:
+            settings: Runtime settings; the URL is already known to be loopback.
+            guard: Verified before every request the client sends, so nothing reaches a runtime
+                it refuses, whichever code sends it.
+            timeout: Connection, per-chunk read, write and pool timeouts.
+            transport: Replaces the network, for tests; it is guarded all the same.
+        """
+        network = transport or httpx.AsyncHTTPTransport(trust_env=False)
+        super().__init__(
+            base_url=settings.base_url,
+            timeout=timeout,
+            trust_env=False,
+            follow_redirects=False,
+            transport=_GuardedTransport(network, guard, origin=settings.origin),
+        )
+
+
+class _GuardedTransport(httpx.AsyncBaseTransport):
+    """Sends only to the runtime the guard checks, and only after the guard accepts it."""
+
+    def __init__(
+        self, inner: httpx.AsyncBaseTransport, guard: RuntimeGuard, *, origin: tuple[str, str, int]
+    ) -> None:
+        self._inner = inner
+        self._guard = guard
+        self._origin = origin
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        if (url.scheme, url.host, url.port or _HTTP_PORT) != self._origin:
+            raise ModelProtocolError("requests may only go to the configured model runtime")
+        await self._guard.verify()
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+_HTTP_PORT: Final = 80
 
 
 class OllamaBackend:
     """Streams chat answers from the local runtime."""
 
-    def __init__(self, http: httpx.AsyncClient) -> None:
-        """Use `http`, built by `ollama_http_client`; the caller owns and closes it."""
+    def __init__(self, http: OllamaHttpClient) -> None:
+        """Use `http`; the caller owns and closes it.
+
+        Raises:
+            TypeError: If `http` is any other client, which would not be guarded.
+        """
+        if not isinstance(http, OllamaHttpClient):
+            raise TypeError("the Ollama backend needs an OllamaHttpClient, which is guarded")
         self._http = http
 
     async def stream(self, body: Mapping[str, JsonValue]) -> AsyncGenerator[StreamChunk, None]:
@@ -148,7 +191,9 @@ class OllamaBackend:
         The body is sent as canonical JSON, the same bytes the Ledger records.
 
         Raises:
-            ModelUnavailableError: If the runtime cannot be reached or the connection fails.
+            ModelRuntimeUntrustedError: If the guard refuses the runtime; nothing is sent.
+            ModelUnavailableError: If nothing listens on the runtime's port, it cannot be
+                reached, or the connection fails.
             ModelTimeoutError: If connecting or the next chunk takes too long.
             ModelNotInstalledError: If the runtime answers 404 to the chat endpoint.
             ModelProtocolError: If `body` is not canonical JSON, or for any other status, a
@@ -201,26 +246,30 @@ def _check_response(response: httpx.Response) -> None:
 async def _lines(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     """Split a byte stream into non-empty lines of at most `MAX_LINE_BYTES`.
 
-    Each byte is scanned for a newline once, so cost is linear in the stream however it is
-    chunked; the buffer never holds more than one partial line plus one chunk.
+    Only incoming chunks are ever searched; the partial line is only appended to and copied out
+    once when it ends. Cost is therefore linear in the stream however it is chunked, so a
+    runtime dripping one byte at a time cannot force quadratic rescanning, and the partial line
+    never exceeds `MAX_LINE_BYTES`.
     """
-    buffer = bytearray()
+    partial = bytearray()
     async for chunk in chunks:
-        scanned = len(buffer)
-        buffer += chunk
-        start = 0
-        while (end := buffer.find(b"\n", scanned)) != -1:
-            if end - start > MAX_LINE_BYTES:
-                raise ModelProtocolError("the model runtime sent an oversized line")
-            line = bytes(buffer[start:end])
-            start = scanned = end + 1
+        *ended, rest = chunk.split(b"\n")
+        for piece in ended:
+            _append_within_limit(partial, piece)
+            line = bytes(partial)
+            partial.clear()
             if line.strip():
                 yield line
-        del buffer[:start]
-        if len(buffer) > MAX_LINE_BYTES:
-            raise ModelProtocolError("the model runtime sent an oversized line")
-    if bytes(buffer).strip():
-        yield bytes(buffer)
+        _append_within_limit(partial, rest)
+    line = bytes(partial)
+    if line.strip():
+        yield line
+
+
+def _append_within_limit(partial: bytearray, piece: bytes) -> None:
+    if len(partial) + len(piece) > MAX_LINE_BYTES:
+        raise ModelProtocolError("the model runtime sent an oversized line")
+    partial += piece
 
 
 class _WireFunction(BaseModel):

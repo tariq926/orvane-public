@@ -1,4 +1,5 @@
 import pytest
+from assertions import assert_unchained
 
 from orvane.kernel.crypto import KEY_BYTES, Purpose, SecretKey, associated_data, seal, unseal
 from orvane.kernel.errors import AuthenticationFailedError
@@ -92,3 +93,11 @@ def test_key_text_encoding_round_trips():
 def test_malformed_key_text_is_rejected(text):
     with pytest.raises(ValueError, match="key"):
         SecretKey.from_text(text)
+
+
+@pytest.mark.parametrize("damage", ["é", "!"], ids=["not-ascii", "not-base64"])
+def test_malformed_key_text_errors_do_not_carry_the_key(damage):
+    text = SecretKey.generate().to_text()
+    with pytest.raises(ValueError, match="key") as caught:
+        SecretKey.from_text(text[:-4] + damage + text[-3:])
+    assert_unchained(caught.value, text[:-4])

@@ -34,6 +34,9 @@ _STRICT: Final = ConfigDict(frozen=True, extra="forbid", strict=True)
 ModelName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,199}$")]
 """A model as the runtime names it, such as `qwen3:4b`."""
 
+SystemUser = Annotated[str, StringConstraints(pattern=r"^[a-z_][a-z0-9_-]{0,31}$")]
+"""A system account name, such as `ollama`."""
+
 KeepAlive = Annotated[str, StringConstraints(pattern=r"^(?:0|[1-9][0-9]{0,5}[smh])$")]
 """How long the runtime keeps a model loaded after a call: `0`, or a count of s, m or h."""
 
@@ -60,6 +63,8 @@ class Tier(StrEnum):
 
 _URL_CHARACTERS: Final = re.compile(r"[!-~]+")
 """Printable ASCII without spaces: parsers disagree about whitespace and control characters."""
+
+_HTTP_PORT: Final = 80
 
 _NOT_LOOPBACK: Final = "must be an http URL with a loopback IP address"
 
@@ -118,6 +123,8 @@ class OllamaSettings(BaseModel):
         kind: The backend kind; only `ollama` exists.
         base_url: The runtime's address: `http` and a loopback IP literal.
         keep_alive: How long the runtime keeps a model loaded after a call.
+        trusted_users: System accounts allowed to own the runtime's listening socket, besides
+            the user running Orvane; a packaged Ollama runs as `ollama`.
     """
 
     model_config = _STRICT
@@ -125,6 +132,22 @@ class OllamaSettings(BaseModel):
     kind: Literal["ollama"]
     base_url: Annotated[str, AfterValidator(_loopback_http_url)]
     keep_alive: KeepAlive
+    trusted_users: tuple[SystemUser, ...] = Field(max_length=8)
+
+    @property
+    def address(self) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+        """The loopback address the runtime is reached at."""
+        return ipaddress.ip_address(httpx.URL(self.base_url).host)
+
+    @property
+    def port(self) -> int:
+        """The port the runtime is reached at; HTTP's default if the URL names none."""
+        return httpx.URL(self.base_url).port or _HTTP_PORT
+
+    @property
+    def origin(self) -> tuple[str, str, int]:
+        """The scheme, host and port every request to the runtime must go to."""
+        return ("http", httpx.URL(self.base_url).host, self.port)
 
 
 class TierSettings(BaseModel):

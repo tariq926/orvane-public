@@ -9,8 +9,9 @@ recorded as canonical JSON and the Ledger refuses anything else.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated, Final, NoReturn, final
 
 from pydantic import (
     AfterValidator,
@@ -24,6 +25,7 @@ from pydantic import (
 )
 
 from orvane.kernel.canonical import canonical_json
+from orvane.kernel.events import TaintLabel
 
 _STRICT: Final = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -32,6 +34,9 @@ MAX_MESSAGE_CHARS: Final = 1 << 20
 
 MAX_TOKENS_LIMIT: Final = 32_768
 """Largest `max_tokens` a request may ask for."""
+
+MAX_UNTRUSTED_PARTS: Final = 16
+"""Most untrusted parts one extraction may read."""
 
 MAX_JSON_DEPTH: Final = 32
 """Deepest nesting of tool arguments and parameters; deeper values exhaust recursive encoders."""
@@ -183,18 +188,145 @@ class ChatRequest(BaseModel):
         return self
 
 
-class ExtractionRequest(BaseModel):
-    """Content for the quarantine tier to turn into a typed value. It has no way to offer tools.
+_UNTRUSTED_SOURCE: Final = re.compile(r"[a-z0-9_.-]{1,32}")
+
+
+@final
+class UntrustedText:
+    """Content from outside the trust boundary: web pages, email, files, screen text, chats.
+
+    It is deliberately not text: it has no `str` attribute, its `repr` shows only its source and
+    length, and no message, tool or request field accepts it, so untrusted content cannot be put
+    into a conversation that can call tools (invariant 2) by accident. The one way to read it,
+    `text_for_quarantine`, is called only by `ModelClient.extract`, which a structural test
+    enforces. The taint of a call therefore follows from what it reads, not from what its caller
+    declares. Errors never quote the content.
+    """
+
+    __slots__ = ("_untrusted_source", "_untrusted_text")
+    _untrusted_source: str
+    _untrusted_text: str
+
+    def __init__(self, *, source: str, text: str) -> None:
+        """Wrap `text` from `source`.
+
+        Args:
+            source: Where the text came from, such as `web` or `gmail`: 1 to 32 characters of
+                lowercase letters, digits, `_`, `.` and `-`. It becomes `untrusted:<source>`.
+            text: The content.
+
+        Raises:
+            ValueError: If `source` is malformed, or `text` is not a string of valid Unicode of
+                at most `MAX_MESSAGE_CHARS` characters.
+        """
+        if not isinstance(source, str) or _UNTRUSTED_SOURCE.fullmatch(source) is None:
+            raise ValueError("an untrusted source is a short lowercase name")
+        if not isinstance(text, str) or len(text) > MAX_MESSAGE_CHARS:
+            raise ValueError(
+                f"untrusted text is a string of at most {MAX_MESSAGE_CHARS} characters"
+            )
+        if _SURROGATE.search(text) is not None:
+            raise ValueError("untrusted text must be valid Unicode")
+        object.__setattr__(self, "_untrusted_source", source)
+        object.__setattr__(self, "_untrusted_text", text)
+
+    @property
+    def source(self) -> str:
+        """Where the text came from."""
+        return self._untrusted_source
+
+    @property
+    def taint(self) -> TaintLabel:
+        """The Ledger taint label of this content."""
+        return f"untrusted:{self._untrusted_source}"
+
+    def text_for_quarantine(self) -> str:
+        """Return the content, for the quarantine tier's prompt only."""
+        return self._untrusted_text
+
+    def __eq__(self, other: object) -> bool:
+        """Equal if from the same source with the same text."""
+        if not isinstance(other, UntrustedText):
+            return NotImplemented
+        return (self._untrusted_source, self._untrusted_text) == (
+            other._untrusted_source,
+            other._untrusted_text,
+        )
+
+    def __hash__(self) -> int:
+        """Hash consistently with `__eq__`."""
+        return hash((self._untrusted_source, self._untrusted_text))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Refuse changes: content is fixed, and validated, when it is wrapped."""
+        raise AttributeError("untrusted text cannot be changed")
+
+    def __delattr__(self, name: str) -> None:
+        """Refuse changes: content is fixed when it is wrapped."""
+        raise AttributeError("untrusted text cannot be changed")
+
+    def __reduce__(self) -> NoReturn:
+        """Refuse serialisation, which would expose the content."""
+        raise TypeError("untrusted text cannot be serialised")
+
+    def __repr__(self) -> str:
+        """Show the source and length, never the text."""
+        return (
+            f"UntrustedText(source={self._untrusted_source!r}, chars={len(self._untrusted_text)})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractionRequest:
+    """Untrusted content for the quarantine tier to turn into a typed value.
+
+    It has no way to offer tools. The instructions go in the system message and each untrusted
+    part in a separate user message, so parts never run together. Errors never quote content.
 
     Attributes:
-        messages: Instructions and the content to read; at least one message.
+        instructions: What to extract. They are Orvane's own: never build them from content.
+        content: The untrusted parts to read, at least one and at most `MAX_UNTRUSTED_PARTS`.
         max_tokens: Most tokens the answer may have.
     """
 
-    model_config = _STRICT
+    instructions: str
+    content: tuple[UntrustedText, ...]
+    max_tokens: int
 
-    messages: Messages
-    max_tokens: MaxTokens
+    def __post_init__(self) -> None:
+        """Refuse malformed requests before anything is sent.
+
+        Raises:
+            ValueError: If the instructions are empty, too long or not valid Unicode, the content
+                is not a tuple of 1 to `MAX_UNTRUSTED_PARTS` `UntrustedText`s, or `max_tokens` is
+                not an integer from 1 to `MAX_TOKENS_LIMIT`.
+        """
+        if (
+            not isinstance(self.instructions, str)
+            or not 0 < len(self.instructions) <= MAX_MESSAGE_CHARS
+        ):
+            raise ValueError(f"instructions are 1 to {MAX_MESSAGE_CHARS} characters")
+        if _SURROGATE.search(self.instructions) is not None:
+            raise ValueError("instructions must be valid Unicode")
+        if (
+            not isinstance(self.content, tuple)
+            or not 0 < len(self.content) <= MAX_UNTRUSTED_PARTS
+            or not all(isinstance(part, UntrustedText) for part in self.content)
+        ):
+            raise ValueError(
+                f"content is a tuple of 1 to {MAX_UNTRUSTED_PARTS} UntrustedText parts"
+            )
+        if (
+            not isinstance(self.max_tokens, int)
+            or isinstance(self.max_tokens, bool)
+            or not 0 < self.max_tokens <= MAX_TOKENS_LIMIT
+        ):
+            raise ValueError(f"max_tokens is an integer from 1 to {MAX_TOKENS_LIMIT}")
+
+    @property
+    def taint(self) -> frozenset[TaintLabel]:
+        """The taint labels of every source read."""
+        return frozenset(part.taint for part in self.content)
 
 
 class StopReason(StrEnum):
