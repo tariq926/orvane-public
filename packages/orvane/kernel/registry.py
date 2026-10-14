@@ -141,8 +141,24 @@ def _check_part(model: type[BaseModel], encoded: bytes, event_type: str, part: E
     except Exception:  # noqa: BLE001
         # A custom serializer failed; its error may quote the content.
         raise EventSchemaError(event_type, part, _VALIDATOR_FAILED) from None
-    if dumped != decode_json(encoded):
+    if not _same_json(dumped, decode_json(encoded)):
         raise EventSchemaError(event_type, part, _REWRITTEN)
+
+
+def _same_json(left: object, right: object) -> bool:
+    """Compare JSON values like `==`, except that booleans never equal numbers.
+
+    A whole number given for a float field dumps as a float and still counts as unchanged, but a
+    schema that turned `true` into `1` has changed the value.
+    """
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same_json(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(_same_json, left, right))
+    numbers = isinstance(left, int | float) and isinstance(right, int | float)
+    return (numbers or type(left) is type(right)) and left == right
 
 
 REDACTION_SPEC: Final[EventSpec[Empty]] = EventSpec(

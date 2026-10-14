@@ -6,9 +6,15 @@ invariant 4). Metadata schemas are therefore checked when they are registered: e
 accept must be a number, a boolean, null, a member of a closed set, or a string constrained by an
 anchored pattern, and every object key must be declared or pattern-constrained.
 
-A pattern counts only if it must match the whole string: it starts with `^` or `\A`, ends with
-`$`, `\z` or `\Z`, has no top-level alternation and does not switch on multi-line mode. Pydantic
-patterns search, so an unanchored `[a-z]` would accept any sentence containing a letter.
+A pattern, for a value or an object key, counts only if it must match the whole string: it
+starts with `^` or `\A`, ends with `$` or `\z`, has no top-level alternation and switches on
+neither multi-line nor verbose mode. Pydantic patterns search, so an unanchored `[a-z]` would
+accept any sentence containing a letter. Patterns are read with the semantics of Pydantic's
+default Rust regex engine.
+
+Wrap and plain validators are refused too, because they can accept a value without running the
+schema at all. Before-validators are allowed: their result still goes through the schema, and the
+registry refuses any event a schema accepts only by changing it.
 
 This is a guard against mistakes, not against a hostile spec author. It reads the JSON schema, so
 a schema that claims constraints validation does not apply (`json_schema_extra`,
@@ -28,15 +34,22 @@ from pydantic import BaseModel
 _SCALAR_TYPES: Final = frozenset({"integer", "number", "boolean", "null"})
 _COMBINATORS: Final = ("anyOf", "oneOf", "allOf")
 _REF_PREFIX: Final = "#/$defs/"
-_MULTILINE_FLAG: Final = re.compile(r"\(\?[a-zA-Z-]*m")
+_MODE_FLAGS: Final = re.compile(r"\(\?[a-zA-Z-]*[mx]")
+"""Inline flags that defeat anchoring: multi-line moves `^` and `$` to every line, and verbose
+mode turns `#` into a comment that can hide alternation from the scanner."""
+_BYPASSING_VALIDATORS: Final = frozenset({"function-wrap", "function-plain"})
 
 
 def free_text_location(model: type[BaseModel]) -> str | None:
     """Return where `model` would accept free text, or `None` if it accepts only structure.
 
-    The location is a JSON pointer into the model's JSON schema, such as `#/properties/note`. It
-    names part of the schema, never any data.
+    The location is a JSON pointer into the model's JSON schema, such as `#/properties/note`, or
+    `validator:function-wrap` for a validator that could skip the schema. It names part of the
+    schema, never any data.
     """
+    bypass = _bypassing_validator(model.__pydantic_core_schema__)
+    if bypass is not None:
+        return f"validator:{bypass}"
     schema = model.model_json_schema()
     definitions = schema.get("$defs", {})
     return _Walker(definitions).first_problem(schema, "#")
@@ -118,6 +131,8 @@ class _Walker:
             if not isinstance(members, Mapping):
                 return f"{path}/{key}"
             for name, member in members.items():
+                if key == "patternProperties" and not is_anchored(name):
+                    return f"{path}/{key}/{name}"
                 problem = self.first_problem(member, f"{path}/{key}/{name}")
                 if problem is not None:
                     return problem
@@ -129,16 +144,31 @@ class _Walker:
         return f"{path}/additionalProperties"
 
 
+def _bypassing_validator(core_schema: object) -> str | None:
+    """Return the kind of the first validator in a Pydantic core schema that can skip validation."""
+    pending: list[object] = [core_schema]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Mapping):
+            kind = node.get("type")
+            if kind in _BYPASSING_VALIDATORS:
+                return str(kind)
+            pending.extend(node.values())
+        elif isinstance(node, list | tuple):
+            pending.extend(node)
+    return None
+
+
 def is_anchored(pattern: str) -> bool:
     """Return whether `pattern` can only match a whole string, never a part of free text."""
     starts = pattern.startswith(("^", "\\A"))
     ends = (pattern.endswith("$") and not _escaped(pattern, len(pattern) - 1)) or (
-        pattern.endswith(("\\z", "\\Z")) and not _escaped(pattern, len(pattern) - 2)
+        pattern.endswith("\\z") and not _escaped(pattern, len(pattern) - 2)
     )
     return (
         starts
         and ends
-        and _MULTILINE_FLAG.search(pattern) is None
+        and _MODE_FLAGS.search(pattern) is None
         and not _has_top_level_alternation(pattern)
     )
 

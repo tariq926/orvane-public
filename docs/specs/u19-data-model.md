@@ -14,8 +14,9 @@ action is*, and makes the Ledger refuse anything outside it:
   classes the type does not allow, and actors it does not admit. Typos and ad-hoc event shapes can
   no longer reach the permanent log, and readers parse payloads with the same schemas.
 - **Metadata is structural by construction.** `meta` is stored in plaintext and can never be
-  shredded, so a spec whose metadata schema could hold free text (a string without an anchored
-  pattern, free object keys, any JSON value, extra fields) is refused when it is declared.
+  shredded, so a spec whose metadata schema could hold free text (a string or key without an
+  anchored pattern, free object keys, any JSON value, extra fields, a validator that can skip the
+  schema) is refused when it is declared. Patterns follow Pydantic's default Rust regex engine.
 - **Schemas accept values unchanged.** The Ledger stores what was offered, so an event that a
   schema accepts only by rewriting, dropping or ignoring part of it is refused.
 - **Risk tiers 0 to 4** (blueprint 13.2): Observe, Reversible, Impactful, Destructive, Forbidden.
@@ -104,11 +105,14 @@ Key decisions (ADR 0004):
   validators each refused with a content-free, unchained error before anything is written
   (Ledger head unchanged); Secret refused first even for reserved, unknown or oversized events;
   spec-reserved types refused to callers and accepted from the kernel.
-- Property: whatever the Ledger accepts parses to the same model when read back.
+- Property: whatever the Ledger accepts is stored exactly as offered (payload, undo and meta equal
+  the offered values and the validated bytes) and parses to its model when read back.
 - Structural metadata: every way a schema can admit free text is located, including unanchored
-  patterns and hand-written schemas; payload and undo schemas are not restricted.
-- Rewriting schemas (before-validators, `extra="ignore"`, normalizing validators, failing
-  serializers) refuse the event; defaults and whole numbers for floats are not false positives.
+  value and key patterns, multi-line and verbose regex modes, wrap and plain validators, and
+  hand-written schemas; payload and undo schemas are not restricted.
+- Rewriting schemas (before-validators, `extra="ignore"`, normalizing validators, booleans turned
+  into numbers, failing serializers) refuse the event; defaults and whole numbers for floats are
+  not false positives.
 - Golden fixtures for `redaction` and `model.call` validate; every kernel type has a fixture; what
   the kernel writes has the fixtures' shape. Redactions from forgetting and retention conform.
 

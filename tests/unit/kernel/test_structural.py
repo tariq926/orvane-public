@@ -4,7 +4,16 @@ from enum import StrEnum
 from typing import Annotated, Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, JsonValue, RootModel, StringConstraints
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    JsonValue,
+    PlainValidator,
+    RootModel,
+    StringConstraints,
+    WrapValidator,
+)
 
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.event_types import Empty, RedactionMeta
@@ -186,7 +195,6 @@ def test_payload_and_undo_schemas_may_hold_free_text_because_they_are_encrypted(
     [
         r"^[a-z]+$",
         r"\A[a-z]+\z",
-        r"^[a-z]+\Z",
         r"^(a|b)$",
         r"^[|]$",
         r"^[]|]$",
@@ -209,6 +217,8 @@ def test_patterns_that_must_match_the_whole_string_are_anchored(pattern):
         r"^a|b$",
         r"^(a)|(b)$",
         r"(?m)^[a-z]+$",
+        r"^(?x)a#[" "\n" r"|.*$",
+        r"^(?i-x:a)|b$",
         r"^[a-z]+\$",
         r"^[a-z]+\\z",
         r"",
@@ -226,3 +236,45 @@ class Unanchored(BaseModel):
 
 def test_unanchored_patterns_count_as_free_text():
     assert free_text_location(Unanchored) == "#/properties/tool"
+
+
+class UnanchoredKeys(BaseModel):
+    model_config = STRICT
+
+    counts: dict[Annotated[str, StringConstraints(pattern=r"[a-z]")], int]
+
+
+class SkipsSchema(BaseModel):
+    model_config = STRICT
+
+    kind: Annotated[
+        Literal["file", "folder"], WrapValidator(lambda v, h: v if isinstance(v, str) else h(v))
+    ]
+
+
+class ReplacesSchema(BaseModel):
+    model_config = STRICT
+
+    kind: Annotated[Literal["file"], PlainValidator(lambda v: v)]
+
+
+class ChecksFirst(BaseModel):
+    model_config = STRICT
+
+    count: Annotated[int, BeforeValidator(lambda v: v)]
+
+
+def test_unanchored_key_patterns_count_as_free_text():
+    assert free_text_location(UnanchoredKeys) == "#/properties/counts/patternProperties/[a-z]"
+
+
+@pytest.mark.parametrize(
+    ("model", "location"),
+    [(SkipsSchema, "validator:function-wrap"), (ReplacesSchema, "validator:function-plain")],
+)
+def test_validators_that_can_skip_the_schema_count_as_free_text(model, location):
+    assert free_text_location(model) == location
+
+
+def test_before_validators_are_allowed_because_the_schema_still_runs():
+    assert free_text_location(ChecksFirst) is None

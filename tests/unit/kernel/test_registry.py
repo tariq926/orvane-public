@@ -6,13 +6,20 @@ import tempfile
 import traceback
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import pytest
 from fakes import FakeClock, StaticMasterKeySource
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from pydantic import BaseModel, ConfigDict, field_validator, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StringConstraints,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.encoded import MAX_PAYLOAD_BYTES
@@ -630,3 +637,69 @@ def test_free_text_hidden_from_a_meta_schema_never_reaches_the_ledger(open_ledge
 @pytest.mark.parametrize("payload", [{"ratio": 2}, {"ratio": 2.5}, {"ratio": 1, "unit": "in"}])
 def test_defaults_and_whole_numbers_for_floats_are_not_mistaken_for_rewrites(payload):
     REWRITING.validate(note(type="note.measured", payload=payload, meta={}, undo=None))
+
+
+class Flagged(BaseModel):
+    """Turns `true` into `1` before validating, which equality alone would not notice."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    count: int
+
+    @field_validator("count", mode="before")
+    @classmethod
+    def _int(cls, value: object) -> object:
+        return int(value) if isinstance(value, bool) else value
+
+
+def test_booleans_turned_into_numbers_count_as_rewrites():
+    flagged = EventRegistry(
+        [
+            EventSpec(
+                event_type="note.flagged",
+                payload=Flagged,
+                data_classes=frozenset({DataClass.PERSONAL}),
+            )
+        ]
+    )
+    flagged.validate(note(type="note.flagged", payload={"count": 1}, meta={}, undo=None))
+    with pytest.raises(EventSchemaError) as caught:
+        flagged.validate(note(type="note.flagged", payload={"count": True}, meta={}, undo=None))
+    assert caught.value.codes == ("rewritten_by_schema",)
+
+
+KeyedCounts = dict[Annotated[str, StringConstraints(pattern=r"^[a-z]{1,8}$")], int]
+
+
+class Tally(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    counts: KeyedCounts
+
+
+def test_metadata_keys_must_match_their_anchored_pattern(open_ledger):
+    ledger = open_ledger(
+        registry=EventRegistry(
+            [
+                EventSpec(
+                    event_type="note.tallied",
+                    payload=Empty,
+                    meta=Tally,
+                    data_classes=frozenset({DataClass.PUBLIC}),
+                )
+            ]
+        )
+    )
+    tallied = note(type="note.tallied", data_class=DataClass.PUBLIC, payload={}, undo=None)
+    ledger.append(tallied.model_copy(update={"meta": {"counts": {"files": 2}}}))
+    with pytest.raises(EventSchemaError):
+        ledger.append(
+            note(
+                type="note.tallied",
+                data_class=DataClass.PUBLIC,
+                payload={},
+                meta={"counts": {"Alice has cancer": 1}},
+                undo=None,
+            )
+        )
+    assert ledger.head_seq() == 1
