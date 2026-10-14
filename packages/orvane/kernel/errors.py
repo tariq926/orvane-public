@@ -27,6 +27,39 @@ class ReservedEventTypeError(InvalidEventError):
     """A caller tried to append an event type that only the kernel may emit."""
 
 
+class UnknownEventTypeError(InvalidEventError):
+    """The event type is not in the registry, so the Ledger does not know its shape."""
+
+
+class DataClassNotAllowedError(InvalidEventError):
+    """The event type is not declared to carry data of this class."""
+
+
+class EventPart(StrEnum):
+    """The parts of an event that have a schema."""
+
+    PAYLOAD = "payload"
+    META = "meta"
+    UNDO = "undo"
+
+
+class EventSchemaError(InvalidEventError):
+    """Part of an event does not match the schema registered for its type."""
+
+    def __init__(self, event_type: str, part: EventPart, codes: tuple[str, ...]) -> None:
+        """Record what failed to validate.
+
+        Args:
+            event_type: The registered type the event claimed.
+            part: Which part failed.
+            codes: Pydantic error codes such as `missing`, never the offending values.
+        """
+        super().__init__(f"{event_type} {part.value} does not match its schema: {', '.join(codes)}")
+        self.event_type = event_type
+        self.part = part
+        self.codes = codes
+
+
 class UnknownEventError(LedgerError):
     """No event with the requested id exists."""
 

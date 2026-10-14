@@ -4,10 +4,11 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from fakes import FakeClock, StaticMasterKeySource
+from fakes import FakeClock, StaticMasterKeySource, freeform_registry
 
 from orvane.kernel.data_classes import RetentionPolicy
 from orvane.kernel.ledger import Ledger
+from orvane.kernel.registry import EventRegistry
 
 
 @pytest.fixture
@@ -33,12 +34,15 @@ def open_ledger(
     opened: list[Ledger] = []
 
     def _open(
-        retention: RetentionPolicy | None = None, page_size: int = Ledger.DEFAULT_PAGE_SIZE
+        retention: RetentionPolicy | None = None,
+        page_size: int = Ledger.DEFAULT_PAGE_SIZE,
+        registry: EventRegistry | None = None,
     ) -> Ledger:
         ledger = Ledger(
             ledger_path,
             master_keys=master_keys,
             clock=clock,
+            registry=registry or freeform_registry(),
             retention=retention,
             page_size=page_size,
         )

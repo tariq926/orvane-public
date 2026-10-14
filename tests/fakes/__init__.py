@@ -10,10 +10,41 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from pydantic import ConfigDict, JsonValue, RootModel
+
 from orvane.kernel.crypto import SecretKey
+from orvane.kernel.data_classes import DataClass
 from orvane.kernel.errors import MasterKeyMissingError
+from orvane.kernel.registry import EventRegistry, EventSpec
 
 EPOCH_2026 = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
+
+
+class AnyJson(RootModel[JsonValue]):
+    """Accepts any JSON value: for tests about storage, not about event shapes."""
+
+    model_config = ConfigDict(frozen=True)
+
+
+class AnyMeta(RootModel[dict[str, JsonValue]]):
+    """Accepts any JSON object as metadata."""
+
+    model_config = ConfigDict(frozen=True)
+
+
+FREEFORM_EVENT_TYPES = ("chat.message", "action.executed", "voice.turn.end")
+"""Event types that accept any payload, metadata and undo in tests."""
+
+
+def freeform_registry() -> EventRegistry:
+    """The kernel's event types plus `FREEFORM_EVENT_TYPES`, with schemas that accept anything."""
+    storable = frozenset({DataClass.PUBLIC, DataClass.PERSONAL, DataClass.SENSITIVE})
+    return EventRegistry(
+        EventSpec(
+            event_type=name, payload=AnyJson, meta=AnyMeta, undo=AnyJson, data_classes=storable
+        )
+        for name in FREEFORM_EVENT_TYPES
+    )
 
 
 @dataclass

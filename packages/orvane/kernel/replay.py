@@ -12,26 +12,17 @@ from collections.abc import Iterable
 from copy import deepcopy
 from typing import Final, Self
 
-from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from orvane.kernel.canonical import canonical_json
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.errors import ReplayDivergenceError, ReplayUnavailableError
+from orvane.kernel.errors import EventSchemaError, ReplayDivergenceError, ReplayUnavailableError
+from orvane.kernel.event_types import MODEL_CALL_EVENT_TYPE, ModelCall
 from orvane.kernel.events import EventId, NewEvent, OpenedEvent, Revealed, SessionId
 from orvane.kernel.ledger import Ledger
-
-MODEL_CALL_EVENT_TYPE: Final = "model.call"
+from orvane.kernel.registry import MODEL_CALL_SPEC
 
 _JSON: Final = TypeAdapter[JsonValue](JsonValue)
-
-
-class ModelCall(BaseModel):
-    """One model request and the response it produced, as JSON."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    request: JsonValue
-    response: JsonValue
 
 
 def model_call_event(
@@ -93,9 +84,8 @@ class ReplayTape:
             if not isinstance(event.content, Revealed):
                 raise ReplayUnavailableError(f"model call at seq {event.record.seq} was forgotten")
             try:
-                calls.append(ModelCall.model_validate(event.content.payload))
-            except ValidationError:
-                # Validation errors quote the decrypted payload, so they are not chained.
+                calls.append(MODEL_CALL_SPEC.parse_payload(event.content.payload))
+            except EventSchemaError:
                 raise ReplayUnavailableError(
                     f"model call at seq {event.record.seq} is malformed"
                 ) from None

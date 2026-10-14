@@ -1,4 +1,5 @@
 import traceback
+from dataclasses import replace
 
 import pytest
 from hypothesis import given
@@ -7,13 +8,15 @@ from pydantic import ValidationError
 
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.errors import (
+    EventSchemaError,
     LedgerError,
     ReplayDivergenceError,
     ReplayError,
     ReplayUnavailableError,
 )
-from orvane.kernel.events import NewEvent, SessionId, SubjectId
-from orvane.kernel.replay import MODEL_CALL_EVENT_TYPE, ModelCall, ReplayTape, model_call_event
+from orvane.kernel.event_types import MODEL_CALL_EVENT_TYPE, ModelCall
+from orvane.kernel.events import NewEvent, Revealed, SessionId, SubjectId
+from orvane.kernel.replay import ReplayTape, model_call_event
 
 SESSION = SessionId("ses_1")
 CALLS = [
@@ -146,19 +149,32 @@ def test_a_forgotten_session_cannot_be_replayed(ledger):
         ReplayTape.load(ledger, SESSION)
 
 
-def test_a_malformed_record_is_unavailable_without_leaking_its_content(ledger):
-    ledger.append(
-        NewEvent(
-            session=SESSION,
-            actor="model:router",
-            type=MODEL_CALL_EVENT_TYPE,
-            data_class=DataClass.PERSONAL,
-            payload={"request": "TOP-SECRET-PROMPT", "unexpected": 1},
+MALFORMED_CALL = {"request": "TOP-SECRET-PROMPT", "unexpected": 1}
+
+
+def test_the_ledger_refuses_malformed_model_calls_without_leaking_them(ledger):
+    with pytest.raises(EventSchemaError) as caught:
+        ledger.append(
+            NewEvent(
+                session=SESSION,
+                actor="model:router",
+                type=MODEL_CALL_EVENT_TYPE,
+                data_class=DataClass.PERSONAL,
+                payload=MALFORMED_CALL,
+            )
         )
-    )
+
+    assert "TOP-SECRET" not in "".join(traceback.format_exception(caught.value))
+    assert ledger.head_seq() == 0
+
+
+def test_a_malformed_record_is_unavailable_without_leaking_its_content(ledger):
+    record_session(ledger, CALLS[:1])
+    recorded = next(ledger.iter_events(session=SESSION))
+    malformed = replace(recorded, content=Revealed(payload=MALFORMED_CALL, undo=None))
 
     with pytest.raises(ReplayUnavailableError) as caught:
-        ReplayTape.load(ledger, SESSION)
+        ReplayTape.from_events([malformed])
 
     rendered = "".join(traceback.format_exception(caught.value))
     assert "TOP-SECRET" not in rendered

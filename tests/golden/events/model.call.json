@@ -1,0 +1,21 @@
+[
+  {
+    "session": "ses_1",
+    "actor": "model:reasoner",
+    "data_class": "personal",
+    "payload": {
+      "request": {"prompt": "plan", "tier": "reasoner", "handles": ["h_1"]},
+      "response": {"tool": "files.move", "args": {"from": "h_1", "to": "h_2"}}
+    },
+    "meta": {},
+    "undo": null
+  },
+  {
+    "session": "ses_2",
+    "actor": "model:router",
+    "data_class": "public",
+    "payload": {"request": "ping", "response": null},
+    "meta": {},
+    "undo": null
+  }
+]

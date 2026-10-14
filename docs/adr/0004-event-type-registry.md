@@ -1,0 +1,33 @@
+# 0004: The event type registry is enforced by the Ledger
+
+**Status:** accepted
+**Date:** 2026-10-14
+
+## Context
+
+The Ledger is permanent and append-only: a malformed event can never be corrected, only lived
+with. Until now any dotted name and any JSON payload could be appended, so a typo in a type name
+or a drifting payload shape would silently split one kind of event into several, and readers
+(projections, replay, memory) would each guess at payload shapes. The blueprint asks for event
+schemas that are versioned and evolve compatibly (`.cursor/rules/30-ledger.mdc`).
+
+## Decision
+
+- Every event type is declared once as an `EventSpec`: a payload schema, a metadata schema and the
+  data classes it may carry. Schemas are frozen Pydantic models that forbid unknown fields and are
+  validated in strict JSON mode.
+- The `Ledger` requires an `EventRegistry` and validates every append, kernel events included,
+  before encrypting. Unknown types are refused (deny by default).
+- Each layer contributes the specs of the events it owns; the kernel's own (`redaction`,
+  `model.call`) are always part of every registry.
+- Evolution: a compatible change adds optional fields with defaults. An incompatible change uses a
+  new type name (for example `action.executed.v2`), and readers handle both. Schema versions are
+  therefore never stored per event. Golden fixtures of each type as first recorded must keep
+  validating.
+
+## Consequences
+
+- Producers build events from typed models, and readers parse payloads with the same schemas.
+- Every new event type needs a spec and a golden fixture before it can be written.
+- Records written before this ADR were never validated; the Ledger was not in use outside tests,
+  so no migration is needed.

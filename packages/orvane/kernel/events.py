@@ -45,6 +45,9 @@ _ACTOR: Final = r"^(user|system|(model|skill|channel):[a-z0-9_.-]+|agent:mcp:[a-
 _EVENT_TYPE: Final = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
 _TAINT: Final = r"^untrusted:[a-z0-9_.-]+$"
 _EVENT_ID: Final = r"^evt_[0-9a-f]{32}$"
+_KEY_ID: Final = r"^key_[0-9a-f]{32}$"
+EVENT_TYPE_PATTERN: Final = _EVENT_TYPE
+"""Dotted lowercase event type names, such as `action.executed`."""
 
 Identifier = Annotated[str, StringConstraints(pattern=_IDENTIFIER)]
 Actor = Annotated[str, StringConstraints(pattern=_ACTOR)]
@@ -53,6 +56,7 @@ Actor = Annotated[str, StringConstraints(pattern=_ACTOR)]
 EventType = Annotated[str, StringConstraints(pattern=_EVENT_TYPE)]
 TaintLabel = Annotated[str, StringConstraints(pattern=_TAINT)]
 EventIdField = Annotated[str, StringConstraints(pattern=_EVENT_ID)]
+KeyIdField = Annotated[str, StringConstraints(pattern=_KEY_ID)]
 
 
 def is_event_id(value: str) -> bool:

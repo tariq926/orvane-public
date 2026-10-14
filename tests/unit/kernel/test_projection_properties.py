@@ -4,7 +4,7 @@ import asyncio
 import tempfile
 from pathlib import Path
 
-from fakes import FakeClock, StaticMasterKeySource
+from fakes import FakeClock, StaticMasterKeySource, freeform_registry
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -94,6 +94,7 @@ def test_following_equals_rebuilding_and_keeps_no_forgotten_text(ops):
             Path(directory) / "ledger.db",
             master_keys=StaticMasterKeySource(),
             clock=FakeClock(),
+            registry=freeform_registry(),
         )
         try:
             followed, rebuilt = asyncio.run(followed_and_rebuilt(ledger, ops))

@@ -51,6 +51,7 @@ from orvane.kernel.events import (
 from orvane.kernel.hashchain import ChainVerifier, VerificationReport
 from orvane.kernel.keychain import MasterKeySource
 from orvane.kernel.keys import SubjectKeyStore, ensure_master_key_matches, has_master_key_check
+from orvane.kernel.registry import EventRegistry
 from orvane.kernel.schema import open_database
 from orvane.kernel.shred import RedactionReceipt
 from orvane.kernel.transaction import MAX_META_BYTES, MAX_PAYLOAD_BYTES, WriteTransaction
@@ -71,12 +72,15 @@ class Ledger:
     MAX_PAYLOAD_BYTES: ClassVar[int] = MAX_PAYLOAD_BYTES
     MAX_META_BYTES: ClassVar[int] = MAX_META_BYTES
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
+        # Every argument after `path` is keyword-only and an independent injected dependency or
+        # setting; bundling them into an options object would only hide that.
         self,
         path: Path,
         *,
         master_keys: MasterKeySource,
         clock: Clock,
+        registry: EventRegistry,
         retention: RetentionPolicy | None = None,
         page_size: int = DEFAULT_PAGE_SIZE,
     ) -> None:
@@ -87,6 +91,7 @@ class Ledger:
             master_keys: Where the master key comes from (the OS keychain in production). A new
                 key is created only for a brand-new Ledger.
             clock: Source of time for timestamps, rotation and expiry.
+            registry: The event types this Ledger accepts; every append is validated against it.
             retention: Lifetimes per data class; defaults to the blueprint's.
             page_size: Records fetched per database round trip when scanning.
 
@@ -106,6 +111,7 @@ class Ledger:
         self._listeners: list[CommitListener] = []
         self._forget_generation = 0
         self._clock = clock
+        self._registry = registry
         self._page_size = page_size
         self._db: sqlite3.Connection | None = open_database(path)
         try:
@@ -130,7 +136,8 @@ class Ledger:
             SecretDataRefusedError: For Secret data.
             ReservedEventTypeError: For kernel-only event types.
             ReservedSubjectError: For the kernel's own subject.
-            InvalidEventError: For oversized or non-canonical content.
+            InvalidEventError: If the event does not match its registered spec, or its content is
+                oversized.
             LedgerStorageError: If the database fails; nothing is committed.
             LedgerClosedError: After `close()`.
         """
@@ -305,7 +312,7 @@ class Ledger:
             except sqlite3.Error as err:
                 raise LedgerStorageError("the ledger could not start a write") from err
             try:
-                txn = WriteTransaction(db, self._keys, self._now_us())
+                txn = WriteTransaction(db, self._keys, self._registry, self._now_us())
                 yield txn
                 db.execute("COMMIT")
             except BaseException as err:

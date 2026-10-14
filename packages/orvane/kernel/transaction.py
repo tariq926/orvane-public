@@ -28,6 +28,7 @@ from orvane.kernel.events import (
 )
 from orvane.kernel.hashchain import link
 from orvane.kernel.keys import SubjectKeyStore
+from orvane.kernel.registry import EventRegistry
 
 MAX_PAYLOAD_BYTES: Final = 1 << 20
 """Largest encoded payload or undo record. Bulk data belongs in files referenced by handle."""
@@ -39,16 +40,24 @@ MAX_META_BYTES: Final = 16 << 10
 class WriteTransaction:
     """Appends events within one open database transaction."""
 
-    def __init__(self, db: sqlite3.Connection, keys: SubjectKeyStore, now_us: int) -> None:
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        keys: SubjectKeyStore,
+        registry: EventRegistry,
+        now_us: int,
+    ) -> None:
         """Bind to an open transaction.
 
         Args:
             db: Connection with a transaction already begun by the caller.
             keys: Subject keys on the same connection.
+            registry: The event shapes this Ledger accepts.
             now_us: The time every event in this transaction is stamped with.
         """
         self._db = db
         self._keys = keys
+        self._registry = registry
         self._now_us = now_us
         self._last_seq: int | None = None
         self._redacted = False
@@ -80,7 +89,8 @@ class WriteTransaction:
             ReservedEventTypeError: If the type is reserved for the kernel.
             ReservedSubjectError: If the event would be encrypted under the kernel's subject.
             SecretDataRefusedError: For Secret data.
-            InvalidEventError: If the payload, undo or meta is too large or not canonical JSON.
+            InvalidEventError: If the event does not match its registered spec, or its payload,
+                undo or meta is too large.
         """
         if event.type in RESERVED_EVENT_TYPES:
             raise ReservedEventTypeError(f"event type {event.type!r} is reserved for the kernel")
@@ -93,6 +103,7 @@ class WriteTransaction:
 
         Raises:
             ValueError: If the type is not reserved; ordinary events must use `append`.
+            InvalidEventError: If the event does not match its registered spec.
         """
         if event.type not in RESERVED_EVENT_TYPES:
             raise ValueError(f"event type {event.type!r} is not reserved")
@@ -102,9 +113,11 @@ class WriteTransaction:
         return record
 
     def _append(self, event: NewEvent) -> LedgerRecord:
+        # Size limits first, so an oversized event is refused before its schema is parsed.
         payload = _encode(event.payload, "payload", MAX_PAYLOAD_BYTES)
         undo = None if event.undo is None else _encode(event.undo, "undo", MAX_PAYLOAD_BYTES)
         _encode(event.meta, "meta", MAX_META_BYTES)
+        self._registry.validate(event)
         key_id, key = self._keys.key_for_write(
             event.effective_subject, event.data_class, self._now_us
         )

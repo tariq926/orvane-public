@@ -1,0 +1,28 @@
+[
+  {
+    "session": "ses_1",
+    "actor": "user",
+    "data_class": "public",
+    "payload": {},
+    "meta": {
+      "scope": "subject",
+      "categories": ["personal", "sensitive"],
+      "keys_shredded": 2,
+      "key_ids": ["key_0123456789abcdef0123456789abcdef", "key_fedcba9876543210fedcba9876543210"]
+    },
+    "undo": null
+  },
+  {
+    "session": "system",
+    "actor": "system",
+    "data_class": "public",
+    "payload": {},
+    "meta": {
+      "scope": "retention",
+      "categories": ["sensitive"],
+      "keys_shredded": 1,
+      "key_ids": ["key_00000000000000000000000000000001"]
+    },
+    "undo": null
+  }
+]

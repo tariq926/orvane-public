@@ -5,7 +5,7 @@ import tempfile
 from datetime import timedelta
 from pathlib import Path
 
-from fakes import FakeClock, StaticMasterKeySource
+from fakes import FakeClock, StaticMasterKeySource, freeform_registry
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -54,6 +54,7 @@ def open_temp_ledger(directory: str) -> Ledger:
         Path(directory) / "ledger.db",
         master_keys=StaticMasterKeySource(),
         clock=FakeClock(),
+        registry=freeform_registry(),
         page_size=3,
     )
 

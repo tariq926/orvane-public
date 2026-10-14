@@ -8,13 +8,11 @@ which opaque key ids. It never records *what*: no subject names, no content.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Final
-
-from pydantic import JsonValue
 
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.errors import ReservedSubjectError
+from orvane.kernel.event_types import RedactionMeta, RedactionScope
 from orvane.kernel.events import (
     KERNEL_SUBJECT,
     REDACTION_EVENT_TYPE,
@@ -29,13 +27,6 @@ from orvane.kernel.transaction import WriteTransaction
 
 SYSTEM_SESSION: Final = SessionId("system")
 """Session for work the kernel does on its own, such as retention."""
-
-
-class RedactionScope(StrEnum):
-    """What triggered a redaction."""
-
-    SUBJECT = "subject"
-    RETENTION = "retention"
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,20 +83,19 @@ def _record(
     if not shredded:
         return RedactionReceipt(key_ids=(), record=None, residue_cleared=True)
     key_ids = tuple(key.key_id for key in shredded)
-    categories: list[JsonValue] = [*sorted({key.data_class.value for key in shredded})]
-    recorded_key_ids: list[JsonValue] = [*key_ids]
+    meta = RedactionMeta(
+        scope=scope,
+        categories=tuple(sorted({key.data_class for key in shredded})),
+        keys_shredded=len(key_ids),
+        key_ids=key_ids,
+    )
     redaction = NewEvent(
         session=session,
         actor=actor,
         type=REDACTION_EVENT_TYPE,
         data_class=DataClass.PUBLIC,
         payload={},
-        meta={
-            "scope": scope.value,
-            "categories": categories,
-            "keys_shredded": len(shredded),
-            "key_ids": recorded_key_ids,
-        },
+        meta=meta.model_dump(mode="json"),
         subject=KERNEL_SUBJECT,
     )
     record = txn.append_reserved(redaction)
