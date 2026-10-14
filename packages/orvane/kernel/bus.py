@@ -33,8 +33,9 @@ def read_batch(ledger: Ledger, after_seq: int, limit: int) -> list[OpenedEvent]:
 class EventBus:
     """Wakes async subscribers whenever the Ledger commits new events.
 
-    Create it on the event loop that will consume it. It hears every commit, whichever thread or
-    code path made it (appends, forgetting, retention), through a Ledger commit listener.
+    Create it on the event loop that will consume it, and call `close()` from that loop. It hears
+    every commit, whichever thread or code path made it (appends, forgetting, retention), through a
+    Ledger commit listener.
     """
 
     def __init__(self, ledger: Ledger, *, batch_size: int = DEFAULT_BATCH_SIZE) -> None:
@@ -53,15 +54,12 @@ class EventBus:
         self._loop = asyncio.get_running_loop()
         self._ledger = ledger
         self._batch_size = batch_size
-        self._head = ledger.head_seq()
+        # Starting at 0 instead of asking the Ledger keeps the constructor off the database. It is
+        # safe because subscriptions always read before they wait.
+        self._head = 0
         self._waiters: set[asyncio.Future[None]] = set()
         self._closed = False
         ledger.add_commit_listener(self._on_commit)
-
-    @property
-    def head_seq(self) -> int:
-        """The newest sequence number the bus has heard of."""
-        return self._head
 
     @property
     def closed(self) -> bool:
@@ -79,7 +77,9 @@ class EventBus:
             after_seq: Deliver only events with a greater sequence number.
             session: Deliver only events of this session.
         """
-        return Subscription(self, after_seq=after_seq, session=session)
+        return Subscription(
+            self, self._ledger, after_seq=after_seq, session=session, batch_size=self._batch_size
+        )
 
     def close(self) -> None:
         """Stop listening and end every subscription once its buffered events are delivered."""
@@ -90,7 +90,11 @@ class EventBus:
         self._wake_all()
 
     async def wait_beyond(self, seq: int) -> None:
-        """Return once the head is past `seq` or the bus is closed. Cancellation-safe."""
+        """Return once a commit past `seq` has been heard of, or the bus is closed.
+
+        Returns at once if such a commit was already heard of, so a caller that reads the Ledger up
+        to `seq` and then waits never misses a commit made in between. Cancellation-safe.
+        """
         while self._head <= seq and not self._closed:
             waiter: asyncio.Future[None] = self._loop.create_future()
             self._waiters.add(waiter)
@@ -99,17 +103,15 @@ class EventBus:
             finally:
                 self._waiters.discard(waiter)
 
-    async def read_after(self, after_seq: int) -> list[OpenedEvent]:
-        """Read the next batch of events after `after_seq` in a worker thread."""
-        return await asyncio.to_thread(read_batch, self._ledger, after_seq, self._batch_size)
-
     def _on_commit(self, head_seq: int) -> None:
         """Commit listener; runs on whichever thread committed."""
         try:
             self._loop.call_soon_threadsafe(self._advance, head_seq)
         except RuntimeError:
-            # The loop has shut down, so nobody is left to wake.
+            # The loop has shut down without closing the bus; nobody is left to wake, so stop
+            # listening instead of failing on every later commit.
             _log.debug("bus.loop_closed")
+            self._ledger.remove_commit_listener(self._on_commit)
 
     def _advance(self, head_seq: int) -> None:
         if head_seq > self._head:
@@ -123,23 +125,37 @@ class EventBus:
 
 
 class Subscription(AsyncIterator[OpenedEvent]):
-    """Events from one position onwards, in order, each delivered exactly once.
+    """Events from one position onwards, in order, each delivered once.
 
-    The position advances over every event read, including ones filtered out by session, so the
-    subscription never re-reads or waits on events it has already passed.
+    Events are read from the Ledger in batches and decrypted ahead of delivery. If keys are shredded
+    while events wait in the buffer, the buffer is dropped and read again, so an event is never
+    delivered with content that was forgotten before it was handed out.
     """
 
-    def __init__(self, bus: EventBus, *, after_seq: int, session: SessionId | None) -> None:
+    def __init__(
+        self,
+        bus: EventBus,
+        ledger: Ledger,
+        *,
+        after_seq: int,
+        session: SessionId | None,
+        batch_size: int,
+    ) -> None:
         """Start after `after_seq`; see `EventBus.subscribe`."""
         self._bus = bus
-        self._position = after_seq
+        self._ledger = ledger
         self._session = session
+        self._batch_size = batch_size
+        self._read_upto = after_seq
         self._pending: deque[OpenedEvent] = deque()
+        self._generation = 0
 
     @property
     def position(self) -> int:
-        """Sequence number of the last event read from the Ledger."""
-        return self._position
+        """Every event up to this sequence number has been delivered or filtered out."""
+        if self._pending:
+            return self._pending[0].record.seq - 1
+        return self._read_upto
 
     def __aiter__(self) -> Subscription:
         """Return this subscription."""
@@ -150,17 +166,30 @@ class Subscription(AsyncIterator[OpenedEvent]):
 
         Raises:
             StopAsyncIteration: When the bus is closed and nothing is buffered.
+            LedgerClosedError: If the Ledger is closed while events remain to be read.
         """
-        while not self._pending:
+        while True:
+            self._drop_stale_buffer()
+            if self._pending:
+                return self._pending.popleft()
             if self._bus.closed:
                 raise StopAsyncIteration
-            batch = await self._bus.read_after(self._position)
+            generation = self._ledger.forget_generation
+            batch = await asyncio.to_thread(
+                read_batch, self._ledger, self._read_upto, self._batch_size
+            )
             if not batch:
-                await self._bus.wait_beyond(self._position)
+                await self._bus.wait_beyond(self._read_upto)
                 continue
-            self._position = batch[-1].record.seq
+            self._generation = generation
+            self._read_upto = batch[-1].record.seq
             self._pending.extend(e for e in batch if self._matches(e))
-        return self._pending.popleft()
+
+    def _drop_stale_buffer(self) -> None:
+        """Discard buffered plaintext if keys were shredded since it was read."""
+        if self._pending and self._ledger.forget_generation != self._generation:
+            self._read_upto = self.position
+            self._pending.clear()
 
     def _matches(self, event: OpenedEvent) -> bool:
         return self._session is None or event.record.event.session == self._session

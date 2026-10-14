@@ -5,9 +5,11 @@ import pytest
 
 from orvane.kernel.bus import EventBus
 from orvane.kernel.data_classes import DataClass
+from orvane.kernel.errors import ProjectionFailedError
 from orvane.kernel.events import NewEvent, OpenedEvent, Revealed, SessionId, SubjectId
-from orvane.kernel.projections.rebuild import ProjectionRunner
+from orvane.kernel.projections.rebuild import ProjectionRunner, View
 from orvane.kernel.projections.sessions import SessionsProjection, SessionSummary
+from orvane.kernel.retention import RetentionKeeper
 
 TIMEOUT = 5
 
@@ -24,122 +26,300 @@ def event(session="ses_1", text="hello", **overrides) -> NewEvent:
     return NewEvent(**fields)
 
 
+def forget(ledger, session="ses_1"):
+    return ledger.forget_subject(SubjectId(session), session=SessionId(session), actor="user")
+
+
 class TextIndex:
     """A projection that holds plaintext, like a future memory index would."""
 
     def __init__(self) -> None:
-        self.texts: dict[str, str] = {}
-        self.resets = 0
-        self.changed = asyncio.Event()
-
-    def reset(self) -> None:
-        self.texts = {}
-        self.resets += 1
+        self.texts: dict[int, str] = {}
+        self.applied = 0
 
     def apply(self, event: OpenedEvent) -> None:
-        self.changed.set()
+        self.applied += 1
         content = event.content
         if event.record.event.type != "chat.message":
             return
         if isinstance(content, Revealed) and isinstance(content.payload, dict):
-            self.texts[event.record.event.id] = str(content.payload.get("text"))
+            self.texts[event.record.seq] = str(content.payload.get("text"))
+
+
+class CountingFactory:
+    """Builds `TextIndex` instances and counts how many were built."""
+
+    def __init__(self) -> None:
+        self.built: list[TextIndex] = []
+
+    def __call__(self) -> TextIndex:
+        self.built.append(TextIndex())
+        return self.built[-1]
+
+
+class Signalling(TextIndex):
+    """A `TextIndex` that sets `started` on its first apply, so a test can act mid-rebuild."""
+
+    def __init__(self, started: asyncio.Event) -> None:
+        super().__init__()
+        self.started = started
+
+    def apply(self, event: OpenedEvent) -> None:
+        super().apply(event)
+        self.started.set()
+
+
+class SwitchableFactory:
+    """Builds plain `TextIndex` instances until `signal_next_build()` is called."""
+
+    def __init__(self) -> None:
+        self.started: asyncio.Event | None = None
+
+    def signal_next_build(self) -> asyncio.Event:
+        self.started = asyncio.Event()
+        return self.started
+
+    def __call__(self) -> TextIndex:
+        return TextIndex() if self.started is None else Signalling(self.started)
+
+
+class Exploding:
+    """A projection with a bug: it raises on one sequence number, quoting the event."""
+
+    def __init__(self, at_seq: int) -> None:
+        self.at_seq = at_seq
+
+    def apply(self, event: OpenedEvent) -> None:
+        if event.record.seq == self.at_seq:
+            raise KeyError(f"bug while reading {event.content!r}")
 
 
 async def test_rebuild_applies_every_event(ledger):
     for text in ["a", "b", "c"]:
         ledger.append(event(text=text))
-    index = TextIndex()
+    index = View(TextIndex)
     runner = ProjectionRunner(ledger, [index])
 
     await runner.rebuild()
 
-    assert sorted(index.texts.values()) == ["a", "b", "c"]
+    assert sorted(index.current.texts.values()) == ["a", "b", "c"]
     assert runner.position == 3
 
 
 async def test_rebuild_crosses_page_boundaries(ledger):
     for n in range(7):
         ledger.append(event(text=str(n)))
-    index = TextIndex()
+    index = View(TextIndex)
 
     await ProjectionRunner(ledger, [index], page_size=3).rebuild()
 
-    assert len(index.texts) == 7
+    assert len(index.current.texts) == 7
 
 
 async def test_rebuild_twice_gives_the_same_state(ledger):
     for text in ["a", "b"]:
         ledger.append(event(text=text))
-    index = TextIndex()
+    index = View(TextIndex)
     runner = ProjectionRunner(ledger, [index])
 
     await runner.rebuild()
-    first = dict(index.texts)
+    first = dict(index.current.texts)
     await runner.rebuild()
 
-    assert index.texts == first
+    assert index.current.texts == first
 
 
 async def test_catch_up_applies_only_new_events(ledger):
     ledger.append(event(text="a"))
-    index = TextIndex()
+    factory = CountingFactory()
+    index = View(factory)
     runner = ProjectionRunner(ledger, [index])
     await runner.rebuild()
 
     ledger.append(event(text="b"))
-    applied = await runner.catch_up()
+    await runner.catch_up()
 
-    assert applied == 1
-    assert sorted(index.texts.values()) == ["a", "b"]
-    assert index.resets == 1
+    assert sorted(index.current.texts.values()) == ["a", "b"]
+    assert index.current.applied == 2
+    assert len(factory.built) == 2
+
+
+async def test_catch_up_without_a_rebuild_starts_from_the_beginning(ledger):
+    ledger.append(event(text="a"))
+    index = View(TextIndex)
+
+    await ProjectionRunner(ledger, [index]).catch_up()
+
+    assert list(index.current.texts.values()) == ["a"]
 
 
 async def test_forgetting_removes_derived_plaintext(ledger):
     ledger.append(event(session="ses_1", text="private"))
     ledger.append(event(session="ses_2", text="kept"))
-    index = TextIndex()
+    index = View(TextIndex)
     runner = ProjectionRunner(ledger, [index])
     await runner.rebuild()
 
-    ledger.forget_subject(SubjectId("ses_1"), session=SessionId("ses_1"), actor="user")
+    forget(ledger)
     await runner.catch_up()
 
-    assert list(index.texts.values()) == ["kept"]
+    assert list(index.current.texts.values()) == ["kept"]
     assert runner.position == 3
 
 
-async def test_expiry_removes_derived_plaintext(ledger, clock):
+async def test_many_redactions_cost_one_rebuild(ledger):
+    for n in range(10):
+        ledger.append(event(session=f"ses_{n}"))
+    factory = CountingFactory()
+    runner = ProjectionRunner(ledger, [View(factory)])
+    await runner.rebuild()
+
+    for n in range(10):
+        forget(ledger, f"ses_{n}")
+    await runner.catch_up()
+
+    assert len(factory.built) == 3
+    assert factory.built[-1].texts == {}
+    assert runner.position == 20
+
+
+async def test_readers_see_the_previous_state_until_a_rebuild_completes(ledger):
+    for n in range(6):
+        ledger.append(event(text=str(n)))
+    factory = SwitchableFactory()
+    index = View(factory)
+    runner = ProjectionRunner(ledger, [index], page_size=1)
+    await runner.rebuild()
+    before = index.current
+    started = factory.signal_next_build()
+
+    task = asyncio.create_task(runner.rebuild())
+    await asyncio.wait_for(started.wait(), TIMEOUT)
+
+    assert index.current is before
+    assert len(index.current.texts) == 6
+    await asyncio.wait_for(task, TIMEOUT)
+    assert isinstance(index.current, Signalling)
+    assert len(index.current.texts) == 6
+
+
+async def test_a_forget_during_a_rebuild_is_never_missed(ledger):
+    ledger.append(event(session="ses_1", text="private"))
+    ledger.append(event(session="ses_2", text="kept"))
+    forgotten_once = []
+
+    class ForgetsMidway(TextIndex):
+        def apply(self, event: OpenedEvent) -> None:
+            super().apply(event)
+            if not forgotten_once:
+                forgotten_once.append(forget(ledger))
+
+    index = View(ForgetsMidway)
+
+    await ProjectionRunner(ledger, [index], page_size=1).rebuild()
+
+    assert list(index.current.texts.values()) == ["kept"]
+
+
+async def test_a_failing_projection_clears_every_view(ledger):
+    for n in range(3):
+        ledger.append(event(text=f"secret-{n}"))
+    first, second = View(TextIndex), View(TextIndex)
+    runner = ProjectionRunner(ledger, [first, View(lambda: Exploding(at_seq=4)), second])
+    await runner.rebuild()
+
+    ledger.append(event(text="secret-3"))
+    with pytest.raises(ProjectionFailedError) as caught:
+        await runner.catch_up()
+
+    assert caught.value.seq == 4
+    assert caught.value.projection == "Exploding"
+    assert "secret" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__
+    assert first.current.texts == second.current.texts == {}
+    assert runner.position == 0
+
+
+async def test_a_failing_rebuild_clears_every_view(ledger):
+    ledger.append(event(text="a"))
+    index = View(TextIndex)
+    runner = ProjectionRunner(ledger, [index, View(lambda: Exploding(at_seq=2))])
+    await runner.rebuild()
+    ledger.append(event(text="b"))
+
+    with pytest.raises(ProjectionFailedError):
+        await runner.rebuild()
+
+    assert index.current.texts == {}
+    assert runner.position == 0
+
+
+async def test_a_cancelled_rebuild_clears_every_view(ledger):
+    for n in range(4):
+        ledger.append(event(text=str(n)))
+    factory = SwitchableFactory()
+    index = View(factory)
+    runner = ProjectionRunner(ledger, [index], page_size=1)
+    await runner.rebuild()
+    started = factory.signal_next_build()
+
+    task = asyncio.create_task(runner.rebuild())
+    await asyncio.wait_for(started.wait(), TIMEOUT)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert index.current.texts == {}
+    assert runner.position == 0
+
+
+async def test_expiry_reaches_projections_through_the_retention_keeper(ledger, clock):
     ledger.append(event(text="short-lived", data_class=DataClass.SENSITIVE))
-    index = TextIndex()
+    index = View(TextIndex)
     runner = ProjectionRunner(ledger, [index])
     await runner.rebuild()
 
     clock.advance(timedelta(days=7))
-    ledger.enforce_retention()
+    await RetentionKeeper(ledger, clock).enforce()
     await runner.catch_up()
 
-    assert index.texts == {}
+    assert index.current.texts == {}
 
 
 async def test_following_the_bus_keeps_projections_current(ledger):
     bus = EventBus(ledger)
-    index = TextIndex()
+    index = View(TextIndex)
     runner = ProjectionRunner(ledger, [index])
-    await runner.rebuild()
     follower = asyncio.create_task(runner.follow(bus))
 
-    await bus.append(event(text="live"))
-    await asyncio.wait_for(_until(index, lambda: "live" in index.texts.values()), TIMEOUT)
-    await asyncio.to_thread(
-        ledger.forget_subject, SubjectId("ses_1"), session=SessionId("ses_1"), actor="user"
-    )
-    await asyncio.wait_for(_until(index, lambda: runner.position == 2), TIMEOUT)
+    record = await bus.append(event(text="live"))
+    await asyncio.wait_for(runner.wait_until_applied(record.seq), TIMEOUT)
+    assert list(index.current.texts.values()) == ["live"]
 
-    assert index.texts == {}
+    receipt = await asyncio.to_thread(forget, ledger)
+    await asyncio.wait_for(runner.wait_until_applied(receipt.record.seq), TIMEOUT)
+    assert index.current.texts == {}
 
     bus.close()
     await asyncio.wait_for(follower, TIMEOUT)
-    assert runner.position == 2
+
+
+async def test_rebuilding_while_following_never_applies_an_event_twice(ledger):
+    bus = EventBus(ledger)
+    factory = CountingFactory()
+    runner = ProjectionRunner(ledger, [View(factory)])
+    follower = asyncio.create_task(runner.follow(bus))
+
+    for _ in range(3):
+        await bus.append(event())
+    await runner.rebuild()
+    await asyncio.wait_for(runner.wait_until_applied(3), TIMEOUT)
+    await runner.catch_up()
+
+    assert factory.built[-1].applied == 3
+    bus.close()
+    await asyncio.wait_for(follower, TIMEOUT)
 
 
 def test_page_size_must_be_positive(ledger):
@@ -147,17 +327,17 @@ def test_page_size_must_be_positive(ledger):
         ProjectionRunner(ledger, [], page_size=0)
 
 
-async def test_forgetting_during_a_multi_page_rebuild_stops_at_the_redaction(ledger):
+async def test_rebuild_after_forgetting_spans_pages(ledger):
     for n in range(5):
         ledger.append(event(session="ses_1", text=str(n)))
-    ledger.forget_subject(SubjectId("ses_1"), session=SessionId("ses_1"), actor="user")
+    forget(ledger)
     for n in range(4):
         ledger.append(event(session="ses_2", text=f"after-{n}"))
-    index = TextIndex()
+    index = View(TextIndex)
 
     await ProjectionRunner(ledger, [index], page_size=2).rebuild()
 
-    assert sorted(index.texts.values()) == [f"after-{n}" for n in range(4)]
+    assert sorted(index.current.texts.values()) == [f"after-{n}" for n in range(4)]
 
 
 async def test_sessions_projection_summarizes_activity(ledger, clock):
@@ -166,12 +346,12 @@ async def test_sessions_projection_summarizes_activity(ledger, clock):
     ledger.append(event(session="ses_b"))
     clock.advance(timedelta(minutes=5))
     last = ledger.append(event(session="ses_a"))
-    sessions = SessionsProjection()
+    sessions = View(SessionsProjection)
 
     await ProjectionRunner(ledger, [sessions]).rebuild()
 
     first_ts = last.event.ts_us - 10 * 60 * 1_000_000
-    assert sessions.summaries() == [
+    assert sessions.current.summaries() == [
         SessionSummary(
             session=SessionId("ses_a"),
             first_ts_us=first_ts,
@@ -187,24 +367,18 @@ async def test_sessions_projection_summarizes_activity(ledger, clock):
             forgotten=0,
         ),
     ]
-    assert sessions.get(SessionId("ses_b")).events == 1
-    assert sessions.get(SessionId("missing")) is None
+    assert sessions.current.get(SessionId("ses_b")).events == 1
+    assert sessions.current.get(SessionId("missing")) is None
 
 
 async def test_sessions_projection_counts_forgotten_events(ledger):
     ledger.append(event(session="ses_a"))
     ledger.append(event(session="ses_a"))
-    ledger.forget_subject(SubjectId("ses_a"), session=SessionId("ses_a"), actor="user")
-    sessions = SessionsProjection()
+    forget(ledger, "ses_a")
+    sessions = View(SessionsProjection)
 
     await ProjectionRunner(ledger, [sessions]).rebuild()
 
-    summary = sessions.get(SessionId("ses_a"))
+    summary = sessions.current.get(SessionId("ses_a"))
     assert summary.events == 3
     assert summary.forgotten == 2
-
-
-async def _until(index, condition):
-    while not condition():
-        index.changed.clear()
-        await index.changed.wait()

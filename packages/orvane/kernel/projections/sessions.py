@@ -37,10 +37,6 @@ class SessionsProjection:
         """Start empty."""
         self._sessions: dict[SessionId, SessionSummary] = {}
 
-    def reset(self) -> None:
-        """Forget all summaries."""
-        self._sessions = {}
-
     def apply(self, event: OpenedEvent) -> None:
         """Count `event` towards its session."""
         sealed = event.record.event

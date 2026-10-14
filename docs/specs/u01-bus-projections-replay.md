@@ -13,7 +13,9 @@ from* events instead of keeping its own records:
 - **Projections.** Derived, in-memory views of the Ledger (first one: per-session summaries). They
   can be rebuilt from the Ledger alone at any time, and they follow the bus to stay current.
   When anything is forgotten, every projection is rebuilt, so nothing derived from forgotten data
-  survives in memory.
+  survives in memory. Time-based expiry reaches projections through `RetentionKeeper`, at most
+  `max_wait` (default one minute) after a key expires; the Ledger itself never reveals expired
+  data, whether or not the keeper has run.
 - **Replay.** A recorded session's model calls form a tape. Re-running the session against the tape
   returns the recorded outputs and stops with `ReplayDivergenceError` the moment the code asks the
   model something different from what was recorded. This is the basis of regression tests from
@@ -31,11 +33,12 @@ from* events instead of keeping its own records:
 
 | Module | Responsibility |
 |--------|----------------|
-| `orvane.kernel.ledger` (changed) | `head_seq()`; commit listeners called after each commit, outside the lock |
-| `orvane.kernel.bus` | `EventBus`: append from async code; `Subscription`, an async iterator that tails the Ledger |
-| `orvane.kernel.projections.base` | `Projection` protocol: `reset()` and `apply(event)` |
-| `orvane.kernel.projections.rebuild` | `ProjectionRunner`: rebuild, catch up, follow the bus, rebuild on redaction |
+| `orvane.kernel.ledger` (changed) | `head_seq()`; commit listeners called after each commit, outside the lock; `forget_generation`; `next_key_expiry()` |
+| `orvane.kernel.bus` | `EventBus`: append from async code, wake waiters; `Subscription`, an async iterator that tails the Ledger |
+| `orvane.kernel.projections.base` | `Projection` protocol: `apply(event)` |
+| `orvane.kernel.projections.rebuild` | `View` (current instance of one projection); `ProjectionRunner`: rebuild, catch up, follow the bus, rebuild on redaction, `wait_until_applied` |
 | `orvane.kernel.projections.sessions` | `SessionsProjection`: first/last activity and counts per session |
+| `orvane.kernel.retention` | `RetentionKeeper`: runs `enforce_retention` when the next key is due |
 | `orvane.kernel.replay` | `ModelCall` record, `model_call_event()`, `ReplayTape` |
 
 Key decisions:
@@ -48,12 +51,32 @@ Key decisions:
   or roll back a write. A failing listener is logged and skipped: the event is already durable,
   and reporting the append as failed would be false.
 - **Blocking work leaves the event loop.** Ledger reads run in `asyncio.to_thread`; projection state
-  is only mutated on the event-loop thread, so readers on the loop never see a half-applied event.
+  is only mutated on the event-loop thread. Creating a bus does not touch the database.
+- **Buffered plaintext is re-checked before delivery.** A subscription decrypts a batch ahead of
+  delivery. The Ledger's `forget_generation` grows inside the commit that shreds keys, before
+  listeners run; a subscription that sees it change drops its buffer and reads again, so it never
+  hands out content forgotten before delivery. Subscribers that keep derived data must still react
+  to `redaction` events, like projections do.
+- **Projections live in views and are swapped whole.** A rebuild fills fresh instances (from each
+  view's factory) and publishes them together, so readers always see complete state at one
+  position. One lock serializes rebuild, catch-up and follow, and events at or below the position
+  are skipped, so nothing is applied twice. `follow` uses the bus only as a wake-up signal.
 - **Forgetting rebuilds projections from scratch** instead of asking each projection to find and
-  purge derived data. Correct by construction; forgetting is rare. Projections with external
-  stores (Phase 8 memory) will add targeted purging by source key id.
-- **Replay compares canonical JSON** of each request with the recorded one. A divergence error
-  reports the call index, never request content.
+  purge derived data. Correct by construction; forgetting is rare. A redaction rebuilds through
+  the current head, so a burst of redactions costs one rebuild. A rebuild repeats if keys were
+  shredded while it was reading. Projections with external stores (Phase 8 memory) will add
+  targeted purging by source key id.
+- **Failure clears, never half-applies.** If a projection raises, every view is cleared to empty
+  at position 0 and `ProjectionFailedError` (projection name and seq only, original exception not
+  chained) is raised. A cancelled or failed rebuild also clears, because the views it was replacing
+  may hold data that is being forgotten.
+- **Replay compares canonical JSON** of each request with the recorded one, after strict JSON
+  validation so that, for example, integer keys cannot match recorded string keys. A divergence
+  error reports the call index, never request content, and malformed records never chain the
+  validation error (it quotes the payload). Model calls must be recorded in the order they are
+  made; concurrent calls within one session are not yet replayable deterministically.
+- **The data class of a model call is required.** It decides retention; a default could keep a
+  call that saw Sensitive data for too long.
 
 ## Threat questions (sdlc 6.2)
 
@@ -70,8 +93,14 @@ Key decisions:
 
 - Bus: delivery in order across writers and threads; late subscribers catch up; session filter;
   redaction events from retention reach subscribers; closing ends subscriptions; cancellation of a
-  waiting subscriber is clean; a failing commit listener does not fail the append.
-- Projections: rebuild equals incremental application (property-based); forgetting removes
-  derived data; following the bus keeps the projection current.
-- Replay: exact replay passes; a changed request, an extra call and a missing call each raise
-  `ReplayDivergenceError` with the index; a forgotten session cannot be replayed.
+  waiting subscriber is clean; a failing commit listener does not fail the append; buffered events
+  are never delivered after being forgotten; a bus whose loop ended stops listening.
+- Projections: following equals rebuilding and keeps no forgotten text (property-based); readers
+  see the previous state until a rebuild completes; a burst of redactions costs one rebuild; a
+  forget during a rebuild is not missed; rebuilding while following never double-applies; a
+  failing projection and a cancelled rebuild clear every view; expiry reaches projections through
+  the retention keeper.
+- Replay: exact replay passes (property-based); a changed request, an extra call and a missing
+  call each raise `ReplayDivergenceError` with the index; non-JSON requests diverge; responses are
+  copies; a forgotten session cannot be replayed; malformed records do not leak their content.
+- Ledger: a clock failure inside a write leaves the Ledger writable.

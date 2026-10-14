@@ -9,9 +9,10 @@ which turns any real session into a deterministic regression test of everything 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from copy import deepcopy
 from typing import Final, Self
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from orvane.kernel.canonical import canonical_json
 from orvane.kernel.data_classes import DataClass
@@ -20,6 +21,8 @@ from orvane.kernel.events import EventId, NewEvent, OpenedEvent, Revealed, Sessi
 from orvane.kernel.ledger import Ledger
 
 MODEL_CALL_EVENT_TYPE: Final = "model.call"
+
+_JSON: Final = TypeAdapter[JsonValue](JsonValue)
 
 
 class ModelCall(BaseModel):
@@ -36,7 +39,7 @@ def model_call_event(
     session: SessionId,
     actor: str,
     call: ModelCall,
-    data_class: DataClass = DataClass.PERSONAL,
+    data_class: DataClass,
     caused_by: EventId | None = None,
 ) -> NewEvent:
     """Build the Ledger event that records `call`.
@@ -45,7 +48,8 @@ def model_call_event(
         session: The session the call belongs to.
         actor: The model tier that answered, for example `model:reasoner`.
         call: The request and response.
-        data_class: Sensitivity of the conversation; Personal unless the call saw more.
+        data_class: The most sensitive class of data the call saw. Required, because it decides
+            how long the record is kept and a wrong default would keep it too long.
         caused_by: The event that prompted the call.
     """
     return NewEvent(
@@ -90,10 +94,11 @@ class ReplayTape:
                 raise ReplayUnavailableError(f"model call at seq {event.record.seq} was forgotten")
             try:
                 calls.append(ModelCall.model_validate(event.content.payload))
-            except ValidationError as err:
+            except ValidationError:
+                # Validation errors quote the decrypted payload, so they are not chained.
                 raise ReplayUnavailableError(
                     f"model call at seq {event.record.seq} is malformed"
-                ) from err
+                ) from None
         return cls(calls)
 
     @property
@@ -102,19 +107,19 @@ class ReplayTape:
         return len(self._calls) - self._next
 
     def respond(self, request: JsonValue) -> JsonValue:
-        """Return the recorded response if `request` matches the next recorded request.
+        """Return a copy of the recorded response if `request` matches the next recorded request.
 
         Raises:
-            ReplayDivergenceError: If the request differs or the tape is exhausted.
+            ReplayDivergenceError: If the request differs, is not JSON, or the tape is exhausted.
         """
         index = self._next
         if index >= len(self._calls):
             raise ReplayDivergenceError(index, "more model calls than were recorded")
         recorded = self._calls[index]
-        if canonical_json(request) != canonical_json(recorded.request):
+        if _canonical(request, index) != canonical_json(recorded.request):
             raise ReplayDivergenceError(index, "request differs from the recording")
         self._next += 1
-        return recorded.response
+        return deepcopy(recorded.response)
 
     def finish(self) -> None:
         """Confirm the run made every recorded call.
@@ -124,3 +129,15 @@ class ReplayTape:
         """
         if self.remaining:
             raise ReplayDivergenceError(self._next, "fewer model calls than were recorded")
+
+
+def _canonical(request: JsonValue, index: int) -> bytes:
+    """Encode a live request exactly as recorded requests were encoded.
+
+    Strict validation rejects what JSON cannot represent, such as non-string keys, which
+    `canonical_json` would otherwise coerce into a false match.
+    """
+    try:
+        return canonical_json(_JSON.validate_python(request, strict=True))
+    except (ValidationError, ValueError):
+        raise ReplayDivergenceError(index, "request is not canonical JSON") from None

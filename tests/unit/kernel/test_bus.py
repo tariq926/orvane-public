@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import threading
 from datetime import timedelta
 
@@ -6,7 +7,8 @@ import pytest
 
 from orvane.kernel.bus import EventBus
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.events import NewEvent, SessionId, SubjectId
+from orvane.kernel.errors import LedgerClosedError
+from orvane.kernel.events import Forgotten, NewEvent, Revealed, SessionId, SubjectId
 
 TIMEOUT = 5
 
@@ -118,23 +120,37 @@ async def test_each_subscription_receives_every_event(ledger):
     bus.close()
 
 
+class SignallingBus(EventBus):
+    """An `EventBus` that reports when a subscriber starts waiting, so tests need no sleeps."""
+
+    def __init__(self, ledger) -> None:
+        super().__init__(ledger)
+        self.waiting = asyncio.Event()
+
+    async def wait_beyond(self, seq: int) -> None:
+        self.waiting.set()
+        await super().wait_beyond(seq)
+
+
+async def start_waiting(bus: SignallingBus, subscription):
+    task = asyncio.create_task(anext(subscription))
+    await asyncio.wait_for(bus.waiting.wait(), TIMEOUT)
+    return task
+
+
 async def test_a_waiting_subscriber_wakes_for_a_later_append(ledger):
-    bus = EventBus(ledger)
-    subscription = bus.subscribe()
-    waiter = asyncio.create_task(take(subscription, 1))
-    await asyncio.sleep(0)
+    bus = SignallingBus(ledger)
+    waiter = await start_waiting(bus, bus.subscribe())
 
     record = await bus.append(event())
 
-    assert (await waiter)[0].record == record
+    assert (await asyncio.wait_for(waiter, TIMEOUT)).record == record
     bus.close()
 
 
 async def test_closing_the_bus_ends_waiting_subscriptions(ledger):
-    bus = EventBus(ledger)
-    subscription = bus.subscribe()
-    waiter = asyncio.create_task(anext(subscription))
-    await asyncio.sleep(0.01)
+    bus = SignallingBus(ledger)
+    waiter = await start_waiting(bus, bus.subscribe())
 
     bus.close()
 
@@ -143,10 +159,9 @@ async def test_closing_the_bus_ends_waiting_subscriptions(ledger):
 
 
 async def test_cancelling_a_waiting_subscriber_is_clean(ledger):
-    bus = EventBus(ledger)
+    bus = SignallingBus(ledger)
     subscription = bus.subscribe()
-    waiter = asyncio.create_task(anext(subscription))
-    await asyncio.sleep(0.01)
+    waiter = await start_waiting(bus, subscription)
 
     waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -154,6 +169,7 @@ async def test_cancelling_a_waiting_subscriber_is_clean(ledger):
 
     record = await bus.append(event())
     assert (await take(subscription, 1))[0].record == record
+    assert not bus._waiters
     bus.close()
 
 
@@ -197,20 +213,58 @@ async def test_batch_size_must_be_positive(ledger):
         EventBus(ledger, batch_size=0)
 
 
-def test_a_bus_whose_event_loop_ended_does_not_break_appends(ledger):
+def test_a_bus_whose_event_loop_ended_stops_listening(ledger, caplog):
     async def create_and_abandon():
         EventBus(ledger)
 
     asyncio.run(create_and_abandon())
 
-    assert ledger.append(event()).seq == 1
+    with caplog.at_level(logging.DEBUG, logger="orvane.kernel.bus"):
+        assert ledger.append(event()).seq == 1
+        assert ledger.append(event()).seq == 2
+
+    assert [r.getMessage() for r in caplog.records] == ['{"event": "bus.loop_closed"}']
 
 
-async def test_head_is_known_at_creation(ledger):
-    ledger.append(event())
-    ledger.append(event())
+async def test_creating_a_bus_does_not_touch_the_database(ledger):
+    ledger.close()
 
     bus = EventBus(ledger)
 
-    assert bus.head_seq == 2
+    assert not bus.closed
     bus.close()
+
+
+async def test_buffered_events_are_never_delivered_after_being_forgotten(ledger):
+    for n in range(3):
+        ledger.append(event(payload=f"private-{n}"))
+    subscription = EventBus(ledger).subscribe()
+    first = await take(subscription, 1)
+
+    await asyncio.to_thread(
+        ledger.forget_subject, SubjectId("ses_1"), session=SessionId("ses_1"), actor="user"
+    )
+    rest = await take(subscription, 3)
+
+    assert first[0].content == Revealed(payload="private-0", undo=None)
+    assert [o.record.seq for o in rest] == [2, 3, 4]
+    assert all(isinstance(o.content, Forgotten) for o in rest[:2])
+    assert rest[2].record.event.type == "redaction"
+
+
+async def test_position_counts_only_delivered_or_skipped_events(ledger):
+    for _ in range(3):
+        ledger.append(event())
+    subscription = EventBus(ledger).subscribe()
+
+    await take(subscription, 1)
+
+    assert subscription.position == 1
+
+
+async def test_a_subscription_reports_a_closed_ledger(ledger):
+    subscription = EventBus(ledger).subscribe()
+    ledger.close()
+
+    with pytest.raises(LedgerClosedError):
+        await anext(subscription)

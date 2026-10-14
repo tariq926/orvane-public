@@ -1,8 +1,17 @@
+import traceback
+
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.errors import ReplayDivergenceError, ReplayUnavailableError
+from orvane.kernel.errors import (
+    LedgerError,
+    ReplayDivergenceError,
+    ReplayError,
+    ReplayUnavailableError,
+)
 from orvane.kernel.events import NewEvent, SessionId, SubjectId
 from orvane.kernel.replay import MODEL_CALL_EVENT_TYPE, ModelCall, ReplayTape, model_call_event
 
@@ -15,7 +24,11 @@ CALLS = [
 
 def record_session(ledger, calls=CALLS):
     for call in calls:
-        ledger.append(model_call_event(session=SESSION, actor="model:reasoner", call=call))
+        ledger.append(
+            model_call_event(
+                session=SESSION, actor="model:reasoner", call=call, data_class=DataClass.PERSONAL
+            )
+        )
         ledger.append(
             NewEvent(
                 session=SESSION,
@@ -27,12 +40,19 @@ def record_session(ledger, calls=CALLS):
         )
 
 
-def test_model_call_events_are_personal_by_default_and_typed():
-    built = model_call_event(session=SESSION, actor="model:router", call=CALLS[0])
+def test_model_call_events_carry_the_given_data_class():
+    built = model_call_event(
+        session=SESSION, actor="model:router", call=CALLS[0], data_class=DataClass.SENSITIVE
+    )
 
     assert built.type == MODEL_CALL_EVENT_TYPE
-    assert built.data_class is DataClass.PERSONAL
+    assert built.data_class is DataClass.SENSITIVE
     assert built.payload == {"request": CALLS[0].request, "response": CALLS[0].response}
+
+
+def test_the_data_class_of_a_model_call_must_be_stated():
+    with pytest.raises(TypeError):
+        model_call_event(session=SESSION, actor="model:router", call=CALLS[0])
 
 
 def test_exact_replay_returns_recorded_responses(ledger):
@@ -80,9 +100,40 @@ def test_a_missing_call_diverges_at_finish(ledger):
     assert tape.remaining == 1
 
 
+@pytest.mark.parametrize(
+    "request_",
+    [{1: "a"}, {"a": (1, 2)}, {"a": {1, 2}}, float("nan"), b"bytes"],
+    ids=["int-key", "tuple", "set", "nan", "bytes"],
+)
+def test_a_request_that_is_not_json_diverges_instead_of_matching(request_):
+    tape = ReplayTape([ModelCall(request={"1": "a"}, response="r")])
+
+    with pytest.raises(ReplayDivergenceError) as caught:
+        tape.respond(request_)
+
+    assert caught.value.index == 0
+    assert caught.value.__cause__ is None
+    assert tape.remaining == 1
+
+
+def test_responses_are_copies_that_cannot_change_the_tape():
+    tape = ReplayTape([ModelCall(request=1, response={"items": [1]})] * 2)
+
+    tape.respond(1)["items"].append(2)
+
+    assert tape.respond(1) == {"items": [1]}
+
+
 def test_other_sessions_are_not_on_the_tape(ledger):
     record_session(ledger)
-    ledger.append(model_call_event(session=SessionId("ses_2"), actor="model:router", call=CALLS[1]))
+    ledger.append(
+        model_call_event(
+            session=SessionId("ses_2"),
+            actor="model:router",
+            call=CALLS[1],
+            data_class=DataClass.PERSONAL,
+        )
+    )
 
     assert ReplayTape.load(ledger, SESSION).remaining == 2
 
@@ -95,19 +146,29 @@ def test_a_forgotten_session_cannot_be_replayed(ledger):
         ReplayTape.load(ledger, SESSION)
 
 
-def test_a_malformed_model_call_record_is_unavailable(ledger):
+def test_a_malformed_record_is_unavailable_without_leaking_its_content(ledger):
     ledger.append(
         NewEvent(
             session=SESSION,
             actor="model:router",
             type=MODEL_CALL_EVENT_TYPE,
             data_class=DataClass.PERSONAL,
-            payload={"request": "only half"},
+            payload={"request": "TOP-SECRET-PROMPT", "unexpected": 1},
         )
     )
 
-    with pytest.raises(ReplayUnavailableError):
+    with pytest.raises(ReplayUnavailableError) as caught:
         ReplayTape.load(ledger, SESSION)
+
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert "TOP-SECRET" not in rendered
+    assert caught.value.__cause__ is None
+
+
+def test_replay_errors_are_not_ledger_errors():
+    assert not issubclass(ReplayError, LedgerError)
+    assert issubclass(ReplayDivergenceError, ReplayError)
+    assert issubclass(ReplayUnavailableError, ReplayError)
 
 
 def test_model_call_records_reject_unknown_fields():
@@ -120,3 +181,39 @@ def test_an_empty_session_gives_an_empty_tape(ledger):
 
     assert tape.remaining == 0
     tape.finish()
+
+
+json_values = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.text(max_size=8),
+    lambda children: (
+        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=5), children, max_size=3)
+    ),
+    max_leaves=8,
+)
+recorded_calls = st.lists(
+    st.builds(ModelCall, request=json_values, response=json_values), max_size=6
+)
+
+
+@given(recorded_calls)
+def test_replaying_the_recorded_requests_returns_the_recorded_responses(calls):
+    tape = ReplayTape(calls)
+
+    responses = [tape.respond(call.request) for call in calls]
+
+    assert responses == [call.response for call in calls]
+    tape.finish()
+
+
+@given(recorded_calls.filter(bool), st.data())
+def test_the_first_changed_request_is_reported_at_its_index(calls, data):
+    index = data.draw(st.integers(min_value=0, max_value=len(calls) - 1))
+    changed = {"changed": calls[index].request}
+    tape = ReplayTape(calls)
+    for call in calls[:index]:
+        tape.respond(call.request)
+
+    with pytest.raises(ReplayDivergenceError) as caught:
+        tape.respond(changed)
+
+    assert caught.value.index == index

@@ -1,4 +1,4 @@
-"""Errors raised by the Ledger.
+"""Errors raised by the kernel: the Ledger, replay and projections.
 
 Messages identify *where* a problem is (sequence numbers, event ids) and never *what* an event
 contains, because payloads are private and may hold untrusted text (AGENTS.md invariant 6).
@@ -75,11 +75,15 @@ class MasterKeyMismatchError(LedgerError):
     """The master key is valid but is not the one this Ledger was created with."""
 
 
-class ReplayUnavailableError(LedgerError):
+class ReplayError(OrvaneError):
+    """Base class for replay failures. Not a `LedgerError`: the Ledger itself is fine."""
+
+
+class ReplayUnavailableError(ReplayError):
     """A session cannot be replayed: its model calls were forgotten or are malformed."""
 
 
-class ReplayDivergenceError(LedgerError):
+class ReplayDivergenceError(ReplayError):
     """A replayed run asked the model something other than what was recorded."""
 
     def __init__(self, index: int, reason: str) -> None:
@@ -91,6 +95,21 @@ class ReplayDivergenceError(LedgerError):
         """
         super().__init__(f"replay diverged at model call {index}: {reason}")
         self.index = index
+
+
+class ProjectionFailedError(OrvaneError):
+    """A projection raised while applying an event; every projection was cleared."""
+
+    def __init__(self, seq: int, projection: str) -> None:
+        """Record where applying failed.
+
+        Args:
+            seq: Sequence number of the event being applied.
+            projection: Class name of the projection that raised, never event content.
+        """
+        super().__init__(f"projection {projection} failed at seq {seq}")
+        self.seq = seq
+        self.projection = projection
 
 
 class ChainBreak(StrEnum):

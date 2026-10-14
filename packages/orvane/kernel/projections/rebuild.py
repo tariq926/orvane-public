@@ -1,38 +1,72 @@
 """Keeping projections in step with the Ledger: rebuild, catch up, follow the bus.
 
-Projection state is only mutated on the event-loop thread, while Ledger reads happen in worker
-threads. Code on the loop that reads a projection therefore never sees a half-applied event.
+Each projection lives in a `View`. A rebuild fills fresh instances off to the side and swaps them
+into every view at once, so code reading `view.current` always sees complete state at one position.
+Projection state is only touched on the event-loop thread; Ledger reads happen in worker threads.
 
-When a `redaction` event arrives, every projection is rebuilt from the start up to that event.
-Events whose keys were shredded then come back as `Forgotten`, so anything a projection derived
-from them disappears without each projection needing its own purge logic.
+When a `redaction` event arrives, every view is rebuilt. Events whose keys were shredded then come
+back as `Forgotten`, so anything derived from them disappears without each projection needing its
+own purge logic. If applying fails or a rebuild is interrupted, every view is cleared rather than
+left partly built or holding data that is being forgotten.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
-from typing import Final
+from collections.abc import Callable, Iterable, Sequence
+from typing import Final, Generic, TypeVar
 
+from orvane.common.log import get_logger
 from orvane.kernel.bus import EventBus, read_batch
+from orvane.kernel.errors import ProjectionFailedError
 from orvane.kernel.events import REDACTION_EVENT_TYPE, OpenedEvent
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.projections.base import Projection
 
 DEFAULT_PAGE_SIZE: Final = 256
 
+P_co = TypeVar("P_co", bound=Projection, covariant=True)
+
+_log = get_logger(__name__)
+
+
+class View(Generic[P_co]):
+    """The current instance of one projection. Read `current` each time; rebuilds replace it."""
+
+    def __init__(self, factory: Callable[[], P_co]) -> None:
+        """Start with an empty instance from `factory`, which must build an empty projection."""
+        self._factory = factory
+        self._current = factory()
+
+    @property
+    def current(self) -> P_co:
+        """The projection as of the runner's position."""
+        return self._current
+
+    def _stage(self) -> tuple[Projection, Callable[[], None]]:
+        """Return a fresh instance to fill, and a function that makes it current."""
+        fresh = self._factory()
+
+        def publish() -> None:
+            self._current = fresh
+
+        return fresh, publish
+
+    def _clear(self) -> None:
+        self._current = self._factory()
+
 
 class ProjectionRunner:
-    """Applies Ledger events to a fixed set of projections."""
+    """Applies Ledger events to a fixed set of views, one operation at a time."""
 
     def __init__(
         self,
         ledger: Ledger,
-        projections: Sequence[Projection],
+        views: Sequence[View[Projection]],
         *,
         page_size: int = DEFAULT_PAGE_SIZE,
     ) -> None:
-        """Bind projections to a Ledger. Nothing is applied until `rebuild()`.
+        """Bind views to a Ledger. Nothing is applied until `rebuild()` or `catch_up()`.
 
         Raises:
             ValueError: If `page_size` is not positive.
@@ -40,66 +74,137 @@ class ProjectionRunner:
         if page_size < 1:
             raise ValueError("page_size must be positive")
         self._ledger = ledger
-        self._projections = tuple(projections)
+        self._views = tuple(views)
         self._page_size = page_size
         self._position = 0
+        self._lock = asyncio.Lock()
+        self._moved = asyncio.Event()
 
     @property
     def position(self) -> int:
-        """Sequence number of the last event applied."""
+        """Sequence number of the last event reflected in every view."""
         return self._position
 
-    async def rebuild(self) -> None:
-        """Reset every projection and apply the whole Ledger."""
-        self._reset()
-        await self.catch_up()
+    async def wait_until_applied(self, seq: int) -> None:
+        """Return once every view reflects the event at `seq`, for read-your-writes.
 
-    async def catch_up(self) -> int:
+        Someone else must be applying events (usually `follow`); this only waits.
+        """
+        while self._position < seq:
+            await self._moved.wait()
+
+    async def rebuild(self) -> None:
+        """Rebuild every view from the whole Ledger, then swap the results in together.
+
+        Raises:
+            ProjectionFailedError: If a projection raised; every view is then empty.
+        """
+        async with self._lock:
+            await self._rebuild()
+
+    async def catch_up(self) -> None:
         """Apply every event committed since the last one applied.
 
-        Returns:
-            How many events were read and applied.
+        Raises:
+            ProjectionFailedError: If a projection raised; every view is then empty.
         """
-        applied = 0
-        while True:
-            batch = await self._read_after(self._position)
-            for event in batch:
-                await self._apply(event)
-            applied += len(batch)
-            if len(batch) < self._page_size:
-                return applied
+        async with self._lock:
+            await self._catch_up()
 
     async def follow(self, bus: EventBus) -> None:
-        """Apply events as they are committed, until the bus is closed."""
-        async for event in bus.subscribe(after_seq=self._position):
-            await self._apply(event)
+        """Catch up whenever the bus hears of a commit, until the bus is closed.
 
-    async def _apply(self, event: OpenedEvent) -> None:
-        if event.record.event.type == REDACTION_EVENT_TYPE:
-            await self._rebuild_through(event.record.seq)
-            return
-        for projection in self._projections:
-            projection.apply(event)
-        self._position = event.record.seq
+        The bus is only a wake-up signal and the runner reads events itself, so following can be
+        mixed freely with `rebuild()` and `catch_up()`.
 
-    async def _rebuild_through(self, last_seq: int) -> None:
-        """Reapply events 1..`last_seq`, now seeing forgotten ones as forgotten."""
-        self._reset()
+        Raises:
+            ProjectionFailedError: If a projection raised; every view is then empty.
+        """
+        while not bus.closed:
+            await self.catch_up()
+            await bus.wait_beyond(self._position)
+
+    async def _catch_up(self) -> None:
         while True:
-            batch = await self._read_after(self._position)
+            batch = await self._read(self._position)
             for event in batch:
-                if event.record.seq > last_seq:
-                    return
-                for projection in self._projections:
-                    projection.apply(event)
-                self._position = event.record.seq
+                if event.record.seq <= self._position:
+                    continue  # Already covered by a rebuild earlier in this batch.
+                if event.record.event.type == REDACTION_EVENT_TYPE:
+                    await self._rebuild()
+                    continue
+                self._apply(event)
             if len(batch) < self._page_size:
                 return
 
-    def _reset(self) -> None:
-        for projection in self._projections:
-            projection.reset()
-        self._position = 0
+    def _apply(self, event: OpenedEvent) -> None:
+        try:
+            _apply_all((view.current for view in self._views), event)
+        except ProjectionFailedError:
+            self._clear()
+            raise
+        self._move_to(event.record.seq)
 
-    async def _read_after(self, after_seq: int) -> list[OpenedEvent]:
+    async def _rebuild(self) -> None:
+        """Rebuild into fresh instances; repeat if keys were shredded while reading.
+
+        A forget that commits mid-rebuild may come after pages that were already read with their
+        plaintext, and its `redaction` would then be applied like any other event. Comparing the
+        Ledger's forget generation catches that case.
+        """
+        try:
+            while True:
+                generation = self._ledger.forget_generation
+                staged = [view._stage() for view in self._views]
+                position = await self._fill([fresh for fresh, _ in staged])
+                if self._ledger.forget_generation == generation:
+                    break
+        except BaseException:
+            self._clear()
+            raise
+        for _, publish in staged:
+            publish()
+        self._move_to(position)
+
+    async def _fill(self, projections: list[Projection]) -> int:
+        """Apply the whole Ledger to `projections` and return the last sequence number applied."""
+        position = 0
+        while True:
+            batch = await self._read(position)
+            for event in batch:
+                _apply_all(projections, event)
+                position = event.record.seq
+            if len(batch) < self._page_size:
+                return position
+
+    def _clear(self) -> None:
+        for view in self._views:
+            view._clear()
+        self._move_to(0)
+
+    def _move_to(self, position: int) -> None:
+        """Record the new position and wake `wait_until_applied` callers to re-check it."""
+        self._position = position
+        moved, self._moved = self._moved, asyncio.Event()
+        moved.set()
+
+    async def _read(self, after_seq: int) -> list[OpenedEvent]:
         return await asyncio.to_thread(read_batch, self._ledger, after_seq, self._page_size)
+
+
+def _apply_all(projections: Iterable[Projection], event: OpenedEvent) -> None:
+    for projection in projections:
+        try:
+            projection.apply(event)
+        except Exception as err:  # noqa: BLE001
+            # Any bug in any projection must become one typed error that clears every view, so
+            # the catch is deliberately broad. The original exception may quote event content,
+            # so it is logged by type only and not chained (AGENTS.md invariant 6).
+            name = type(projection).__name__
+            _log.error(
+                "projection.apply_failed",
+                projection=name,
+                seq=event.record.seq,
+                error=type(err).__name__,
+            )
+            raise ProjectionFailedError(event.record.seq, name) from None

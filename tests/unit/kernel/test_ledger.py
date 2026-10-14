@@ -509,3 +509,53 @@ def test_callers_cannot_write_under_the_kernel_subject(ledger):
         ledger.append(event(subject="orvane.ledger"))
     with pytest.raises(ReservedSubjectError):
         ledger.append(event(session="orvane.ledger"))
+
+
+def test_a_clock_failure_inside_a_write_leaves_the_ledger_writable(ledger, clock):
+    aware = clock.current
+    clock.current = aware.replace(tzinfo=None)
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        ledger.append(event())
+
+    clock.current = aware
+    assert ledger.append(event()).seq == 1
+
+
+def test_forget_generation_grows_only_when_keys_are_shredded(ledger, clock):
+    ledger.append(event())
+    ledger.append(event(session="ses_2", data_class=DataClass.SENSITIVE))
+    assert ledger.forget_generation == 0
+
+    ledger.forget_subject(SubjectId("nobody"), session=SessionId("ses_1"), actor="user")
+    ledger.enforce_retention()
+    assert ledger.forget_generation == 0
+
+    ledger.forget_subject(SubjectId("ses_1"), session=SessionId("ses_1"), actor="user")
+    assert ledger.forget_generation == 1
+
+    clock.advance(timedelta(days=7))
+    ledger.enforce_retention()
+    assert ledger.forget_generation == 2
+
+
+def test_forget_generation_is_updated_before_commit_listeners_run(ledger):
+    ledger.append(event())
+    seen = []
+    ledger.add_commit_listener(lambda _: seen.append(ledger.forget_generation))
+
+    ledger.forget_subject(SubjectId("ses_1"), session=SessionId("ses_1"), actor="user")
+
+    assert seen == [1]
+
+
+def test_next_key_expiry_is_the_earliest_lifetime_end(ledger, clock):
+    assert ledger.next_key_expiry() is None
+    ledger.append(event(data_class=DataClass.PUBLIC))
+    assert ledger.next_key_expiry() is None
+
+    start = clock.now()
+    ledger.append(event(data_class=DataClass.PERSONAL))
+    ledger.append(event(session="ses_2", data_class=DataClass.SENSITIVE))
+
+    assert ledger.next_key_expiry() == start + timedelta(days=7)

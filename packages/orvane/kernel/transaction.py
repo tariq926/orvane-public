@@ -16,6 +16,7 @@ from orvane.kernel.crypto import Purpose, SecretKey, associated_data, seal
 from orvane.kernel.errors import InvalidEventError, ReservedEventTypeError, ReservedSubjectError
 from orvane.kernel.events import (
     KERNEL_SUBJECT,
+    REDACTION_EVENT_TYPE,
     RESERVED_EVENT_TYPES,
     EventId,
     KeyId,
@@ -50,11 +51,17 @@ class WriteTransaction:
         self._keys = keys
         self._now_us = now_us
         self._last_seq: int | None = None
+        self._redacted = False
 
     @property
     def last_seq(self) -> int | None:
         """Sequence number of the last event appended in this transaction, if any."""
         return self._last_seq
+
+    @property
+    def redacted(self) -> bool:
+        """Whether this transaction recorded a `redaction`, meaning keys were shredded."""
+        return self._redacted
 
     @property
     def keys(self) -> SubjectKeyStore:
@@ -89,7 +96,10 @@ class WriteTransaction:
         """
         if event.type not in RESERVED_EVENT_TYPES:
             raise ValueError(f"event type {event.type!r} is not reserved")
-        return self._append(event)
+        record = self._append(event)
+        if event.type == REDACTION_EVENT_TYPE:
+            self._redacted = True
+        return record
 
     def _append(self, event: NewEvent) -> LedgerRecord:
         payload = _encode(event.payload, "payload", MAX_PAYLOAD_BYTES)

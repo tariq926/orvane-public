@@ -135,6 +135,15 @@ class SubjectKeyStore:
             raise LedgerCorruptError(f"key {key_id} is missing but was never shredded")
         return ForgetReason.SHREDDED
 
+    @staticmethod
+    def next_expiry_us(connection: sqlite3.Connection) -> int | None:
+        """Return the earliest expiry time of any stored key, or `None` if none expires."""
+        row = connection.execute(
+            "SELECT MIN(expires_us) FROM subject_keys WHERE expires_us IS NOT NULL"
+        ).fetchone()
+        expires_us: int | None = row[0]
+        return expires_us
+
     def shred_subject(self, subject: SubjectId, now_us: int) -> list[ShreddedKey]:
         """Destroy every key of `subject`, in every data class and rotation."""
         rows = self._db.execute(

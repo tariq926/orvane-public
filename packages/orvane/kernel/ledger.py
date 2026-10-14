@@ -16,13 +16,14 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 from typing import ClassVar, Self
 
 from pydantic import JsonValue
 
-from orvane.common.clock import Clock, to_epoch_us
+from orvane.common.clock import Clock, from_epoch_us, to_epoch_us
 from orvane.common.log import get_logger
 from orvane.kernel import shred, store
 from orvane.kernel.canonical import decode_json
@@ -100,6 +101,7 @@ class Ledger:
             raise ValueError("page_size must be positive")
         self._lock = threading.Lock()
         self._listeners: list[CommitListener] = []
+        self._forget_generation = 0
         self._clock = clock
         self._page_size = page_size
         self._db: sqlite3.Connection | None = open_database(path)
@@ -137,6 +139,25 @@ class Ledger:
         with self._read() as db:
             seq, _ = store.head(db)
         return seq
+
+    @property
+    def forget_generation(self) -> int:
+        """A counter that increases each time a commit shreds keys.
+
+        It is updated before commit listeners run, so anyone holding plaintext read earlier can
+        compare it with the value seen at read time and discard what may now be forgotten. Reading
+        it takes no lock: it is a single int that only ever grows.
+        """
+        return self._forget_generation
+
+    def next_key_expiry(self) -> datetime | None:
+        """Return the earliest expiry time among keys that have not been shredded yet.
+
+        Used to schedule `enforce_retention`. `None` means no key will ever expire.
+        """
+        with self._read() as db:
+            expires_us = SubjectKeyStore.next_expiry_us(db)
+        return None if expires_us is None else from_epoch_us(expires_us)
 
     def add_commit_listener(self, listener: CommitListener) -> None:
         """Call `listener(head_seq)` after every commit that appended events.
@@ -275,8 +296,8 @@ class Ledger:
                 db.execute("BEGIN IMMEDIATE")
             except sqlite3.Error as err:
                 raise LedgerStorageError("the ledger could not start a write") from err
-            txn = WriteTransaction(db, self._keys, self._now_us())
             try:
+                txn = WriteTransaction(db, self._keys, self._now_us())
                 yield txn
                 db.execute("COMMIT")
             except BaseException as err:
@@ -284,6 +305,8 @@ class Ledger:
                 if isinstance(err, sqlite3.Error):
                     raise LedgerStorageError("a ledger write failed and was rolled back") from err
                 raise
+            if txn.redacted:
+                self._forget_generation += 1
             listeners = tuple(self._listeners)
         if txn.last_seq is not None:
             _notify(listeners, txn.last_seq)
