@@ -8,25 +8,28 @@ which can ask.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from enum import StrEnum
+from fractions import Fraction
 from types import MappingProxyType
 from typing import Final, TypeAlias, final
 
 from orvane.reflex.budget import WorkBudget
 from orvane.reflex.catalog import AppId
 from orvane.reflex.normalize import Tokens, tokenize
+from orvane.reflex.similarity import bounded_edit_distance
 
-MAX_APPS: Final = 1024
-"""Most apps one resolver holds, which bounds fuzzy matching work."""
+MAX_APPS: Final = 512
+"""Most apps one resolver holds; with `MAX_NAMES_PER_APP`, sized so an utterance can fuzzily
+resolve several app spans within its work budget (desktops typically list 100 to 300 apps)."""
 
 MAX_ALIASES: Final = 512
 """Most learned aliases one resolver holds."""
 
-MAX_NAMES_PER_APP: Final = 4
-"""Most names one app may be known by (its display name, short name, generic name...)."""
+MAX_NAMES_PER_APP: Final = 2
+"""Most names one app may be known by: its display name and a short name."""
 
 MAX_NAME_CHARS: Final = 128
 """Longest app name or alias."""
@@ -34,19 +37,11 @@ MAX_NAME_CHARS: Final = 128
 MAX_NAME_WORDS: Final = 8
 """Most words an app name or alias may normalise to."""
 
-FUZZY_THRESHOLD: Final = 0.85
-"""Least similarity (difflib ratio) for a fuzzy match."""
+FUZZY_THRESHOLD: Final = Fraction(85, 100)
+"""Least similarity (`1 - edit distance / longer length`) for a fuzzy match."""
 
-FUZZY_LEAD: Final = 0.1
+FUZZY_LEAD: Final = Fraction(1, 10)
 """Least margin by which a fuzzy match must beat the best other app."""
-
-_QUICK_UNITS_PER_CHAR: Final = 4
-"""Characters per budget unit for difflib's `quick_ratio`, which counts characters (measured at
-about 0.15 microseconds per character against 0.8 per unit)."""
-
-_RATIO_CELLS_PER_UNIT: Final = 32
-"""difflib's exact `ratio` costs about `a + b + a * b / 32` units for texts of `a` and `b`
-characters (measured up to 128 characters, where it is about 1.8 microseconds per character)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +122,12 @@ class AppResolver:
         self._exact: Mapping[Tokens, tuple[_Name, ...]] = MappingProxyType(
             {words: tuple(names) for words, names in exact.items()}
         )
+        by_length: dict[int, list[_Name]] = {}
+        for name in self._names:
+            by_length.setdefault(len(name.text), []).append(name)
+        self._by_length = tuple(
+            (length, tuple(names)) for length, names in sorted(by_length.items())
+        )
 
     def resolve_exact(self, phrase: Tokens) -> AppResolution:
         """Return the app `phrase` names by alias or exact name, or why there is none.
@@ -145,44 +146,34 @@ class AppResolver:
     def resolve_fuzzy(self, phrase: Tokens, budget: WorkBudget) -> AppResolution:
         """Return the one app whose name is clearly most similar to `phrase`, or why there is none.
 
-        Scores like `difflib.get_close_matches`, cheap upper bounds first: names scoring below
-        `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match ambiguous, so their
-        exact ratio is never computed. Each step spends `budget` in proportion to its measured
-        cost, so work is bounded at any name length. A phrase longer than any name allowed is
-        unknown without comparison.
+        Similarity is `1 - distance / longer length`, with Levenshtein distance. Names that cannot
+        reach `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match ambiguous, so
+        whole length buckets are skipped (one unit each) and each remaining distance is computed
+        only up to that cutoff, one unit per cell.
 
         Raises:
             WorkBudgetExceededError: If `budget` runs out.
         """
         text = " ".join(phrase)
-        if len(text) > MAX_NAME_CHARS:
-            return AppResolutionFailure.UNKNOWN
         relevant = FUZZY_THRESHOLD - FUZZY_LEAD
-        matcher = SequenceMatcher(autojunk=False)
-        matcher.set_seq2(text)
-        best: dict[AppId, float] = {}
-        for name in self._names:
+        best: dict[AppId, Fraction] = {}
+        for length, names in self._by_length:
             budget.spend()
-            matcher.set_seq1(name.text)
-            if matcher.real_quick_ratio() < relevant:
+            longest = max(len(text), length)
+            limit = math.floor((1 - relevant) * longest)
+            if abs(len(text) - length) > limit:
                 continue
-            budget.spend((len(name.text) + len(text)) // _QUICK_UNITS_PER_CHAR)
-            if matcher.quick_ratio() < relevant:
-                continue
-            budget.spend(_ratio_cost(len(name.text), len(text)))
-            score = matcher.ratio()
-            if score >= relevant:
-                best[name.app_id] = max(score, best.get(name.app_id, 0.0))
+            for name in names:
+                distance = bounded_edit_distance(text, name.text, limit, budget)
+                if distance <= limit:
+                    score = 1 - Fraction(distance, longest)
+                    best[name.app_id] = max(score, best.get(name.app_id, score))
         ranked = sorted(best.values(), reverse=True)
         if not ranked or ranked[0] < FUZZY_THRESHOLD:
             return AppResolutionFailure.UNKNOWN
         if len(ranked) > 1 and ranked[0] - ranked[1] < FUZZY_LEAD:
             return AppResolutionFailure.AMBIGUOUS
         return ResolvedApp(max(best, key=best.__getitem__))
-
-
-def _ratio_cost(first: int, second: int) -> int:
-    return first + second + first * second // _RATIO_CELLS_PER_UNIT
 
 
 def _names(app: AppEntry) -> frozenset[Tokens]:

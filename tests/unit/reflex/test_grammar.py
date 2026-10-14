@@ -1,6 +1,6 @@
 import pytest
 
-from orvane.reflex.budget import UTTERANCE_BUDGET, WorkBudget
+from orvane.reflex.budget import STEP_UNITS, UTTERANCE_BUDGET, WorkBudget
 from orvane.reflex.catalog import SlotType
 from orvane.reflex.errors import GrammarError, WorkBudgetExceededError
 from orvane.reflex.grammar import (
@@ -88,7 +88,7 @@ def test_matching_work_is_bounded_by_elements_tokens_and_alternatives() -> None:
     work = budget()
     assert template.readings(tokens, work) == frozenset()
     states = (groups + 2) * (len(tokens) + 1)
-    assert UTTERANCE_BUDGET - work.left <= states * (1 + 2)
+    assert UTTERANCE_BUDGET - work.left <= states * (1 + 2) * STEP_UNITS
 
 
 def test_matching_stops_when_the_budget_runs_out() -> None:

@@ -4,6 +4,7 @@ from orvane.reflex.apps import (
     MAX_ALIASES,
     MAX_APPS,
     MAX_NAME_CHARS,
+    MAX_NAMES_PER_APP,
     AppEntry,
     AppResolutionFailure,
     AppResolver,
@@ -51,23 +52,39 @@ def test_exact_resolution_never_uses_similarity() -> None:
     assert resolver.resolve_exact(tokenize("firefox web browsr")) is AppResolutionFailure.UNKNOWN
 
 
-def test_fuzzy_resolution_charges_each_step_by_its_cost() -> None:
+def test_fuzzy_resolution_spends_exactly_the_work_it_charges() -> None:
     resolver = AppResolver(APPS)
-    budget = WorkBudget(100)
-    assert resolver.resolve_fuzzy(tokenize("terminl"), budget) == ResolvedApp(TERMINAL.app_id)
-    length_bounds = 4  # one per name
-    character_counts = (8 + 7) // 4 + (7 + 7) // 4  # "terminal" and "firefox" pass the length bound
-    exact_ratio = 8 + 7 + 8 * 7 // 32  # only "terminal" passes the character bound
-    assert budget.left == 100 - length_bounds - character_counts - exact_ratio
+    probe = WorkBudget(UTTERANCE_BUDGET)
+    assert resolver.resolve_fuzzy(tokenize("terminl"), probe) == ResolvedApp(TERMINAL.app_id)
+    spent = UTTERANCE_BUDGET - probe.left
+    exact = WorkBudget(spent)
+    assert resolver.resolve_fuzzy(tokenize("terminl"), exact) == ResolvedApp(TERMINAL.app_id)
+    assert exact.left == 0
     with pytest.raises(WorkBudgetExceededError):
-        resolver.resolve_fuzzy(tokenize("terminl"), WorkBudget(length_bounds))
+        resolver.resolve_fuzzy(tokenize("terminl"), WorkBudget(spent - 1))
 
 
-def test_a_phrase_longer_than_any_name_is_unknown_without_work() -> None:
-    budget = WorkBudget(1)
+def test_fuzzy_work_is_bounded_by_the_cells_within_the_cutoff() -> None:
+    resolver = AppResolver(APPS)
+    budget = WorkBudget(UTTERANCE_BUDGET)
+    resolver.resolve_fuzzy(tokenize("terminl"), budget)
+    lengths = {19, 7, 8, 18}  # one unit per length of name
+    cells = (2 * 1 + 1) * 7 + (2 * 2 + 1) * 7  # "firefox" (limit 1) and "terminal" (limit 2)
+    assert UTTERANCE_BUDGET - budget.left <= len(lengths) + cells
+
+
+def test_names_whose_length_rules_them_out_cost_one_unit_per_length() -> None:
+    budget = WorkBudget(UTTERANCE_BUDGET)
     phrase = tokenize("x" * (MAX_NAME_CHARS + 1))
     assert AppResolver(APPS).resolve_fuzzy(phrase, budget) is AppResolutionFailure.UNKNOWN
-    assert budget.left == 1
+    assert UTTERANCE_BUDGET - budget.left == len({19, 7, 8, 18})
+
+
+def test_similarity_is_exact_at_the_threshold() -> None:
+    """Twenty characters with three edits is exactly 0.85: no floating-point rounding decides."""
+    resolver = AppResolver((AppEntry(AppId("a"), ("abcdefghijklmnopqrst",)),))
+    assert resolve(resolver, "abcdefghijklmnopqxyz") == ResolvedApp(AppId("a"))
+    assert resolve(resolver, "abcdefghijklmnopwxyz") is AppResolutionFailure.UNKNOWN
 
 
 def test_a_close_misspelling_resolves() -> None:
@@ -132,7 +149,7 @@ def test_aliases_with_the_same_words_for_the_same_app_are_merged() -> None:
 
 def test_too_many_apps_or_aliases_are_refused() -> None:
     apps = tuple(AppEntry(AppId(f"app{i}"), (f"app {i}",)) for i in range(MAX_APPS + 1))
-    with pytest.raises(ValueError, match="at most 1024 apps"):
+    with pytest.raises(ValueError, match=f"at most {MAX_APPS} apps"):
         AppResolver(apps)
     aliases = {f"alias {i}": CODE.app_id for i in range(MAX_ALIASES + 1)}
     with pytest.raises(ValueError, match="at most 512 aliases"):
@@ -155,11 +172,12 @@ def test_unusable_app_names_and_aliases_are_refused(name: str, problem: str) -> 
         AppResolver(APPS, {name: CODE.app_id})
 
 
-def test_an_app_needs_one_to_four_names() -> None:
-    with pytest.raises(ValueError, match="1 to 4 names"):
+def test_an_app_needs_one_to_a_few_names() -> None:
+    problem = f"1 to {MAX_NAMES_PER_APP} names"
+    with pytest.raises(ValueError, match=problem):
         AppEntry(AppId("a"), ())
-    with pytest.raises(ValueError, match="1 to 4 names"):
-        AppEntry(AppId("a"), tuple(f"name {i}" for i in range(5)))
+    with pytest.raises(ValueError, match=problem):
+        AppEntry(AppId("a"), tuple(f"name {i}" for i in range(MAX_NAMES_PER_APP + 1)))
 
 
 def test_a_single_string_is_not_mistaken_for_several_names() -> None:

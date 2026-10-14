@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, TypeAlias, final
 
-from orvane.reflex.budget import WorkBudget
+from orvane.reflex.budget import STEP_UNITS, WorkBudget
 from orvane.reflex.catalog import SLOT_WIDTHS, SlotType
 from orvane.reflex.errors import GrammarError
 from orvane.reflex.normalize import Tokens, tokenize
@@ -227,7 +227,7 @@ class _Matcher:
         return known
 
     def _compute(self, index: int, position: int) -> frozenset[Reading]:
-        self._budget.spend()
+        self._budget.spend(STEP_UNITS)
         if index == len(self._elements):
             return frozenset({()}) if position == len(self._tokens) else frozenset()
         element = self._elements[index]
@@ -236,7 +236,7 @@ class _Matcher:
                 return self._from(index + 1, position + 1)
             return frozenset()
         if isinstance(element, _Group):
-            self._budget.spend(len(element.alternatives))
+            self._budget.spend(STEP_UNITS * len(element.alternatives))
             found: set[Reading] = set()
             if element.optional:
                 found |= self._from(index + 1, position)
@@ -250,7 +250,7 @@ class _Matcher:
     def _slot(self, slot: _Slot, index: int, position: int) -> frozenset[Reading]:
         found: set[Reading] = set()
         for width in slot.widths:
-            self._budget.spend()
+            self._budget.spend(STEP_UNITS)
             end = position + width
             if end > len(self._tokens):
                 break

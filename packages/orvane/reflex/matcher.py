@@ -43,7 +43,7 @@ from orvane.reflex.packs import BUILTIN_PACK, GrammarPack, Phrase
 MAX_PACKS: Final = 8
 """Most language packs loaded at once, trusted and community together, besides the built-in one."""
 
-PACK_CHECK_BUDGET: Final = 200_000
+PACK_CHECK_BUDGET: Final = 600_000
 """Work units the control-phrase conflict check may spend on one pack."""
 
 _MAX_PERCENT_DIGITS: Final = 3
@@ -113,7 +113,13 @@ class Reflex:
         """
         accepted: list[GrammarPack] = [BUILTIN_PACK]
         for pack in trusted:
-            _check_pack(pack, accepted)
+            problem: str | None = None
+            try:
+                _check_pack(pack, accepted)
+            except GrammarError as err:
+                problem = str(err)
+            if problem is not None:
+                raise GrammarError(f"{pack.language}: {problem}")
             accepted.append(pack)
         rejected: list[PackRejection] = []
         for pack in community:

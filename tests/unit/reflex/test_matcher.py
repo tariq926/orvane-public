@@ -1,7 +1,10 @@
+import itertools
+
 import pytest
+from assertions import assert_unchained
 from pydantic import JsonValue
 
-from orvane.reflex.apps import MAX_APPS, AppEntry, AppResolver
+from orvane.reflex.apps import MAX_APPS, MAX_NAMES_PER_APP, AppEntry, AppResolver
 from orvane.reflex.catalog import (
     AppId,
     Cancel,
@@ -141,10 +144,39 @@ def test_utterances_needing_more_work_than_the_budget_fall_through() -> None:
     assert loaded.match("stop") == ReflexMatch(Stop(), frozenset({BUILTIN_LANGUAGE}))
 
 
-def test_fuzzy_app_matching_against_a_huge_catalog_falls_through_when_over_budget() -> None:
+def full_catalog(*apps: AppEntry) -> AppResolver:
+    """`apps` plus filler up to the catalog limit, named like a real desktop's apps."""
+    words = ("text", "editor", "files", "music", "player", "video", "system", "monitor", "disk")
+    phrases = (" ".join(pair) for pair in itertools.permutations(words, 2))
+    filler = tuple(
+        AppEntry(AppId(f"filler{i}"), tuple(f"{phrase} {i}{k}" for k in "ab"[:MAX_NAMES_PER_APP]))
+        for i, phrase in zip(range(MAX_APPS - len(apps)), itertools.cycle(phrases), strict=False)
+    )
+    return AppResolver((*apps, *filler))
+
+
+@pytest.mark.parametrize(
+    ("utterance", "app"),
+    [
+        ("open the firefox app", "firefox"),
+        ("launch firefox web browsr", "firefox"),
+        ("launch the visual studio code app", "code"),
+        ("start visual studio cod", "code"),
+    ],
+)
+def test_ordinary_commands_resolve_at_the_catalog_limit(utterance: str, app: str) -> None:
+    apps = full_catalog(
+        AppEntry(AppId("firefox"), ("Firefox Web Browser", "Firefox")),
+        AppEntry(AppId("code"), ("Visual Studio Code", "Code")),
+    )
+    reflex = Reflex(trusted=bundled_packs(), apps=apps)
+    assert reflex.match(utterance) == ReflexMatch(OpenApp(AppId(app)), frozenset({"en"}))
+
+
+def test_a_catalog_of_near_identical_names_falls_through_when_over_budget() -> None:
     apps = AppResolver(
         tuple(
-            AppEntry(AppId(f"a{i}"), tuple(f"visual studio code {i:04d}{k}" for k in "abcd"))
+            AppEntry(AppId(f"a{i}"), tuple(f"visual studio code {i:04d}{k}" for k in "ab"))
             for i in range(MAX_APPS)
         )
     )
@@ -248,12 +280,13 @@ def test_valid_packs_load_with_nothing_rejected(english: Reflex) -> None:
     assert english.rejected_packs == ()
 
 
-def test_a_trusted_pack_that_fails_the_checks_is_a_defect_and_raises() -> None:
-    with pytest.raises(GrammarError, match="matches a control phrase"):
+def test_a_trusted_pack_that_fails_the_checks_is_a_defect_and_raises_naming_it() -> None:
+    with pytest.raises(GrammarError, match=r"^xx: a volume\.up phrase matches a control phrase$"):
         Reflex(trusted=[pack({"volume.up": ["stop"]})], apps=APPS)
     packs = [pack({"undo": ["undo"]}, f"x{chr(97 + i)}") for i in range(MAX_PACKS + 1)]
-    with pytest.raises(GrammarError, match="at most 8 language packs"):
+    with pytest.raises(GrammarError, match=f"^xi: at most {MAX_PACKS} language packs") as caught:
         Reflex(trusted=packs, apps=APPS)
+    assert_unchained(caught.value)
 
 
 def test_a_community_pack_cannot_knock_out_a_trusted_pack() -> None:
