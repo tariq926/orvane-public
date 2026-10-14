@@ -94,17 +94,20 @@ same-named app), then names. Fuzzy resolution scores `1 - d / max(len)`, with `d
 distance of the whole phrase and name texts, in exact fractions: at least 0.85 with a lead of at
 least 0.1 over the best *other* app. Names that cannot reach 0.75 can neither match nor make a
 match ambiguous, so distances are computed only up to that cutoff (a banded Levenshtein that
-stops once a whole row is beyond it). The resolver is an immutable snapshot of at most 512 apps
-and 512 aliases, sized so an utterance can fuzzily resolve all its app spans within the budget
-(desktops typically list 100 to 300 apps); the platform layer rebuilds it when apps or aliases
-change.
+stops once a whole row is beyond it). The resolver is an immutable snapshot of at most 256 apps
+and 512 aliases, sized so an utterance can fuzzily resolve all its app spans within the budget: a
+misspelled "open the X Y app" needs four. Desktops typically list 100 to 300 apps; with more, the
+platform layer passes the most relevant (for example, the most recently used). The platform layer
+rebuilds the snapshot when apps or aliases change. Distance counts a transposition as two edits,
+so "obs studoi" for "OBS Studio" is 0.8 similar and declines.
 
 **Measured** (one core, this development machine): commands without app names about 0.1 ms; app
-names at the full 512-app catalog resolve in 12 to 39 ms (the longest, "launch the visual studio
-code app", spends about 114,000 units); worst cases at the bounds (512 apps whose names are all
-near the spoken one, including low-entropy names over two letters; a hostile pack fitted to a
-crafted utterance; seven hostile packs of 128 exponential-shaped templates) decline as
-`TOO_COMPLEX` in 38 to 55 ms, while "stop" still matches at once.
+names at the full 256-app catalog with names of up to three long words resolve in 7 to 35 ms
+(the heaviest, a misspelled "open the libreoffice impres app", spends about 98,000 units); worst
+cases at the bounds (256 apps whose names are all near the spoken one, including low-entropy
+names over two letters; a hostile pack fitted to a crafted utterance; seven hostile packs of 128
+exponential-shaped templates) decline as `TOO_COMPLEX` in 38 to 55 ms, while "stop" still
+matches at once.
 
 ## Threat questions (sdlc 6.2)
 

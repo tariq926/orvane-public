@@ -20,9 +20,10 @@ from orvane.reflex.catalog import AppId
 from orvane.reflex.normalize import Tokens, tokenize
 from orvane.reflex.similarity import bounded_edit_distance
 
-MAX_APPS: Final = 512
+MAX_APPS: Final = 256
 """Most apps one resolver holds; with `MAX_NAMES_PER_APP`, sized so an utterance can fuzzily
-resolve several app spans within its work budget (desktops typically list 100 to 300 apps)."""
+resolve all its app spans within its work budget. Desktops typically list 100 to 300 apps; with
+more, the platform layer passes the most relevant (for example, the most recently used)."""
 
 MAX_ALIASES: Final = 512
 """Most learned aliases one resolver holds."""

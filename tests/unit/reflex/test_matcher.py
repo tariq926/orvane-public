@@ -4,7 +4,7 @@ import pytest
 from assertions import assert_unchained
 from pydantic import JsonValue
 
-from orvane.reflex.apps import MAX_APPS, MAX_NAMES_PER_APP, AppEntry, AppResolver
+from orvane.reflex.apps import MAX_APPS, AppEntry, AppResolver
 from orvane.reflex.catalog import (
     AppId,
     Cancel,
@@ -145,12 +145,27 @@ def test_utterances_needing_more_work_than_the_budget_fall_through() -> None:
 
 
 def full_catalog(*apps: AppEntry) -> AppResolver:
-    """`apps` plus filler up to the catalog limit, named like a real desktop's apps."""
-    words = ("text", "editor", "files", "music", "player", "video", "system", "monitor", "disk")
-    phrases = (" ".join(pair) for pair in itertools.permutations(words, 2))
+    """`apps` plus filler up to the catalog limit, with names as long as real desktops' apps."""
+    words = (
+        "Disks",
+        "Rhythmbox",
+        "Screenshot",
+        "Characters",
+        "Backups",
+        "Transmission",
+        "Remmina",
+        "Shotwell",
+        "Cheese",
+        "Inkscape",
+        "Audacity",
+        "Blender",
+        "Krita",
+        "Evolution",
+    )
+    phrases = (" ".join(names) for names in itertools.permutations(words, 3))
     filler = tuple(
-        AppEntry(AppId(f"filler{i}"), tuple(f"{phrase} {i}{k}" for k in "ab"[:MAX_NAMES_PER_APP]))
-        for i, phrase in zip(range(MAX_APPS - len(apps)), itertools.cycle(phrases), strict=False)
+        AppEntry(AppId(f"filler{i}"), (phrase, f"{phrase.split()[0]} {i}"))
+        for i, phrase in zip(range(MAX_APPS - len(apps)), phrases, strict=False)
     )
     return AppResolver((*apps, *filler))
 
@@ -162,12 +177,18 @@ def full_catalog(*apps: AppEntry) -> AppResolver:
         ("launch firefox web browsr", "firefox"),
         ("launch the visual studio code app", "code"),
         ("start visual studio cod", "code"),
+        ("open the libreoffice impres app", "impress"),
+        ("open the thunderbird mial app", "thunderbird"),
+        ("start the libreoffice impress app", "impress"),
     ],
 )
 def test_ordinary_commands_resolve_at_the_catalog_limit(utterance: str, app: str) -> None:
+    """A misspelled "open the X Y app" needs four fuzzy spans, the most an app command needs."""
     apps = full_catalog(
         AppEntry(AppId("firefox"), ("Firefox Web Browser", "Firefox")),
         AppEntry(AppId("code"), ("Visual Studio Code", "Code")),
+        AppEntry(AppId("impress"), ("LibreOffice Impress", "Impress")),
+        AppEntry(AppId("thunderbird"), ("Thunderbird Mail", "Thunderbird")),
     )
     reflex = Reflex(trusted=bundled_packs(), apps=apps)
     assert reflex.match(utterance) == ReflexMatch(OpenApp(AppId(app)), frozenset({"en"}))
@@ -181,7 +202,8 @@ def test_a_catalog_of_near_identical_names_falls_through_when_over_budget() -> N
         )
     )
     reflex = Reflex(trusted=bundled_packs(), apps=apps)
-    assert reflex.match("open visual studio code") == Unmatched(UnmatchedReason.TOO_COMPLEX)
+    utterance = "launch the visual studio code app"
+    assert reflex.match(utterance) == Unmatched(UnmatchedReason.TOO_COMPLEX)
 
 
 def test_an_exact_reading_and_a_fuzzy_reading_naming_different_apps_are_ambiguous() -> None:
