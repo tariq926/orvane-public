@@ -116,11 +116,7 @@ class EventSpec(Generic[P_co, M_co]):
         Raises:
             EventSchemaError: If it does not match the schema.
         """
-        try:
-            encoded = canonical_json(payload)
-        except (ValueError, TypeError):
-            raise EventSchemaError(self.event_type, EventPart.PAYLOAD, _NOT_CANONICAL) from None
-        return _parse(self.payload, encoded, self.event_type, EventPart.PAYLOAD)
+        return _parse_stored(self.payload, payload, self.event_type, EventPart.PAYLOAD)
 
     def parse_meta(self, meta: Mapping[str, JsonValue]) -> M_co:
         """Return `meta`, as read back from the Ledger, as this type's metadata model.
@@ -128,11 +124,16 @@ class EventSpec(Generic[P_co, M_co]):
         Raises:
             EventSchemaError: If it does not match the schema.
         """
-        try:
-            encoded = canonical_json(dict(meta))
-        except (ValueError, TypeError):
-            raise EventSchemaError(self.event_type, EventPart.META, _NOT_CANONICAL) from None
-        return _parse(self.meta, encoded, self.event_type, EventPart.META)
+        return _parse_stored(self.meta, dict(meta), self.event_type, EventPart.META)
+
+
+def _parse_stored(model: type[M], value: JsonValue, event_type: str, part: EventPart) -> M:
+    """Validate a part read back from the Ledger, encoding it exactly as the Ledger stores it."""
+    try:
+        encoded = canonical_json(value)
+    except (ValueError, TypeError):
+        raise EventSchemaError(event_type, part, _NOT_CANONICAL) from None
+    return _parse(model, encoded, event_type, part)
 
 
 def _parse(model: type[M], encoded: bytes, event_type: str, part: EventPart) -> M:

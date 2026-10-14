@@ -6,11 +6,13 @@
 
 Closes the follow-ups recorded in `docs/specs/u19-data-model.md`:
 
-- **Strict documents.** Configuration and manifests (YAML, of which JSON is a subset) are read by
-  one loader that refuses what could silently change meaning: duplicate keys (a repeated `risk`
-  would override the first), merge keys (`<<`, which override silently), non-string keys, and
-  values that are not plain JSON (dates, binary, sets, NaN). It also bounds size and expansion,
-  so a document cannot exhaust memory through aliases.
+- **Strict documents.** Configuration and manifests (YAML or JSON) are read by one loader whose
+  result is plain JSON and which refuses what could silently change meaning: duplicate keys (a
+  repeated `risk` would override the first), non-text keys, explicit tags, and plain values that
+  some YAML version reads as something other than text (`yes`, `on`, `0755`, `1:30`,
+  `2026-10-14`, `<<`, `.nan`), which must be quoted. Plain values are typed as in JSON; integers
+  must fit in 64 bits and numbers must be finite. Size, nesting, value count and alias expansion
+  are bounded while parsing, so no document can exhaust memory, CPU or the stack.
 - **Attributed writers.** Components append events through an `EventWriter` bound to their
   principal. They supply an `EventDraft`, which has no actor; the writer stamps it. Code that holds
   a writer cannot attribute an event to anyone else.
@@ -40,12 +42,15 @@ Key decisions (ADR 0005):
 - Event specs are registered only at that composition root, from Orvane's own reviewed modules,
   never by skills. This is what makes the metadata guard's residual gaps (permissive patterns,
   numbers carrying identifiers) a review concern rather than an attack surface.
-- YAML is parsed with PyYAML's safe loader, subclassed; never `yaml.load` with an unsafe loader.
+- PyYAML only reads, parses and composes the node graph; Orvane types plain scalars and builds
+  JSON values itself. PyYAML's constructors, which create dates, sets and tagged objects, are
+  never used.
 
 ## Threat questions (sdlc 6.2)
 
-1. **Untrusted input:** third-party manifests. The loader constructs only plain JSON values,
-   refuses ambiguity, and caps size, nesting and alias expansion.
+1. **Untrusted input:** third-party manifests. The loader builds only plain JSON values, refuses
+   ambiguity, and caps size, nesting, values and alias expansion while composing; files must be
+   regular files and are read with a byte limit.
 2. **New sinks:** none.
 3. **Worst hijacked action:** a manifest declaring `risk: 0` after `risk: 3`; refused.
 4. **Data leaving the machine:** none.
@@ -53,10 +58,12 @@ Key decisions (ADR 0005):
 
 ## Proof
 
-- Loader: accepts JSON and plain YAML, including anchors and aliases; refuses duplicate keys at
-  any depth, merge keys, non-string keys, dates, binary, sets, ordered maps, NaN and infinity,
-  multiple documents, malformed syntax, oversized text, deep nesting and alias bombs; errors carry
-  no content and are not chained.
+- Loader: accepts JSON with JSON meaning and plain YAML, including anchors and aliases; refuses
+  duplicate keys at any depth, merge keys, non-text keys, every explicit tag, each YAML 1.1 and
+  1.2 non-text plain form, out-of-range numbers, several documents, malformed syntax, oversized
+  text and files, FIFOs and directories, nesting past the limit (including inputs that crash
+  PyYAML's recursive composer), too many values, alias bombs of values and of text, and values
+  that contain themselves; errors carry no content and are not chained.
 - Writer: stamps its actor; a draft has no actor field; invalid actors are refused when the
   writer is created; the appended event reaches the sink exactly once.
 - `parse_meta` returns the typed model and refuses malformed metadata without quoting it.

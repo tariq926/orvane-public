@@ -1,10 +1,13 @@
 """Strict documents: configuration and manifests mean exactly one thing, or are refused."""
 
+import os
+
 import pytest
 
 from orvane.common.documents import (
     MAX_DEPTH,
     MAX_DOCUMENT_CHARS,
+    MAX_EXPANDED_CHARS,
     MAX_NODES,
     DocumentError,
     load_document,
@@ -14,21 +17,68 @@ from orvane.common.documents import (
 PRIVATE = "hunter2-private-value"
 
 
+def refused(text: str) -> DocumentError:
+    """Load `text`, require a content-free, unchained refusal, and return it."""
+    with pytest.raises(DocumentError) as caught:
+        load_document(text, source="m.yaml")
+    error = caught.value
+    assert PRIVATE not in str(error)
+    assert error.__cause__ is None
+    assert error.__context__ is None or error.__suppress_context__
+    return error
+
+
+def nested_lists(depth: int) -> str:
+    return "[" * depth + "1" + "]" * depth
+
+
+# --- What loads ----------------------------------------------------------------------------------
+
+
 def test_plain_yaml_loads_as_json_values():
-    text = "name: files\nrisk: 1\nratio: 0.5\nenabled: true\nnote: null\ntools: [open, move]\n"
+    text = (
+        "name: files\nrisk: 1\nratio: 0.5\nenabled: true\nnote: null\nempty:\ntools: [open, move]\n"
+    )
     assert load_document(text, source="manifest.yaml") == {
         "name": "files",
         "risk": 1,
         "ratio": 0.5,
         "enabled": True,
         "note": None,
+        "empty": None,
         "tools": ["open", "move"],
     }
 
 
-def test_json_is_accepted_as_yaml():
-    loaded = load_document('{"risk": 2, "tags": ["a"]}', source="m.json")
-    assert loaded == {"risk": 2, "tags": ["a"]}
+def test_json_is_accepted_with_json_meaning():
+    text = '{"risk": 2, "tags": ["a"], "big": 1e3, "neg": -0.5, "exp": 2E-2, "off": false}'
+    assert load_document(text, source="m.json") == {
+        "risk": 2,
+        "tags": ["a"],
+        "big": 1000.0,
+        "neg": -0.5,
+        "exp": 0.02,
+        "off": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["30m", "127.0.0.1", "1.2.3", "v1", "y", "n", "http://127.0.0.1:11434", "qwen3:4b-q4_K_M"],
+)
+def test_plain_text_that_no_yaml_version_types_stays_text(text):
+    assert load_document(f"value: {text}\n", source="m.yaml") == {"value": text}
+
+
+def test_quoting_makes_any_value_text():
+    text = "a: 'yes'\nb: \"0755\"\nc: '2026-10-14'\n'<<': 1\n'true': x\n"
+    assert load_document(text, source="m.yaml") == {
+        "a": "yes",
+        "b": "0755",
+        "c": "2026-10-14",
+        "<<": 1,
+        "true": "x",
+    }
 
 
 def test_anchors_and_aliases_expand_into_independent_copies():
@@ -38,6 +88,18 @@ def test_anchors_and_aliases_expand_into_independent_copies():
     assert loaded["router"] is not loaded["deep"]
 
 
+@pytest.mark.parametrize("value", [(1 << 63) - 1, -(1 << 63)])
+def test_64_bit_integers_load(value):
+    assert load_document(f"n: {value}\n", source="m.yaml") == {"n": value}
+
+
+def test_tiny_floats_underflow_to_zero_like_json():
+    assert load_document("f: 1e-999\n", source="m.yaml") == {"f": 0.0}
+
+
+# --- Keys ----------------------------------------------------------------------------------------
+
+
 @pytest.mark.parametrize(
     ("text", "line"),
     [
@@ -45,35 +107,85 @@ def test_anchors_and_aliases_expand_into_independent_copies():
         ("tools:\n  - name: send\n    risk: 2\n    risk: 0\n", 4),
         ('{"risk": 3, "risk": 0}', 1),
         ("risk: 3\n'risk': 0\n", 2),
+        ("k: &k risk\n*k : 1\nrisk: 2\n", 3),
     ],
 )
 def test_duplicate_keys_are_refused_at_their_line(text, line):
-    with pytest.raises(DocumentError, match=rf"m\.yaml: line {line}: duplicate key"):
+    with pytest.raises(DocumentError, match=rf"^m\.yaml: line {line}: duplicate key$"):
         load_document(text, source="m.yaml")
 
 
+@pytest.mark.parametrize(
+    "text", ["1: one\n", "[a]: one\n", "? {a: 1}\n: one\n", "null: x\n", "true: x\n", "~: x\n"]
+)
+def test_keys_must_be_text(text):
+    assert "keys must be text" in str(refused(text))
+
+
 def test_merge_keys_are_refused_because_they_override_silently():
-    with pytest.raises(DocumentError, match="merge key"):
-        load_document("base: &b {risk: 3}\ntool:\n  <<: *b\n  risk: 0\n", source="m.yaml")
+    error = refused("base: &b {risk: 3}\ntool:\n  <<: *b\n  risk: 0\n")
+    assert str(error) == "m.yaml: line 3: plain value is not text in some YAML versions; quote it"
+
+
+# --- Values whose meaning depends on the reader ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "yes",
+        "no",
+        "on",
+        "off",
+        "NO",
+        "True",
+        "FALSE",
+        "Null",
+        "NULL",
+        "0755",
+        "010",
+        "0x1F",
+        "0o17",
+        "0b101",
+        "1_000",
+        "1:30",
+        "+1",
+        ".5",
+        "1.",
+        "+1e3",
+        ".nan",
+        ".NaN",
+        "-.inf",
+        ".Inf",
+        "2026-10-14",
+        "2026-10-14T10:00:00Z",
+        "=",
+    ],
+)
+def test_plain_values_some_yaml_version_types_are_refused(value):
+    error = refused(f"key: {value}\n")
+    assert str(error) == "m.yaml: line 1: plain value is not text in some YAML versions; quote it"
+
+
+def test_ambiguous_plain_keys_are_refused_too():
+    assert "quote it" in str(refused("on: push\n"))
 
 
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        ("1: one\n", "keys must be text"),
-        ("[a]: one\n", "keys must be text"),
-        ("? {a: 1}\n: one\n", "keys must be text"),
-        ("day: 2026-10-14\n", "not a plain JSON value"),
-        ("blob: !!binary aGk=\n", "not a plain JSON value"),
-        ("s: !!set {a}\n", "not a plain JSON value"),
-        ("o: !!omap [a: 1]\n", "not a plain JSON value"),
-        ("n: .nan\n", "not a plain JSON value"),
-        ("n: -.inf\n", "not a plain JSON value"),
+        ("n: 9223372036854775808\n", "integer out of the 64-bit range"),
+        ("n: -9223372036854775809\n", "integer out of the 64-bit range"),
+        ("n: " + "9" * 5000 + "\n", "integer out of the 64-bit range"),
+        ("f: 1e999\n", "number out of range"),
+        ("f: -1e999\n", "number out of range"),
     ],
 )
-def test_values_that_are_not_plain_json_are_refused(text, problem):
-    with pytest.raises(DocumentError, match=problem):
-        load_document(text, source="m.yaml")
+def test_numbers_beyond_their_range_are_refused(text, problem):
+    assert str(refused(text)) == f"m.yaml: line 1: {problem}"
+
+
+# --- Tags ----------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -81,46 +193,114 @@ def test_values_that_are_not_plain_json_are_refused(text, problem):
     [
         f"key: !!python/object/apply:os.system ['{PRIVATE}']\n",
         f"key: !custom {PRIVATE}\n",
+        f"key: !!int {PRIVATE}\n",
+        f"key: !!float {PRIVATE}\n",
+        f"key: !!bool {PRIVATE}\n",
+        f"key: !!timestamp {PRIVATE}\n",
+        f"key: !!null {PRIVATE}\n",
+        f"key: !!binary {PRIVATE}\n",
+        "key: !!str 12\n",
+        "key: ! 12\n",
+        "key: ! [a]\n",
+        "key: !!set {a}\n",
+        "key: !!omap [a: 1]\n",
+        "key: !!map {a: 1}\n",
+        "? !!str a\n: 1\n",
+        "key: &x !!int 3\n",
+        f"%TAG !e! tag:example.com,2000:\n---\nkey: !e!thing {PRIVATE}\n",
+    ],
+)
+def test_explicit_tags_are_refused_without_quoting_content(text):
+    assert "explicit tags are not allowed" in str(refused(text))
+
+
+# --- Malformed input -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         f"key: [{PRIVATE}\n",
         f"a: 1\n---\nb: {PRIVATE}\n",
         f"key: '{PRIVATE}\n",
-        f"key: {PRIVATE}\x07\n",
+        f"key: *{PRIVATE}\n",
+        f"key:\n\t- {PRIVATE}\n",
     ],
 )
-def test_malformed_or_unsafe_documents_are_refused_without_quoting_them(text):
-    with pytest.raises(DocumentError) as caught:
-        load_document(text, source="m.yaml")
-    assert PRIVATE not in str(caught.value)
-    assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__
+def test_malformed_documents_are_refused_at_their_line(text):
+    assert "malformed or unsupported YAML" in str(refused(text))
 
 
-@pytest.mark.parametrize("text", ["", "# only a comment\n", "---\n"])
+def test_characters_yaml_forbids_are_refused():
+    assert str(refused(f"key: {PRIVATE}\x07\n")) == "m.yaml: malformed or unsupported YAML"
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n", "---\n", "~\n", "null\n"])
 def test_empty_documents_are_refused(text):
-    with pytest.raises(DocumentError, match="empty"):
-        load_document(text, source="m.yaml")
+    assert str(refused(text)) == "m.yaml: empty document"
+
+
+# --- Size and shape bounds -----------------------------------------------------------------------
 
 
 def test_oversized_documents_are_refused_before_parsing():
-    with pytest.raises(DocumentError, match="larger than"):
-        load_document("a: " + "x" * MAX_DOCUMENT_CHARS, source="m.yaml")
+    assert "larger than" in str(refused("a: " + "x" * MAX_DOCUMENT_CHARS))
 
 
-def test_deep_nesting_is_refused():
-    with pytest.raises(DocumentError, match="nested deeper"):
-        load_document("[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1), source="m.yaml")
+def test_nesting_up_to_the_limit_loads():
+    loaded = load_document(nested_lists(MAX_DEPTH), source="m.yaml")
+    for _ in range(MAX_DEPTH):
+        assert isinstance(loaded, list)
+        (loaded,) = loaded
+    assert loaded == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        nested_lists(MAX_DEPTH + 1),
+        nested_lists(5000),
+        "- " * 5000 + "1\n",
+    ],
+    ids=["one-too-deep", "deep-flow", "deep-block"],
+)
+def test_deep_nesting_is_refused_without_exhausting_the_stack(text):
+    assert str(refused(text)).endswith(f"nests deeper than {MAX_DEPTH} levels")
+
+
+def test_aliases_cannot_nest_values_past_the_limit():
+    inner = nested_lists(MAX_DEPTH - 2)
+    load_document(f"a: &a {inner}\nb: [*a]\n", source="m.yaml")
+    assert "nests deeper" in str(refused(f"a: &a {inner}\nb: [[*a]]\n"))
+
+
+def test_documents_with_too_many_values_stop_while_composing():
+    text = "[" + "1," * MAX_NODES + "1]"
+    assert len(text) <= MAX_DOCUMENT_CHARS
+    assert str(refused(text)) == f"m.yaml: holds more than {MAX_NODES} values"
 
 
 def test_alias_bombs_are_refused():
     lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
     lines += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 9)]
-    with pytest.raises(DocumentError, match=f"more than {MAX_NODES} values"):
-        load_document("\n".join(lines) + "\n", source="m.yaml")
+    assert str(refused("\n".join(lines) + "\n")) == (
+        f"m.yaml: expands to more than {MAX_NODES} values"
+    )
 
 
-def test_recursive_aliases_are_refused():
-    with pytest.raises(DocumentError):
-        load_document("a: &a [*a]\n", source="m.yaml")
+def test_aliases_of_long_text_are_refused():
+    long_text = "x" * (MAX_DOCUMENT_CHARS // 2)
+    text = f"s: &s {long_text}\na: [{', '.join(['*s'] * 10)}]\n"
+    assert len(text) <= MAX_DOCUMENT_CHARS
+    assert str(refused(text)) == f"m.yaml: expands to more than {MAX_EXPANDED_CHARS} characters"
+
+
+@pytest.mark.parametrize("text", ["a: &a [*a]\n", "a: &a {b: *a}\n", "a: &a [[1, *a]]\n"])
+def test_values_containing_themselves_are_refused(text):
+    assert "an alias refers to a value that contains it" in str(refused(text))
+
+
+# --- Files ---------------------------------------------------------------------------------------
 
 
 def test_documents_are_read_from_files(tmp_path):
@@ -129,18 +309,33 @@ def test_documents_are_read_from_files(tmp_path):
     assert read_document(path) == {"tiers": {"router": {"temperature": 0.0}}}
 
 
-def test_control_characters_are_refused_as_yaml_errors():
-    with pytest.raises(DocumentError, match=r"^m\.yaml: malformed or unsupported YAML$"):
-        load_document("key: \x07", source="m.yaml")
-
-
 def test_unreadable_files_are_reported_by_name(tmp_path):
-    with pytest.raises(DocumentError, match=r"missing\.yaml: cannot be read"):
+    with pytest.raises(DocumentError, match=r"^missing\.yaml: cannot be read$"):
         read_document(tmp_path / "missing.yaml")
 
 
 def test_files_that_are_not_utf8_are_refused(tmp_path):
     path = tmp_path / "latin.yaml"
     path.write_bytes(b"name: caf\xe9\n")
-    with pytest.raises(DocumentError, match="not UTF-8"):
+    with pytest.raises(DocumentError, match=r"^latin\.yaml: not UTF-8 text$"):
+        read_document(path)
+
+
+def test_oversized_files_are_refused_without_reading_them_whole(tmp_path):
+    path = tmp_path / "huge.yaml"
+    with path.open("wb") as file:
+        file.truncate(64 * MAX_DOCUMENT_CHARS)
+    with pytest.raises(DocumentError, match=r"^huge\.yaml: larger than"):
+        read_document(path)
+
+
+def test_directories_are_refused(tmp_path):
+    with pytest.raises(DocumentError, match=r"not a regular file$"):
+        read_document(tmp_path)
+
+
+def test_fifos_are_refused_without_blocking(tmp_path):
+    path = tmp_path / "pipe.yaml"
+    os.mkfifo(path)
+    with pytest.raises(DocumentError, match=r"^pipe\.yaml: not a regular file$"):
         read_document(path)
