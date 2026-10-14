@@ -37,7 +37,7 @@ def refused(tmp_path, text) -> str:
     with pytest.raises(ModelConfigError) as caught:
         load(tmp_path, text)
     assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__
+    assert caught.value.__context__ is None
     return str(caught.value)
 
 
@@ -85,10 +85,22 @@ def test_loopback_addresses_are_accepted(tmp_path, base_url):
         ("'ftp://127.0.0.1'", "loopback IP address"),
         ("http://127.0.0.1:0", "loopback IP address"),
         ("http://127.0.0.1:99999", "loopback IP address"),
+        ("'http://127.0.0.1:'", "loopback IP address"),
+        ("http://127.0.0.1:x", "loopback IP address"),
+        ("'http://[::ffff:127.0.0.1]:11434'", "loopback IP address"),
+        ("'http://[::2]:11434'", "loopback IP address"),
+        ("'http://[::1%lo]:11434'", "loopback IP address"),
+        ("'http://127.000.000.001:11434'", "loopback IP address"),
+        ("' http://127.0.0.1:11434'", "loopback IP address"),
+        ('"http://127.0.0.1:11434\\n"', "loopback IP address"),
+        ('"\\thttp://127.0.0.1:11434"', "loopback IP address"),
+        ("http:/127.0.0.1:11434", "path, query or fragment"),
         ("http://user:hunter2@127.0.0.1:11434", "credentials"),
         ("http://127.0.0.1:11434/api", "path, query or fragment"),
         ("http://127.0.0.1:11434/?x=1", "path, query or fragment"),
         ("http://127.0.0.1:11434/#x", "path, query or fragment"),
+        ("http://127.0.0.1:11434?", "path, query or fragment"),
+        ("'http://127.0.0.1:11434#'", "path, query or fragment"),
     ],
 )
 def test_backends_off_this_machine_are_refused(tmp_path, base_url, problem):
@@ -134,4 +146,5 @@ def test_ambiguous_documents_are_a_config_error(tmp_path):
 def refused_path(path: Path) -> str:
     with pytest.raises(ModelConfigError) as caught:
         load_models_config(path)
+    assert caught.value.__context__ is None
     return str(caught.value)

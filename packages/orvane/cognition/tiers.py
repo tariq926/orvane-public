@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     StringConstraints,
     ValidationError,
     model_validator,
@@ -55,24 +58,56 @@ class Tier(StrEnum):
         return f"model:{self.value}"
 
 
+_URL_CHARACTERS: Final = re.compile(r"[!-~]+")
+"""Printable ASCII without spaces: parsers disagree about whitespace and control characters."""
+
+_NOT_LOOPBACK: Final = "must be an http URL with a loopback IP address"
+
+
+def _is_loopback_literal(host: str) -> bool:
+    """Whether `host` is an IPv4 address in 127.0.0.0/8 or exactly the IPv6 address `::1`.
+
+    IPv4-mapped IPv6 addresses are refused: whether they count as loopback depends on the Python
+    version, and the runtime never needs them.
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv4Address):
+        return address.is_loopback
+    return address == ipaddress.IPv6Address("::1")
+
+
 def _loopback_http_url(url: str) -> str:
     """Require an `http` URL whose host is a loopback IP literal and that has nothing else.
 
     A hostname is refused even if it is `localhost`, because name resolution could send it
-    elsewhere. Messages describe the rule, not the value.
+    elsewhere. The URL must also mean the same to the HTTP client as to this check. Messages
+    describe the rule, not the value.
     """
-    try:
-        parts = urlsplit(url)
-        port_is_valid = parts.port is None or parts.port > 0
-        address = ipaddress.ip_address(parts.hostname or "")
-    except ValueError:
-        raise ValueError("must be an http URL with a loopback IP address") from None
-    if parts.scheme != "http" or not address.is_loopback or not port_is_valid:
-        raise ValueError("must be an http URL with a loopback IP address")
+    if not _URL_CHARACTERS.fullmatch(url) or "%" in url:
+        raise ValueError(_NOT_LOOPBACK)
+    parts = urlsplit(url)
     if parts.username is not None or parts.password is not None:
         raise ValueError("must not carry credentials")
-    if parts.path not in ("", "/") or parts.query or parts.fragment:
+    if parts.path not in ("", "/") or "?" in url or "#" in url:
         raise ValueError("must not have a path, query or fragment")
+    try:
+        port = parts.port
+        client_host = httpx.URL(url).host
+    except (ValueError, httpx.InvalidURL):
+        port = 0
+        client_host = ""
+    host = parts.hostname or ""
+    if (
+        parts.scheme != "http"
+        or not _is_loopback_literal(host)
+        or client_host != host
+        or port == 0
+        or parts.netloc.endswith(":")
+    ):
+        raise ValueError(_NOT_LOOPBACK)
     return url
 
 
@@ -121,7 +156,8 @@ class ModelsConfig(BaseModel):
 
     Attributes:
         backend: The model runtime.
-        default_model: The model most tiers use; in the file it is the anchor tiers refer to.
+        default_model: The model most tiers use. In the file it is the anchor tiers refer to;
+            code reads models only through `tiers`, so it is validated as a name and no more.
         tiers: Settings for every tier; each one must be present, enabled or disabled.
     """
 
@@ -162,7 +198,13 @@ def load_models_config(path: Path) -> ModelsConfig:
     try:
         document = read_document(path)
     except DocumentError as err:
-        raise ModelConfigError(str(err)) from None
+        unreadable = str(err)
+    else:
+        return _validate(path, document)
+    raise ModelConfigError(unreadable)
+
+
+def _validate(path: Path, document: JsonValue) -> ModelsConfig:
     try:
         return ModelsConfig.model_validate_json(json.dumps(document), strict=True)
     except ValidationError as err:
@@ -170,4 +212,4 @@ def load_models_config(path: Path) -> ModelsConfig:
             f"{'.'.join(str(part) for part in error['loc']) or '(root)'}: {error['msg']}"
             for error in err.errors(include_url=False, include_input=False)
         )
-        raise ModelConfigError(f"{path.name}: {problems}") from None
+    raise ModelConfigError(f"{path.name}: {problems}")

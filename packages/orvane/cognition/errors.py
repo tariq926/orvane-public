@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+from typing import Self
+
 from orvane.common.errors import OrvaneError
 
 
 class ModelError(OrvaneError):
-    """Base class for model access failures."""
+    """Base class for model access failures. Every subclass takes exactly one message."""
+
+    def __init__(self, message: str) -> None:
+        """Hold `message`, which must not contain prompt or answer text."""
+        super().__init__(message)
+
+    def in_tier(self, tier: str) -> Self:
+        """Return a fresh error of the same kind whose message names `tier`.
+
+        The copy has no traceback, cause or context, so raising it outside an `except` block
+        drops everything the original was chained to.
+        """
+        return type(self)(f"{tier} tier: {self}")
 
 
 class ModelConfigError(ModelError):

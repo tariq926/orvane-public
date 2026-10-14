@@ -1,8 +1,8 @@
 """The seam between the model client and whatever answers: the live runtime, or a recording.
 
 A backend receives the exact wire body the client built and streams back chunks. Because the body
-is also what gets recorded, replaying a session asks the recording the same question, byte for
-byte, that the live runtime was asked.
+is also what gets recorded, replaying a session asks the recording the same question, compared as
+canonical JSON, that the live runtime was asked.
 """
 
 from __future__ import annotations
@@ -68,5 +68,7 @@ class ReplayBackend:
         try:
             response = ModelResponse.model_validate_json(json.dumps(recorded), strict=True)
         except ValidationError:
-            raise ModelProtocolError("the recorded answer is not a model response") from None
+            response = None
+        if response is None:
+            raise ModelProtocolError("the recorded answer is not a model response")
         yield StreamChunk(response.content, response.tool_calls, response.stop_reason)

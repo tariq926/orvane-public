@@ -85,6 +85,35 @@ def test_extraction_requests_cannot_offer_tools():
         ExtractionRequest.model_validate({"messages": (user(),), "max_tokens": 8, "tools": ()})
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_tool_arguments_and_parameters_must_be_finite_at_any_depth(bad):
+    with pytest.raises(ValidationError, match="must be finite"):
+        ToolCall(name="clock.now", arguments={"deep": [{"x": bad}]})
+    with pytest.raises(ValidationError, match="must be finite"):
+        ToolSpec(name="clock.now", description="x", parameters={"default": bad})
+
+
+def test_json_objects_must_hold_valid_unicode():
+    with pytest.raises(ValidationError):
+        ToolCall(name="clock.now", arguments={"city": "\ud800"})
+    with pytest.raises(ValidationError):
+        ToolCall(name="clock.now", arguments={"\udfff": 1})
+
+
+@pytest.mark.parametrize("text", ["\ud800", "a\udfffb", "\ud83d\ude00"])
+def test_text_must_be_valid_unicode(text):
+    with pytest.raises(ValidationError, match="valid Unicode"):
+        ChatMessage(role=Role.USER, content=text)
+    with pytest.raises(ValidationError, match="valid Unicode"):
+        ModelResponse(content=text, stop_reason=StopReason.STOP)
+    with pytest.raises(ValidationError, match="valid Unicode"):
+        ToolSpec(name="clock.now", description=text, parameters={})
+
+
+def test_text_accepts_any_real_character():
+    assert ChatMessage(role=Role.USER, content="Grüße 😀 \x00").content == "Grüße 😀 \x00"
+
+
 def test_responses_round_trip_through_json():
     response = ModelResponse(content="ok", tool_calls=(CALL,), stop_reason=StopReason.STOP)
     dumped = response.model_dump_json()

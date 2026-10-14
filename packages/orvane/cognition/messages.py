@@ -2,15 +2,28 @@
 
 The runtime accepts any role and generates until stopped, so the shape of a conversation is fixed
 here: four roles, tool calls only from the assistant, tool results only with the tool's name, and
-a bound on every answer.
+a bound on every answer. JSON numbers must be finite and text valid Unicode, because every call is
+recorded as canonical JSON and the Ledger refuses anything else.
 """
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Annotated, Final
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
+
+from orvane.kernel.canonical import canonical_json
 
 _STRICT: Final = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -25,6 +38,31 @@ ToolName = Annotated[
     StringConstraints(max_length=64, pattern=r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$"),
 ]
 """A tool's dotted lowercase name, such as `files.move`."""
+
+
+_SURROGATE: Final = re.compile(r"[\ud800-\udfff]")
+
+
+def _refuse_surrogates(value: object) -> object:
+    """Refuse lone surrogates before `str` validation, which would pass them through."""
+    if isinstance(value, str) and _SURROGATE.search(value):
+        raise ValueError("text must be valid Unicode")
+    return value
+
+
+def _canonical_object(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    try:
+        canonical_json(value)
+    except ValueError:
+        raise ValueError("JSON numbers must be finite and text valid Unicode") from None
+    return value
+
+
+Text = Annotated[str, BeforeValidator(_refuse_surrogates)]
+"""Text that can be encoded as UTF-8, and so recorded: no lone surrogates."""
+
+JsonObject = Annotated[dict[str, JsonValue], AfterValidator(_canonical_object)]
+"""A JSON object that canonical JSON can encode: finite numbers and valid text at any depth."""
 
 
 class Role(StrEnum):
@@ -47,7 +85,7 @@ class ToolCall(BaseModel):
     model_config = _STRICT
 
     name: ToolName
-    arguments: dict[str, JsonValue]
+    arguments: JsonObject
 
 
 class ChatMessage(BaseModel):
@@ -63,7 +101,7 @@ class ChatMessage(BaseModel):
     model_config = _STRICT
 
     role: Role
-    content: str = Field(max_length=MAX_MESSAGE_CHARS)
+    content: Text = Field(max_length=MAX_MESSAGE_CHARS)
     tool_calls: tuple[ToolCall, ...] = ()
     tool_name: ToolName | None = None
 
@@ -88,8 +126,8 @@ class ToolSpec(BaseModel):
     model_config = _STRICT
 
     name: ToolName
-    description: str = Field(min_length=1, max_length=1024)
-    parameters: dict[str, JsonValue]
+    description: Text = Field(min_length=1, max_length=1024)
+    parameters: JsonObject
 
 
 Messages = Annotated[tuple[ChatMessage, ...], Field(min_length=1)]
@@ -153,6 +191,6 @@ class ModelResponse(BaseModel):
 
     model_config = _STRICT
 
-    content: str
+    content: Text
     tool_calls: tuple[ToolCall, ...] = ()
     stop_reason: StopReason

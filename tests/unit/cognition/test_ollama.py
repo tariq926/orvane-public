@@ -1,6 +1,7 @@
 """The Ollama backend: exact wire bodies, strict stream parsing, and content-free failures."""
 
 import json
+import time
 
 import httpx
 import pytest
@@ -24,15 +25,21 @@ from orvane.cognition.ollama import (
     CHAT_PATH,
     MAX_LINE_BYTES,
     OllamaBackend,
+    _lines,
     chat_body,
     ollama_http_client,
 )
 from orvane.cognition.tiers import OllamaSettings, TierSettings
+from orvane.kernel.canonical import canonical_json
 
 SETTINGS = OllamaSettings(kind="ollama", base_url="http://127.0.0.1:11434", keep_alive="30m")
 TIER = TierSettings(model="qwen3:4b", temperature=0.3, num_ctx=4096)
 PRIVATE = "hunter2-private-prompt"
 BODY = {"model": "qwen3:4b", "messages": [{"role": "user", "content": PRIVATE}], "stream": True}
+
+
+NAN_CALL = {"function": {"name": "a.b", "arguments": {"x": float("nan")}}}
+SURROGATE_LINE = b'{"message": {"role": "assistant", "content": "\\ud800"}, "done": false}\n'
 
 
 def line(**fields) -> bytes:
@@ -48,7 +55,9 @@ def done(reason: str = "stop", **message) -> bytes:
     return line(message=payload, done=True, done_reason=reason, eval_count=3)
 
 
-def backend_answering(*chunks: bytes, status: int = 200, seen: list | None = None):
+def backend_answering(
+    *chunks: bytes, status: int = 200, seen: list | None = None, headers: dict | None = None
+):
     async def body():
         for chunk in chunks:
             yield chunk
@@ -56,7 +65,7 @@ def backend_answering(*chunks: bytes, status: int = 200, seen: list | None = Non
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append(request)
-        return httpx.Response(status, content=body())
+        return httpx.Response(status, content=body(), headers=headers)
 
     return OllamaBackend(ollama_http_client(SETTINGS, transport=httpx.MockTransport(handler)))
 
@@ -72,11 +81,13 @@ async def collect(backend: OllamaBackend) -> list[StreamChunk]:
     return [chunk async for chunk in backend.stream(BODY)]
 
 
-async def failure(backend: OllamaBackend, error: type[Exception]) -> str:
+async def failure(backend: OllamaBackend, error: type[Exception], body=BODY) -> str:
     with pytest.raises(error) as caught:
-        await collect(backend)
+        async for _ in backend.stream(body):
+            pass
     assert PRIVATE not in str(caught.value)
     assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
     return str(caught.value)
 
 
@@ -140,13 +151,24 @@ def test_free_text_bodies_without_tools_omit_those_keys():
     }
 
 
-async def test_the_body_is_posted_to_the_chat_endpoint_as_json():
+async def test_the_body_is_posted_to_the_chat_endpoint_as_canonical_json():
     seen: list[httpx.Request] = []
     await collect(backend_answering(delta("hi"), done(), seen=seen))
     (request,) = seen
     assert request.method == "POST"
     assert request.url == httpx.URL("http://127.0.0.1:11434" + CHAT_PATH)
-    assert json.loads(request.content) == BODY
+    assert request.content == canonical_json(BODY)
+    assert request.headers["Content-Type"] == "application/json"
+    assert request.headers["Accept-Encoding"] == "identity"
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+async def test_bodies_that_are_not_canonical_json_are_never_sent(bad):
+    seen: list[httpx.Request] = []
+    backend = backend_answering(done(), seen=seen)
+    body = {**BODY, "options": {"temperature": bad}}
+    assert "canonical JSON" in await failure(backend, ModelProtocolError, body=body)
+    assert seen == []
 
 
 def test_the_http_client_ignores_proxy_settings_and_redirects(monkeypatch):
@@ -221,7 +243,31 @@ async def test_slow_runtimes_time_out(error):
 
 async def test_missing_models_are_reported_as_not_installed():
     backend = backend_answering(line(error=f"model '{PRIVATE}' not found"), status=404)
-    assert "does not have the requested model" in await failure(backend, ModelNotInstalledError)
+    assert "no such model" in await failure(backend, ModelNotInstalledError)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected", "problem"),
+    [
+        (httpx.DecodingError, ModelProtocolError, "unreadable response"),
+        (httpx.TooManyRedirects, ModelProtocolError, "unreadable response"),
+        (httpx.RemoteProtocolError, ModelUnavailableError, "cannot be reached"),
+        (httpx.UnsupportedProtocol, ModelUnavailableError, "cannot be reached"),
+    ],
+)
+async def test_every_other_http_failure_is_mapped(error, expected, problem):
+    assert problem in await failure(backend_raising(error), expected)
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br", "zstd", " GZIP "])
+async def test_compressed_responses_are_refused(encoding):
+    backend = backend_answering(done(), headers={"Content-Encoding": encoding})
+    assert "compressed response" in await failure(backend, ModelProtocolError)
+
+
+async def test_identity_encoding_is_accepted():
+    backend = backend_answering(done(), headers={"Content-Encoding": "identity"})
+    assert len(await collect(backend)) == 1
 
 
 @pytest.mark.parametrize("status", [307, 400, 500, 503])
@@ -240,6 +286,18 @@ async def test_other_statuses_are_protocol_errors(status):
         ((line(message={"role": "assistant", "content": 5}, done=False),), "malformed line"),
         ((done(tool_calls=[{"function": {"name": "Bad Name", "arguments": {}}}]),), "malformed"),
         ((done(reason="load"),), "unknown reason"),
+        ((b'{"done": false, "done": true}\n',), "malformed line"),
+        ((b'{"message": {"role": "assistant", "content": "a"}, "done": NaN}\n',), "malformed"),
+        (
+            (done(tool_calls=[{"function": {"name": "a.b", "arguments": {"x": float("nan")}}}]),),
+            "malformed",
+        ),
+        (
+            (b'{"message": {"role": "assistant", "content": "\\ud800"}, "done": false}\n',),
+            "malformed",
+        ),
+        ((b"\xff\xfe{}\n",), "malformed line"),
+        ((b"[1, 2]\n",), "malformed line"),
         ((line(message={"role": "assistant", "content": "x"}, done=True),), "unknown reason"),
         ((delta("a"), delta("b")), "ended before it was complete"),
         ((), "ended before it was complete"),
@@ -253,6 +311,26 @@ async def test_oversized_lines_are_refused_before_they_end():
     endless = b"x" * (MAX_LINE_BYTES // 4)
     backend = backend_answering(*([endless] * 5))
     assert "oversized line" in await failure(backend, ModelProtocolError)
+
+
+async def test_line_splitting_is_linear_in_the_stream_size():
+    async def one_byte_at_a_time():
+        for byte in (b"x" * 200_000) + b"\n":
+            yield bytes([byte])
+
+    started = time.perf_counter()
+    lines = [line async for line in _lines(one_byte_at_a_time())]
+    assert lines == [b"x" * 200_000]
+    assert time.perf_counter() - started < 5
+
+
+async def test_lines_spanning_many_chunks_keep_their_bytes():
+    async def chunks():
+        yield b"ab"
+        yield b"c\nde"
+        yield b"\n\nf"
+
+    assert [line async for line in _lines(chunks())] == [b"abc", b"de", b"f"]
 
 
 async def test_oversized_complete_lines_are_refused():

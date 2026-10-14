@@ -1,27 +1,41 @@
 """The local Ollama runtime as a `ModelBackend`: `POST /api/chat`, newline-delimited JSON stream.
 
-Wire format verified against Ollama 0.30.7. The runtime's output is untrusted: lines are split
-here with a size cap rather than by the HTTP library, every line is parsed strictly, and runtime
-error text is never propagated, since it can echo request content.
+Wire format verified against Ollama 0.30.7. The runtime's output is untrusted, because any local
+process can listen on its port: responses must be uncompressed, lines are split here in linear time
+with a size cap, every line is parsed strictly (no duplicate keys, no non-finite numbers), and
+runtime error text is never propagated, since it can echo request content. Errors are raised outside
+`except` blocks so they carry no chained exception that could hold the prompt or the answer.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from typing import Final, Literal
+from typing import Final, Literal, NoReturn
 
 import httpx
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.errors import (
+    ModelError,
     ModelNotInstalledError,
     ModelProtocolError,
     ModelTimeoutError,
     ModelUnavailableError,
 )
-from orvane.cognition.messages import ChatMessage, ChatRequest, StopReason, ToolCall, ToolSpec
+from orvane.cognition.messages import (
+    ChatMessage,
+    ChatRequest,
+    JsonObject,
+    StopReason,
+    Text,
+    ToolCall,
+    ToolName,
+    ToolSpec,
+)
 from orvane.cognition.tiers import OllamaSettings, TierSettings
+from orvane.kernel.canonical import canonical_json
 
 MAX_LINE_BYTES: Final = 1 << 20
 """Longest stream line accepted; a line carries one token or one set of tool calls."""
@@ -32,6 +46,15 @@ DEFAULT_TIMEOUT: Final = httpx.Timeout(connect=2.0, read=120.0, write=10.0, pool
 """Connecting is local and fast; the read timeout is per chunk and covers loading a model."""
 
 _STOP_REASONS: Final = {"stop": StopReason.STOP, "length": StopReason.LENGTH}
+
+_MALFORMED: Final = "the model runtime sent a malformed line"
+
+_REQUEST_HEADERS: Final = {
+    "Accept": "application/x-ndjson",
+    "Accept-Encoding": "identity",
+    "Content-Type": "application/json",
+}
+"""Compression is refused: decompressing would multiply every read before the line cap applies."""
 
 
 def chat_body(
@@ -122,57 +145,89 @@ class OllamaBackend:
     async def stream(self, body: Mapping[str, JsonValue]) -> AsyncGenerator[StreamChunk, None]:
         """Stream the answer to `body`; the last chunk has a stop reason.
 
+        The body is sent as canonical JSON, the same bytes the Ledger records.
+
         Raises:
             ModelUnavailableError: If the runtime cannot be reached or the connection fails.
             ModelTimeoutError: If connecting or the next chunk takes too long.
-            ModelNotInstalledError: If the runtime does not have the requested model.
-            ModelProtocolError: For any other status, an error line, a malformed or oversized
-                line, or a stream that ends before its last chunk.
+            ModelNotInstalledError: If the runtime answers 404 to the chat endpoint.
+            ModelProtocolError: If `body` is not canonical JSON, or for any other status, a
+                compressed or unreadable response, an error line, a malformed or oversized line,
+                or a stream that ends before its last chunk.
         """
+        content = _encode_body(body)
+        failure: ModelError
         try:
-            async with self._http.stream("POST", CHAT_PATH, json=dict(body)) as response:
-                _check_status(response.status_code)
-                async for line in _lines(response.aiter_bytes()):
+            async with self._http.stream(
+                "POST", CHAT_PATH, content=content, headers=_REQUEST_HEADERS
+            ) as response:
+                _check_response(response)
+                async for line in _lines(response.aiter_raw()):
                     chunk = _parse_line(line)
                     yield chunk
                     if chunk.stop_reason is not None:
                         return
+            failure = ModelProtocolError("the answer stream ended before it was complete")
         except httpx.TimeoutException:
-            raise ModelTimeoutError("the model runtime did not answer in time") from None
+            failure = ModelTimeoutError("the model runtime did not answer in time")
         except httpx.TransportError:
-            raise ModelUnavailableError("the model runtime cannot be reached") from None
-        raise ModelProtocolError("the answer stream ended before it was complete")
+            failure = ModelUnavailableError("the model runtime cannot be reached")
+        except httpx.HTTPError:
+            failure = ModelProtocolError("the model runtime sent an unreadable response")
+        raise failure
 
 
-def _check_status(status: int) -> None:
+def _encode_body(body: Mapping[str, JsonValue]) -> bytes:
+    failure: ModelProtocolError
+    try:
+        return canonical_json(dict(body))
+    except (TypeError, ValueError):
+        failure = ModelProtocolError("the request is not representable as canonical JSON")
+    raise failure
+
+
+def _check_response(response: httpx.Response) -> None:
+    status = response.status_code
     if status == httpx.codes.NOT_FOUND:
-        raise ModelNotInstalledError("the model runtime does not have the requested model")
+        raise ModelNotInstalledError(
+            "the model runtime has no such model, or is not an Ollama runtime"
+        )
     if status != httpx.codes.OK:
         raise ModelProtocolError(f"the model runtime answered with HTTP status {status}")
+    if response.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
+        raise ModelProtocolError("the model runtime sent a compressed response")
 
 
 async def _lines(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
-    """Split a byte stream into non-empty lines of at most `MAX_LINE_BYTES`."""
-    pending = b""
+    """Split a byte stream into non-empty lines of at most `MAX_LINE_BYTES`.
+
+    Each byte is scanned for a newline once, so cost is linear in the stream however it is
+    chunked; the buffer never holds more than one partial line plus one chunk.
+    """
+    buffer = bytearray()
     async for chunk in chunks:
-        pending += chunk
-        *complete, pending = pending.split(b"\n")
-        for line in complete:
-            if len(line) > MAX_LINE_BYTES:
+        scanned = len(buffer)
+        buffer += chunk
+        start = 0
+        while (end := buffer.find(b"\n", scanned)) != -1:
+            if end - start > MAX_LINE_BYTES:
                 raise ModelProtocolError("the model runtime sent an oversized line")
+            line = bytes(buffer[start:end])
+            start = scanned = end + 1
             if line.strip():
                 yield line
-        if len(pending) > MAX_LINE_BYTES:
+        del buffer[:start]
+        if len(buffer) > MAX_LINE_BYTES:
             raise ModelProtocolError("the model runtime sent an oversized line")
-    if pending.strip():
-        yield pending
+    if bytes(buffer).strip():
+        yield bytes(buffer)
 
 
 class _WireFunction(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True)
 
-    name: str
-    arguments: dict[str, JsonValue]
+    name: ToolName
+    arguments: JsonObject
 
 
 class _WireToolCall(BaseModel):
@@ -185,8 +240,8 @@ class _WireMessage(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True)
 
     role: Literal["assistant"]
-    content: str = ""
-    tool_calls: tuple[_WireToolCall, ...] = ()
+    content: Text = ""
+    tool_calls: list[_WireToolCall] = []
 
 
 class _WireChunk(BaseModel):
@@ -200,21 +255,42 @@ class _WireChunk(BaseModel):
     error: JsonValue = None
 
 
+def _refuse_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("duplicate key")
+    return document
+
+
+def _refuse_constant(_name: str) -> NoReturn:
+    raise ValueError("non-finite number")
+
+
+def _decode_line(line: bytes) -> _WireChunk:
+    """Decode one line strictly; JSON, UTF-8 and validation failures are all `ValueError`."""
+    document = json.loads(
+        line, object_pairs_hook=_refuse_duplicate_keys, parse_constant=_refuse_constant
+    )
+    return _WireChunk.model_validate(document)
+
+
 def _parse_line(line: bytes) -> StreamChunk:
     """Parse one stream line, refusing anything outside the protocol without quoting it."""
     try:
-        wire = _WireChunk.model_validate_json(line)
-        if wire.error is not None:
-            raise ModelProtocolError("the model runtime reported an error")
-        if wire.done is None:
-            raise ModelProtocolError("the model runtime sent a malformed line")
-        message = wire.message or _WireMessage(role="assistant")
-        calls = tuple(
-            ToolCall(name=call.function.name, arguments=call.function.arguments)
-            for call in message.tool_calls
-        )
-    except ValidationError:
-        raise ModelProtocolError("the model runtime sent a malformed line") from None
+        wire = _decode_line(line)
+    except ValueError:
+        wire = None
+    if wire is None:
+        raise ModelProtocolError(_MALFORMED)
+    if wire.error is not None:
+        raise ModelProtocolError("the model runtime reported an error")
+    if wire.done is None:
+        raise ModelProtocolError(_MALFORMED)
+    message = wire.message or _WireMessage(role="assistant")
+    calls = tuple(
+        ToolCall(name=call.function.name, arguments=call.function.arguments)
+        for call in message.tool_calls
+    )
     if not wire.done:
         return StreamChunk(message.content, calls)
     stop_reason = _STOP_REASONS.get(wire.done_reason or "")
