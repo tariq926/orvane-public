@@ -27,26 +27,42 @@ def _to_us(duration: timedelta) -> int:
     return duration // timedelta(microseconds=1)
 
 
+def has_master_key_check(connection: sqlite3.Connection) -> bool:
+    """Return whether this database is already bound to a master key."""
+    row = connection.execute("SELECT 1 FROM master_key_check WHERE id = 1").fetchone()
+    return row is not None
+
+
 def ensure_master_key_matches(connection: sqlite3.Connection, master: SecretKey) -> None:
     """Check that `master` is the key this database was created with.
 
-    The first call stores a sealed check value; later calls must be able to open it. Failing fast
-    here gives a clear error at startup instead of a corrupt-looking read later.
+    A brand-new database gets a sealed check value; afterwards the check value must open. Failing
+    fast here gives a clear error at startup instead of a corrupt-looking read later.
 
     Raises:
         MasterKeyMismatchError: If the database belongs to a different master key.
+        LedgerCorruptError: If the check value was removed from a database that holds data,
+            which would otherwise let any key be accepted.
     """
     ad = associated_data(Purpose.MASTER_KEY_CHECK)
     row = connection.execute("SELECT sealed FROM master_key_check WHERE id = 1").fetchone()
-    if row is None:
-        connection.execute(
-            "INSERT INTO master_key_check (id, sealed) VALUES (1, ?)", (seal(master, b"", ad),)
-        )
+    if row is not None:
+        try:
+            unseal(master, row[0], ad)
+        except AuthenticationFailedError as err:
+            raise MasterKeyMismatchError(
+                "the keychain master key does not match this ledger"
+            ) from err
         return
-    try:
-        unseal(master, row[0], ad)
-    except AuthenticationFailedError as err:
-        raise MasterKeyMismatchError("the keychain master key does not match this ledger") from err
+    holds_data = connection.execute(
+        "SELECT EXISTS (SELECT 1 FROM events) OR EXISTS (SELECT 1 FROM subject_keys)"
+        " OR EXISTS (SELECT 1 FROM shredded_keys)"
+    ).fetchone()[0]
+    if holds_data:
+        raise LedgerCorruptError("the ledger's master key check is missing")
+    connection.execute(
+        "INSERT INTO master_key_check (id, sealed) VALUES (1, ?)", (seal(master, b"", ad),)
+    )
 
 
 @dataclass(frozen=True, slots=True)

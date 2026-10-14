@@ -32,12 +32,15 @@ def open_ledger(
     """Open ledgers on the shared path and close every one of them after the test."""
     opened: list[Ledger] = []
 
-    def _open(retention: RetentionPolicy | None = None) -> Ledger:
-        ledger = Ledger.open(
+    def _open(
+        retention: RetentionPolicy | None = None, page_size: int = Ledger.DEFAULT_PAGE_SIZE
+    ) -> Ledger:
+        ledger = Ledger(
             ledger_path,
             master_keys=master_keys,
             clock=clock,
-            retention=retention or RetentionPolicy(),
+            retention=retention,
+            page_size=page_size,
         )
         opened.append(ledger)
         return ledger

@@ -31,8 +31,16 @@ class UnknownEventError(LedgerError):
     """No event with the requested id exists."""
 
 
+class ReservedSubjectError(LedgerError):
+    """A caller tried to write to or forget a subject that belongs to the kernel."""
+
+
 class LedgerClosedError(LedgerError):
-    """The Ledger was used after `close()`."""
+    """The Ledger was used after `close()`, or closed itself after an unrecoverable failure."""
+
+
+class LedgerStorageError(LedgerError):
+    """The database failed (disk full, I/O error, lock timeout). Nothing was committed."""
 
 
 class LedgerCorruptError(LedgerError):
@@ -53,6 +61,10 @@ class AuthenticationFailedError(LedgerError):
 
 class KeychainUnavailableError(LedgerError):
     """The OS keychain could not provide or durably store the master key."""
+
+
+class MasterKeyMissingError(LedgerError):
+    """An existing Ledger's master key is not in the keychain; a new one is never substituted."""
 
 
 class MasterKeyCorruptError(LedgerError):

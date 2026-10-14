@@ -9,6 +9,7 @@ Three shapes, one per stage:
 
 from __future__ import annotations
 
+import re
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -35,6 +36,9 @@ REDACTION_EVENT_TYPE: Final = "redaction"
 RESERVED_EVENT_TYPES: Final = frozenset({REDACTION_EVENT_TYPE})
 """Event types only the kernel may emit, so callers cannot forge deletion records."""
 
+KERNEL_SUBJECT: Final = SubjectId("orvane.ledger")
+"""Subject of the kernel's own records. Callers may neither write under it nor forget it."""
+
 _ID_BYTES: Final = 16
 _IDENTIFIER: Final = r"^[A-Za-z0-9_.:-]{1,128}$"
 _ACTOR: Final = r"^(user|system|(model|skill|channel):[a-z0-9_.-]+|agent:mcp:[a-z0-9_.-]+)$"
@@ -49,6 +53,11 @@ Actor = Annotated[str, StringConstraints(pattern=_ACTOR)]
 EventType = Annotated[str, StringConstraints(pattern=_EVENT_TYPE)]
 TaintLabel = Annotated[str, StringConstraints(pattern=_TAINT)]
 EventIdField = Annotated[str, StringConstraints(pattern=_EVENT_ID)]
+
+
+def is_event_id(value: str) -> bool:
+    """Return whether `value` has the shape of an event id."""
+    return re.fullmatch(_EVENT_ID, value) is not None
 
 
 def new_event_id() -> EventId:

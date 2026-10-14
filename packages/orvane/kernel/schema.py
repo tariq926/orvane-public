@@ -11,16 +11,19 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+import sys
 from pathlib import Path
 from typing import Final
 
 from orvane.common.log import get_logger
-from orvane.kernel.errors import LedgerError, UnsupportedSchemaError
+from orvane.kernel.errors import LedgerError, LedgerStorageError, UnsupportedSchemaError
 
 SCHEMA_VERSION: Final = 1
 _MIN_SQLITE: Final = (3, 37, 0)  # STRICT tables
 _PRIVATE_FILE: Final = 0o600
 _PRIVATE_DIR: Final = 0o700
+_BUSY_TIMEOUT_SECONDS: Final = 5.0
+"""How long to wait for another process (for example a backup) to release the database."""
 
 _PRAGMAS: Final = (
     "PRAGMA synchronous = FULL",
@@ -85,16 +88,26 @@ def open_database(path: Path) -> sqlite3.Connection:
     from several threads, provided the caller serializes access.
 
     Raises:
-        LedgerError: If SQLite is too old, the path is a symlink, or WAL mode is unavailable.
+        LedgerError: If SQLite is too old, the path or its directory is unsafe, or WAL mode is
+            unavailable.
+        LedgerStorageError: If SQLite cannot open or read the file (for example, not a database).
         UnsupportedSchemaError: If the database was written by a newer schema version.
     """
     if sqlite3.sqlite_version_info < _MIN_SQLITE:
         raise LedgerError("the ledger needs SQLite 3.37 or newer")
     _prepare_file(path)
-    connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    try:
+        connection = sqlite3.connect(
+            path, timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None, check_same_thread=False
+        )
+    except sqlite3.Error as err:
+        raise LedgerStorageError("the ledger database cannot be opened") from err
     try:
         _configure(connection)
         _migrate(connection)
+    except sqlite3.Error as err:
+        connection.close()
+        raise LedgerStorageError("the ledger database cannot be opened") from err
     except BaseException:
         connection.close()
         raise
@@ -102,24 +115,63 @@ def open_database(path: Path) -> sqlite3.Connection:
 
 
 def _prepare_file(path: Path) -> None:
-    if path.is_symlink():
-        raise LedgerError("the ledger path must not be a symlink")
-    path.parent.mkdir(mode=_PRIVATE_DIR, parents=True, exist_ok=True)
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        os.close(os.open(path, flags, _PRIVATE_FILE))
-    except FileExistsError:
-        _tighten_permissions(path)
+    """Create or check the database file so that only the current user can reach it.
 
-
-def _tighten_permissions(path: Path) -> None:
-    if os.name != "posix":
+    The directory is the real protection: once it is owned by the user and mode 0700, no other
+    user can plant or swap entries in it, which closes the window between these checks and
+    SQLite opening the file by name. Every check works on open descriptors, never re-resolving
+    the path.
+    """
+    if sys.platform == "win32":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(exist_ok=True)
         return
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode != _PRIVATE_FILE:
-        path.chmod(_PRIVATE_FILE)
+    path.parent.mkdir(mode=_PRIVATE_DIR, parents=True, exist_ok=True)
+    _secure_directory(path.parent)
+    _secure_file(path)
+
+
+def _secure_directory(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as err:
+        raise LedgerError("the ledger directory must be a real directory, not a symlink") from err
+    try:
+        info = os.fstat(fd)
+        _require_current_user(info)
+        _restrict_mode(fd, info, _PRIVATE_DIR)
+    finally:
+        os.close(fd)
+
+
+def _secure_file(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, _PRIVATE_FILE)
+    except OSError as err:
+        raise LedgerError("the ledger file must be a regular file, not a symlink") from err
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise LedgerError("the ledger file must be a regular file")
+        _require_current_user(info)
+        if info.st_nlink != 1:
+            raise LedgerError("the ledger file must not be hard-linked")
+        _restrict_mode(fd, info, _PRIVATE_FILE)
+    finally:
+        os.close(fd)
+
+
+def _require_current_user(info: os.stat_result) -> None:
+    if info.st_uid != os.getuid():
+        raise LedgerError("the ledger must be owned by the current user")
+
+
+def _restrict_mode(fd: int, info: os.stat_result, mode: int) -> None:
+    current = stat.S_IMODE(info.st_mode)
+    if current != mode:
+        os.fchmod(fd, mode)
         get_logger(__name__).warning(
-            "ledger.permissions_tightened", previous_mode=oct(mode), mode=oct(_PRIVATE_FILE)
+            "ledger.permissions_tightened", previous_mode=oct(current), mode=oct(mode)
         )
 
 

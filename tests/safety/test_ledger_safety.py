@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import stat
+from datetime import timedelta
 
 import pytest
 
@@ -51,21 +52,38 @@ def test_plaintext_never_reaches_the_disk(ledger, ledger_path):
     assert PLAINTEXT.encode() not in database_bytes(ledger_path)
 
 
-def test_no_key_material_remains_on_disk_after_forgetting(ledger, ledger_path, master_keys):
-    record = ledger.append(private_event())
-    wrapped = sqlite3.connect(ledger_path)
+def wrapped_key(ledger_path, key_id) -> bytes:
+    raw = sqlite3.connect(ledger_path)
     try:
-        (blob,) = wrapped.execute(
-            "SELECT wrapped FROM subject_keys WHERE key_id = ?", (record.event.key_id,)
+        (blob,) = raw.execute(
+            "SELECT wrapped FROM subject_keys WHERE key_id = ?", (key_id,)
         ).fetchone()
     finally:
-        wrapped.close()
+        raw.close()
+    return blob
+
+
+def test_no_key_material_remains_on_disk_after_forgetting(ledger, ledger_path, master_keys):
+    record = ledger.append(private_event())
+    blob = wrapped_key(ledger_path, record.event.key_id)
 
     ledger.forget_subject(SubjectId("ses_1"), session=SessionId("ses_1"), actor="user")
 
     on_disk = database_bytes(ledger_path)
     assert blob not in on_disk
     assert master_keys.key.material not in on_disk
+
+
+def test_no_key_material_remains_on_disk_after_retention_at_open(open_ledger, ledger_path, clock):
+    first = open_ledger()
+    record = first.append(private_event())
+    first.close()
+    blob = wrapped_key(ledger_path, record.event.key_id)
+    clock.advance(timedelta(days=8))
+
+    open_ledger()
+
+    assert blob not in database_bytes(ledger_path)
 
 
 def test_secret_data_never_enters_the_ledger(ledger, ledger_path):
@@ -94,6 +112,35 @@ def test_loose_permissions_on_an_existing_file_are_tightened(open_ledger, ledger
     open_ledger()
 
     assert stat.S_IMODE(ledger_path.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_a_loose_existing_directory_is_made_private(open_ledger, ledger_path):
+    ledger_path.parent.mkdir()
+    ledger_path.parent.chmod(0o777)
+
+    open_ledger()
+
+    assert stat.S_IMODE(ledger_path.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="hard links")
+def test_a_hard_linked_database_is_refused(open_ledger, ledger_path, tmp_path):
+    open_ledger().close()
+    os.link(ledger_path, tmp_path / "copy-elsewhere.db")
+
+    with pytest.raises(LedgerError, match="hard-linked"):
+        open_ledger()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_a_symlinked_directory_is_refused(open_ledger, ledger_path, tmp_path):
+    real = tmp_path / "real-dir"
+    real.mkdir()
+    ledger_path.parent.symlink_to(real)
+
+    with pytest.raises(LedgerError, match="symlink"):
+        open_ledger()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="symlinks")

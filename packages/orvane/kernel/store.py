@@ -36,6 +36,12 @@ def head(db: sqlite3.Connection) -> tuple[int, str]:
     return (0, GENESIS_HASH) if row is None else (row[0], row[1])
 
 
+def latest_ts_us(db: sqlite3.Connection) -> int:
+    """Return the timestamp of the newest record, or 0 for an empty Ledger."""
+    row = db.execute("SELECT ts_us FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+    return 0 if row is None else int(row[0])
+
+
 def insert(db: sqlite3.Connection, record: LedgerRecord) -> None:
     """Append `record` as a new row."""
     event = record.event
@@ -72,7 +78,7 @@ def fetch_by_id(db: sqlite3.Connection, event_id: EventId) -> LedgerRecord:
     """
     row = db.execute(_SELECT_BY_ID, (event_id,)).fetchone()
     if row is None:
-        raise UnknownEventError(f"no event {event_id}")
+        raise UnknownEventError("no event has the requested id")
     return _decode(row)
 
 

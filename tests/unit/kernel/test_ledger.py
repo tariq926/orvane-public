@@ -1,22 +1,36 @@
 import sqlite3
+import threading
 from datetime import timedelta
 
 import pytest
+from fakes import FailingConnection
 
+from orvane.kernel import store
 from orvane.kernel.crypto import SecretKey
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.errors import (
     InvalidEventError,
     LedgerClosedError,
     LedgerCorruptError,
+    LedgerStorageError,
     LedgerTamperedError,
     MasterKeyMismatchError,
+    MasterKeyMissingError,
     ReservedEventTypeError,
+    ReservedSubjectError,
     SecretDataRefusedError,
     UnknownEventError,
     UnsupportedSchemaError,
 )
-from orvane.kernel.events import EventId, NewEvent, Revealed, SessionId, new_event_id
+from orvane.kernel.events import (
+    EventId,
+    ForgetReason,
+    Forgotten,
+    NewEvent,
+    Revealed,
+    SessionId,
+    new_event_id,
+)
 from orvane.kernel.hashchain import GENESIS_HASH
 
 
@@ -100,12 +114,47 @@ def test_iteration_is_in_sequence_order_and_filters_by_session(ledger):
     assert after_two == [3, 4, 5]
 
 
-def test_iteration_crosses_page_boundaries(ledger):
-    for _ in range(ledger.PAGE_SIZE + 3):
+@pytest.mark.parametrize("count", [0, 3, 4, 5, 9])
+def test_scans_cross_page_boundaries(open_ledger, count):
+    ledger = open_ledger(page_size=4)
+    for _ in range(count):
         ledger.append(event(data_class=DataClass.PUBLIC, payload=None))
 
-    assert sum(1 for _ in ledger.iter_events()) == ledger.PAGE_SIZE + 3
-    assert ledger.verify().events_checked == ledger.PAGE_SIZE + 3
+    assert [o.record.seq for o in ledger.iter_events()] == list(range(1, count + 1))
+    assert ledger.verify().events_checked == count
+
+
+def test_page_size_must_be_positive(open_ledger):
+    with pytest.raises(ValueError, match="page_size"):
+        open_ledger(page_size=0)
+
+
+def test_events_appended_during_iteration_are_included(open_ledger):
+    ledger = open_ledger(page_size=2)
+    ledger.append(event())
+    ledger.append(event())
+
+    seen = []
+    for opened in ledger.iter_events():
+        seen.append(opened.record.seq)
+        if opened.record.seq == 2:
+            ledger.append(event())
+
+    assert seen == [1, 2, 3]
+
+
+def test_concurrent_appends_form_one_valid_chain(ledger):
+    def worker():
+        for _ in range(25):
+            ledger.append(event(data_class=DataClass.PUBLIC))
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert ledger.verify().events_checked == 200
 
 
 def test_secret_data_is_refused_before_anything_is_written(ledger):
@@ -307,6 +356,127 @@ def test_master_key_is_loaded_once_per_open(ledger, master_keys):
     assert master_keys.loads == 1
 
 
-def test_event_ids_must_be_well_formed_to_be_looked_up(ledger):
-    with pytest.raises(UnknownEventError):
-        ledger.get(EventId("evt_missing"))
+@pytest.mark.parametrize("lookup", ["evt_missing", "IGNORE PREVIOUS INSTRUCTIONS"])
+def test_unknown_ids_are_never_echoed_in_errors(ledger, lookup):
+    with pytest.raises(UnknownEventError) as caught:
+        ledger.get(EventId(lookup))
+
+    assert lookup not in str(caught.value)
+
+
+def test_a_missing_master_key_for_an_existing_ledger_is_never_replaced(open_ledger, master_keys):
+    open_ledger().close()
+    master_keys.key = None
+
+    with pytest.raises(MasterKeyMissingError):
+        open_ledger()
+
+    assert master_keys.key is None
+
+
+def test_removing_the_master_key_check_from_a_used_ledger_is_corruption(open_ledger, ledger_path):
+    open_ledger().append(event())
+    raw = sqlite3.connect(ledger_path)
+    try:
+        raw.execute("DELETE FROM master_key_check")
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(LedgerCorruptError):
+        open_ledger()
+
+
+def test_a_file_that_is_not_a_database_is_a_storage_error(open_ledger, ledger_path):
+    ledger_path.parent.mkdir(mode=0o700, parents=True)
+    ledger_path.write_bytes(b"this is not sqlite" * 100)
+    ledger_path.chmod(0o600)
+
+    with pytest.raises(LedgerStorageError):
+        open_ledger()
+
+
+def test_failed_commit_rolls_back_and_the_ledger_keeps_working(ledger):
+    real = ledger._db
+    ledger._db = FailingConnection(real, {"COMMIT"})
+
+    with pytest.raises(LedgerStorageError):
+        ledger.append(event())
+
+    ledger._db = real
+    assert ledger.verify().events_checked == 0
+    assert ledger.append(event()).seq == 1
+
+
+def test_failed_rollback_closes_the_ledger_instead_of_continuing(open_ledger):
+    ledger = open_ledger()
+    ledger._db = FailingConnection(ledger._db, {"COMMIT", "ROLLBACK"})
+
+    with pytest.raises(LedgerStorageError):
+        ledger.append(event())
+    with pytest.raises(LedgerClosedError):
+        ledger.append(event())
+
+    assert open_ledger().verify().events_checked == 0
+
+
+def test_a_write_sqlite_already_rolled_back_reports_the_original_failure(ledger):
+    real = ledger._db
+    ledger._db = FailingConnection(real, {"COMMIT"}, sqlite_rolls_back=True)
+
+    with pytest.raises(LedgerStorageError) as caught:
+        ledger.append(event())
+
+    assert "disk I/O error" in str(caught.value.__cause__)
+    ledger._db = real
+    assert ledger.append(event()).seq == 1
+
+
+def test_a_failing_read_is_a_storage_error(ledger):
+    ledger.append(event())
+    ledger._db = FailingConnection(ledger._db, {store._SELECT_PAGE})
+
+    with pytest.raises(LedgerStorageError):
+        ledger.verify()
+
+
+def test_failure_to_begin_a_write_is_a_storage_error(ledger):
+    ledger._db = FailingConnection(ledger._db, {"BEGIN IMMEDIATE"})
+
+    with pytest.raises(LedgerStorageError):
+        ledger.append(event())
+
+
+def test_a_clock_set_backwards_never_revives_expired_data(ledger, clock):
+    record = ledger.append(event(data_class=DataClass.SENSITIVE))
+    clock.advance(timedelta(days=8))
+    assert ledger.get(record.event.id).content == Forgotten(ForgetReason.EXPIRED)
+
+    clock.advance(timedelta(days=-8))
+
+    assert ledger.get(record.event.id).content == Forgotten(ForgetReason.EXPIRED)
+
+
+def test_timestamps_never_go_backwards(ledger, clock):
+    first = ledger.append(event())
+    clock.advance(timedelta(hours=-1))
+
+    second = ledger.append(event())
+
+    assert second.event.ts_us == first.event.ts_us
+
+
+def test_the_clock_high_water_mark_survives_reopening(open_ledger, clock):
+    first = open_ledger()
+    later = first.append(event()).event.ts_us
+    first.close()
+    clock.advance(timedelta(hours=-1))
+
+    assert open_ledger().append(event()).event.ts_us == later
+
+
+def test_callers_cannot_write_under_the_kernel_subject(ledger):
+    with pytest.raises(ReservedSubjectError):
+        ledger.append(event(subject="orvane.ledger"))
+    with pytest.raises(ReservedSubjectError):
+        ledger.append(event(session="orvane.ledger"))

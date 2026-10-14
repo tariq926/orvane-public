@@ -1,6 +1,8 @@
-"""Property-based tests: any sequence of valid appends reads back and verifies."""
+"""Property-based tests: any mix of appends, forgetting, retention and time passing keeps the
+Ledger's guarantees."""
 
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 
 from fakes import FakeClock, StaticMasterKeySource
@@ -8,8 +10,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.events import NewEvent, Revealed
+from orvane.kernel.events import Forgotten, NewEvent, Revealed, SessionId, SubjectId
 from orvane.kernel.ledger import Ledger
+
+SESSIONS = ["ses_1", "ses_2", "ses_3"]
 
 json_values = st.recursive(
     st.none()
@@ -25,7 +29,7 @@ json_values = st.recursive(
 
 new_events = st.builds(
     NewEvent,
-    session=st.sampled_from(["ses_1", "ses_2", "ses_3"]),
+    session=st.sampled_from(SESSIONS),
     actor=st.sampled_from(["user", "system", "model:reasoner", "skill:files"]),
     type=st.sampled_from(["chat.message", "action.executed", "voice.turn.end"]),
     data_class=st.sampled_from([DataClass.PUBLIC, DataClass.PERSONAL, DataClass.SENSITIVE]),
@@ -34,24 +38,60 @@ new_events = st.builds(
     undo=st.none() | json_values,
 )
 
+operations = st.lists(
+    st.one_of(
+        st.tuples(st.just("append"), new_events),
+        st.tuples(st.just("forget"), st.sampled_from(SESSIONS)),
+        st.tuples(st.just("advance"), st.integers(min_value=-48, max_value=24 * 10)),
+        st.tuples(st.just("retention"), st.none()),
+    ),
+    max_size=14,
+)
 
-@settings(max_examples=40, deadline=None)
-@given(st.lists(new_events, max_size=8))
-def test_appended_events_read_back_identically_and_verify(events):
+
+def open_temp_ledger(directory: str) -> Ledger:
+    return Ledger(
+        Path(directory) / "ledger.db",
+        master_keys=StaticMasterKeySource(),
+        clock=FakeClock(),
+        page_size=3,
+    )
+
+
+@settings(max_examples=60, deadline=None)
+@given(operations)
+def test_ledger_guarantees_hold_under_any_sequence_of_operations(ops):
     with tempfile.TemporaryDirectory() as directory:
-        ledger = Ledger.open(
-            Path(directory) / "ledger.db",
-            master_keys=StaticMasterKeySource(),
-            clock=FakeClock(),
-        )
+        ledger = open_temp_ledger(directory)
+        clock = ledger._clock
+        appended, forgotten_after = {}, {}
         try:
-            records = [ledger.append(event) for event in events]
-            opened = list(ledger.iter_events())
+            for op, arg in ops:
+                if op == "append":
+                    record = ledger.append(arg)
+                    appended[record.event.id] = arg
+                elif op == "forget":
+                    ledger.forget_subject(SubjectId(arg), session=SessionId("ses_x"), actor="user")
+                    for event_id, event in appended.items():
+                        if event.session == arg:
+                            forgotten_after.setdefault(event_id, True)
+                elif op == "advance":
+                    clock.advance(timedelta(hours=arg))
+                else:
+                    ledger.enforce_retention()
 
-            assert [o.record for o in opened] == records
-            assert [o.content for o in opened] == [
-                Revealed(payload=e.payload, undo=e.undo) for e in events
-            ]
-            assert ledger.verify().events_checked == len(events)
+            opened = {o.record.event.id: o for o in ledger.iter_events()}
+            report = ledger.verify()
+
+            assert report.events_checked == len(opened)
+            assert set(appended) <= set(opened)
+            for event_id, event in appended.items():
+                content = opened[event_id].content
+                if event_id in forgotten_after:
+                    assert isinstance(content, Forgotten)
+                elif isinstance(content, Revealed):
+                    assert content == Revealed(payload=event.payload, undo=event.undo)
+                else:
+                    assert event.data_class is not DataClass.PUBLIC
         finally:
             ledger.close()

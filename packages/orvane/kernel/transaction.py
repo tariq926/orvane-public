@@ -13,8 +13,9 @@ from typing import Final
 from orvane.kernel import store
 from orvane.kernel.canonical import canonical_json
 from orvane.kernel.crypto import Purpose, SecretKey, associated_data, seal
-from orvane.kernel.errors import InvalidEventError, ReservedEventTypeError
+from orvane.kernel.errors import InvalidEventError, ReservedEventTypeError, ReservedSubjectError
 from orvane.kernel.events import (
+    KERNEL_SUBJECT,
     RESERVED_EVENT_TYPES,
     EventId,
     KeyId,
@@ -46,19 +47,32 @@ class WriteTransaction:
             now_us: The time every event in this transaction is stamped with.
         """
         self._db = db
-        self.keys = keys
-        self.now_us = now_us
+        self._keys = keys
+        self._now_us = now_us
+
+    @property
+    def keys(self) -> SubjectKeyStore:
+        """Subject keys, on the same connection and transaction."""
+        return self._keys
+
+    @property
+    def now_us(self) -> int:
+        """The time every event in this transaction is stamped with."""
+        return self._now_us
 
     def append(self, event: NewEvent) -> LedgerRecord:
         """Append a caller-supplied event.
 
         Raises:
             ReservedEventTypeError: If the type is reserved for the kernel.
+            ReservedSubjectError: If the event would be encrypted under the kernel's subject.
             SecretDataRefusedError: For Secret data.
             InvalidEventError: If the payload, undo or meta is too large or not canonical JSON.
         """
         if event.type in RESERVED_EVENT_TYPES:
             raise ReservedEventTypeError(f"event type {event.type!r} is reserved for the kernel")
+        if event.effective_subject == KERNEL_SUBJECT:
+            raise ReservedSubjectError("the kernel subject is reserved")
         return self._append(event)
 
     def append_reserved(self, event: NewEvent) -> LedgerRecord:
@@ -75,13 +89,13 @@ class WriteTransaction:
         payload = _encode(event.payload, "payload", MAX_PAYLOAD_BYTES)
         undo = None if event.undo is None else _encode(event.undo, "undo", MAX_PAYLOAD_BYTES)
         _encode(event.meta, "meta", MAX_META_BYTES)
-        key_id, key = self.keys.key_for_write(
-            event.effective_subject, event.data_class, self.now_us
+        key_id, key = self._keys.key_for_write(
+            event.effective_subject, event.data_class, self._now_us
         )
         event_id = new_event_id()
         sealed = SealedEvent(
             id=event_id,
-            ts_us=self.now_us,
+            ts_us=self._now_us,
             session=SessionId(event.session),
             actor=event.actor,
             type=event.type,

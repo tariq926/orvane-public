@@ -6,10 +6,12 @@ real clock, keychain, network or model.
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from orvane.kernel.crypto import SecretKey
+from orvane.kernel.errors import MasterKeyMissingError
 
 EPOCH_2026 = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
 
@@ -29,14 +31,51 @@ class FakeClock:
 
 @dataclass
 class StaticMasterKeySource:
-    """Returns one fixed master key and counts how often it was asked."""
+    """Holds at most one master key in memory and counts how often it was asked."""
 
-    key: SecretKey = field(default_factory=SecretKey.generate)
+    key: SecretKey | None = field(default_factory=SecretKey.generate)
     loads: int = 0
 
-    def load_or_create(self) -> SecretKey:
+    def load(self) -> SecretKey:
         self.loads += 1
+        if self.key is None:
+            raise MasterKeyMissingError("no master key")
         return self.key
+
+    def load_or_create(self) -> SecretKey:
+        if self.key is None:
+            self.key = SecretKey.generate()
+        return self.load()
+
+
+class FailingConnection:
+    """Wraps a real SQLite connection and fails chosen statements, like a full or broken disk."""
+
+    def __init__(
+        self, real: sqlite3.Connection, fail_on: set[str], *, sqlite_rolls_back: bool = False
+    ) -> None:
+        """Fail every statement in `fail_on`.
+
+        With `sqlite_rolls_back`, the failure also aborts the open transaction first, as SQLite
+        itself does on disk-full and I/O errors.
+        """
+        self.real = real
+        self.fail_on = fail_on
+        self.sqlite_rolls_back = sqlite_rolls_back
+
+    @property
+    def in_transaction(self) -> bool:
+        return self.real.in_transaction
+
+    def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+        if sql in self.fail_on:
+            if self.sqlite_rolls_back and self.real.in_transaction:
+                self.real.execute("ROLLBACK")
+            raise sqlite3.OperationalError("disk I/O error")
+        return self.real.execute(sql, *args)
+
+    def close(self) -> None:
+        self.real.close()
 
 
 @dataclass

@@ -1,9 +1,13 @@
 import pytest
 from fakes import FailingPasswordStore, ForgetfulPasswordStore, InMemoryPasswordStore
-from keyring.errors import KeyringLocked, NoKeyringError
+from keyring.errors import KeyringLocked, NoKeyringError, PasswordSetError
 
 from orvane.kernel.crypto import SecretKey
-from orvane.kernel.errors import KeychainUnavailableError, MasterKeyCorruptError
+from orvane.kernel.errors import (
+    KeychainUnavailableError,
+    MasterKeyCorruptError,
+    MasterKeyMissingError,
+)
 from orvane.kernel.keychain import MASTER_KEY_ENTRY, SERVICE_NAME, KeyringMasterKeySource
 
 
@@ -22,6 +26,38 @@ def test_later_loads_return_the_same_key():
     second = KeyringMasterKeySource(store).load_or_create()
 
     assert first == second
+
+
+def test_load_returns_an_existing_key():
+    store = InMemoryPasswordStore()
+    created = KeyringMasterKeySource(store).load_or_create()
+
+    assert KeyringMasterKeySource(store).load() == created
+
+
+def test_load_never_creates_a_key():
+    store = InMemoryPasswordStore()
+
+    with pytest.raises(MasterKeyMissingError):
+        KeyringMasterKeySource(store).load()
+
+    assert store.entries == {}
+
+
+def test_load_reports_a_corrupt_entry():
+    store = InMemoryPasswordStore({(SERVICE_NAME, MASTER_KEY_ENTRY): "garbage"})
+
+    with pytest.raises(MasterKeyCorruptError):
+        KeyringMasterKeySource(store).load()
+
+
+def test_a_failing_write_becomes_keychain_unavailable():
+    class ReadOnlyStore(InMemoryPasswordStore):
+        def set_password(self, service_name, username, password, /):
+            raise PasswordSetError("read-only")
+
+    with pytest.raises(KeychainUnavailableError):
+        KeyringMasterKeySource(ReadOnlyStore()).load_or_create()
 
 
 def test_entry_name_is_versioned():

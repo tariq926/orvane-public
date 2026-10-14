@@ -3,6 +3,7 @@ from datetime import timedelta
 import pytest
 
 from orvane.kernel.data_classes import DataClass, RetentionPolicy
+from orvane.kernel.errors import ReservedSubjectError
 from orvane.kernel.events import (
     ForgetReason,
     Forgotten,
@@ -92,7 +93,24 @@ def test_forgetting_an_unknown_subject_is_a_quiet_no_op(ledger):
 
     assert receipt.key_ids == ()
     assert receipt.record is None
+    assert receipt.residue_cleared
     assert ledger.verify().events_checked == 0
+
+
+def test_forgetting_reports_that_the_write_ahead_log_was_cleared(ledger):
+    ledger.append(event())
+
+    assert forget(ledger).residue_cleared
+
+
+def test_the_kernel_subject_cannot_be_forgotten(ledger):
+    ledger.append(event())
+    forget(ledger)
+
+    with pytest.raises(ReservedSubjectError):
+        forget(ledger, subject="orvane.ledger")
+
+    assert ledger.verify().events_checked == 2
 
 
 def test_forgotten_subject_gets_a_fresh_key_for_new_events(ledger):

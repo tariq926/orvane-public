@@ -11,7 +11,11 @@ from typing import Final, Protocol
 from keyring.errors import KeyringError
 
 from orvane.kernel.crypto import SecretKey
-from orvane.kernel.errors import KeychainUnavailableError, MasterKeyCorruptError
+from orvane.kernel.errors import (
+    KeychainUnavailableError,
+    MasterKeyCorruptError,
+    MasterKeyMissingError,
+)
 
 SERVICE_NAME: Final = "orvane"
 MASTER_KEY_ENTRY: Final = "ledger-master-key.v1"
@@ -19,6 +23,14 @@ MASTER_KEY_ENTRY: Final = "ledger-master-key.v1"
 
 class MasterKeySource(Protocol):
     """Provides the Ledger master key."""
+
+    def load(self) -> SecretKey:
+        """Return the existing master key; never create one.
+
+        Raises:
+            MasterKeyMissingError: If no master key is stored.
+        """
+        ...
 
     def load_or_create(self) -> SecretKey:
         """Return the master key, creating and storing it on first use."""
@@ -58,6 +70,19 @@ class KeyringMasterKeySource:
         self._service = service
         self._entry = entry
 
+    def load(self) -> SecretKey:
+        """Return the stored master key.
+
+        Raises:
+            MasterKeyMissingError: If the entry does not exist.
+            KeychainUnavailableError: If the keychain fails.
+            MasterKeyCorruptError: If the entry does not hold a valid key.
+        """
+        stored = self._get()
+        if stored is None:
+            raise MasterKeyMissingError("the ledger master key is missing from the OS keychain")
+        return _decode(stored)
+
     def load_or_create(self) -> SecretKey:
         """Return the stored master key, creating one if the entry does not exist.
 
@@ -68,20 +93,28 @@ class KeyringMasterKeySource:
             KeychainUnavailableError: If the keychain fails or does not persist the new key.
             MasterKeyCorruptError: If the entry exists but does not hold a valid key.
         """
+        stored = self._get()
+        return self._create() if stored is None else _decode(stored)
+
+    def _get(self) -> str | None:
         try:
-            stored = self._store.get_password(self._service, self._entry)
-            if stored is None:
-                return self._create()
+            return self._store.get_password(self._service, self._entry)
         except KeyringError as err:
             raise KeychainUnavailableError("the OS keychain is unavailable") from err
-        try:
-            return SecretKey.from_text(stored)
-        except ValueError as err:
-            raise MasterKeyCorruptError("the keychain entry is not a valid master key") from err
 
     def _create(self) -> SecretKey:
         key = SecretKey.generate()
-        self._store.set_password(self._service, self._entry, key.to_text())
-        if self._store.get_password(self._service, self._entry) != key.to_text():
+        try:
+            self._store.set_password(self._service, self._entry, key.to_text())
+        except KeyringError as err:
+            raise KeychainUnavailableError("the OS keychain is unavailable") from err
+        if self._get() != key.to_text():
             raise KeychainUnavailableError("the OS keychain did not persist the master key")
         return key
+
+
+def _decode(stored: str) -> SecretKey:
+    try:
+        return SecretKey.from_text(stored)
+    except ValueError as err:
+        raise MasterKeyCorruptError("the keychain entry is not a valid master key") from err
