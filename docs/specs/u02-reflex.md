@@ -17,18 +17,20 @@ up, volume down, mute, unmute, open an app.
   two slot readings, two apps), the reflex layer declines with `AMBIGUOUS` instead of picking one.
   It never guesses an app: a name must resolve to exactly one known app or alias.
 - **Safety net.** "stop" and "cancel" are built into code for every language. They work even if
-  no language pack loads, and no pack can shadow them or give one phrase both meanings. An
-  utterance that is a control phrase, or one control phrase repeated ("stop stop", "Stop! Stop!"),
-  is that control intent. The panic phrase (Phase 3) joins them.
+  no language pack loads, and no pack can shadow them. An utterance that is a control phrase, or
+  one control phrase repeated ("stop stop", "Stop! Stop!"), is that control intent: control
+  phrases are keyed by primitive root, so a phrase and its repetitions always share one meaning
+  and no pack can make "stop stop" mean cancel. The panic phrase (Phase 3) joins them.
 - **Language packs supply phrasings only.** A pack maps phrase templates to intents defined in
   code. What an intent means, and the type of each slot, is fixed in code, so a pack cannot turn
   "volume up" into a file move or widen a slot. Phrases from all loaded packs are matched
   together, which supports code-switching; conflicting matches are `AMBIGUOUS`.
-- **A bad pack is left out, not fatal.** Packs are checked one at a time, in the order given,
-  against the built-in pack and the packs accepted before them. A pack that would break the
-  safety net, repeats a language, exceeds the pack limit or is too complex to check is rejected
-  and reported (`Reflex.rejected_packs`), and the pack that introduced the conflict is the one
-  blamed. The built-in control phrases always load.
+- **Trust is explicit; a bad community pack is left out, not fatal.** `Reflex(trusted=...,
+  community=..., apps=...)` loads the built-in pack, then trusted packs (Orvane's own, reviewed),
+  then community packs, each checked against those loaded before it, so trusted packs always win.
+  A trusted pack that fails the checks is a defect and raises. A community pack that would break
+  the safety net, repeats a language, exceeds the pack limit or is too complex to check is
+  rejected and reported (`Reflex.rejected_packs`), blaming the pack that introduced the conflict.
 
 ## Contract
 
@@ -67,20 +69,24 @@ a pack cannot cause catastrophic backtracking.
 **Matching.**
 
 1. Normalise; more than 1,024 characters (checked first) or 32 words is `TOO_LONG`.
-2. Control phrases are looked up exactly in a table, including whole repetitions of one phrase.
-   This shortcut is exact because no other template may match a control phrase.
+2. The utterance's primitive root (the shortest phrase whose repetition gives it) is looked up in
+   the control table. This shortcut is exact because no other template may match a control
+   phrase or any repetition of one within 32 words.
 3. Every other template whose required words all occur in the utterance is matched with
    memoised positions, so its work is bounded by elements x tokens x alternatives.
-4. App slots resolve by exact evidence (alias or name) if any captured span has it, otherwise by
-   fuzzy similarity; exact evidence outranks resemblance.
+4. Each captured app span resolves on its own: by alias or exact name, else by fuzzy similarity.
 5. One distinct intent across all readings is a match; more, or any ambiguous app, is
    `AMBIGUOUS`; none is `NO_MATCH`. A slot whose words cannot fill it (`101`, an unknown app)
-   drops that reading.
+   drops that reading. So readings naming different apps disagree, and no pack can silence
+   another reading by resolving exactly.
 
-Every template state, group alternative, slot width and app name compared spends one unit of a
-50,000-unit budget; each exact similarity ratio spends as many units as its two texts have
-characters, which tracks its cost. Exhausting the budget is `TOO_COMPLEX`. Pack conflict checks
-have their own 200,000-unit budget per pack.
+Work is charged to a 50,000-unit budget (about 0.8 microseconds per unit): one unit per template
+state, group alternative and slot width; for fuzzy matching, one unit per name for the length
+bound, one per four characters for the character-count bound, and `a + b + a*b/32` for an exact
+ratio of texts of `a` and `b` characters, which over-estimates measured cost at every length up
+to the 128-character name limit. A span longer than any name is unknown without comparison.
+Exhausting the budget is `TOO_COMPLEX`. Pack conflict checks have their own 200,000-unit budget
+per pack.
 
 **App resolution.** Each app has an id and up to four names (display name, short name, generic
 name), so "firefox" finds "Firefox Web Browser" when the platform lists both. Exact resolution
@@ -90,8 +96,10 @@ same-named app), then names. Fuzzy resolution needs a `difflib` ratio (determini
 skipped with difflib's cheap upper bounds. The resolver is an immutable snapshot of at most 1,024
 apps and 512 aliases; the platform layer rebuilds it when apps or aliases change.
 
-**Measured** (one core, this development machine): commands without app names about 0.1 ms; an
-exhausted utterance budget about 40 ms; app names in a 300-app catalog a few milliseconds.
+**Measured** (one core, this development machine): commands without app names about 0.1 ms; app
+names in a 300-app catalog under 2 ms; worst cases at the bounds (1,024 apps with four
+123-character names each, or seven hostile packs of 128 exponential-shaped templates) decline as
+`TOO_COMPLEX` in 17 to 40 ms, while "stop" still matches at once.
 
 ## Threat questions (sdlc 6.2)
 
@@ -103,7 +111,8 @@ exhausted utterance budget about 40 ms; app names in a 300-app catalog a few mil
 2. **New sinks:** none. The layer returns values; acting is downstream.
 3. **Worst hijacked action:** a malicious pack phrasing "volume up" as `open {app}`; the user sees
    an app proposal that still goes through policy, and the pack review (Section 20) catches it.
-   A pack cannot make stop or cancel do anything else, nor stop them from working.
+   A pack cannot make stop or cancel (or their repetitions) do anything else, stop them from
+   working, or knock out a trusted pack.
 4. **Data leaving the machine:** none.
 5. **Undo / forgetting:** not applicable; the layer stores nothing.
 
@@ -119,13 +128,17 @@ exhausted utterance budget about 40 ms; app names in a 300-app catalog a few mil
   refused cleanly; language tags are case-insensitive; `Phrase` and `GrammarPack` refuse invalid
   contents however they are built; file names must match languages.
 - Matching: every English phrase matches its intent; percent bounds and scripts; two slot
-  readings or two intents are `AMBIGUOUS`; exact app evidence outranks similarity; trailing words
-  are `NO_MATCH`; bad packs are reported and left out.
+  readings, two intents, or an exact and a fuzzy reading naming different apps are `AMBIGUOUS`
+  (including when a hostile pack adds the exact reading); trailing words are `NO_MATCH`; bad
+  community packs are reported and left out; a failing trusted pack raises; a community pack
+  cannot knock out a trusted one.
 - Apps: alias beats name; alias to an uninstalled app is unknown; exact name; any of an app's
-  names; fuzzy within threshold; close runner-up is ambiguous; budget charged per name and ratio.
+  names; fuzzy within threshold; close runner-up is ambiguous; each fuzzy step charged by its
+  cost; over-long phrases cost nothing.
 - Safety net: stop and cancel match with no pack; repeated and disguised stop is stop; a pack that
-  shadows a control phrase, gives a phrase two control meanings or turns an accepted phrase into
-  a control phrase is rejected, the right pack is blamed, and stop still works.
+  shadows a control phrase or a repetition of one, gives a phrase or its repetition two control
+  meanings, or turns an accepted phrase into a control phrase is rejected, the right pack is
+  blamed, and stop still works.
 - Bounds: matching work for a template that is exponential without memoisation is counted and
   stays within states x alternatives; hostile packs and huge app catalogs exhaust the budget and
   fall through as `TOO_COMPLEX` while stop still matches.

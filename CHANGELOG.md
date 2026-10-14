@@ -66,8 +66,8 @@
   in code; language packs (`intents/en.yaml`) only phrase them, in a bounded template language
   matched with memoisation rather than regular expressions. Any disagreement between readings is
   `AMBIGUOUS` and falls through to cognition. Apps resolve through aliases, exact names, then
-  fuzzy similarity with a required lead (exact evidence outranks resemblance), never a guess.
-  "stop" and "cancel" (also repeated: "stop stop") are built in for every language and matched
-  first; a pack that would shadow them is left out and reported without disabling the rest. All
+  fuzzy similarity with a required lead, never a guess. "stop" and "cancel" (also repeated:
+  "stop stop") are built in for every language and matched first; a community pack that would
+  shadow them is left out and reported without disabling trusted packs. All
   matching work is charged to a per-utterance budget, so hostile packs or huge app lists decline
   as `TOO_COMPLEX` instead of stalling. Spec `docs/specs/u02-reflex.md`; ADR 0007.

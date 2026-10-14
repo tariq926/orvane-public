@@ -28,13 +28,15 @@ OS directly.
   falls through to cognition, which can ask.
 - **The safety net is built in and exact.** "stop" and "cancel" are compiled into code under the
   language tag `und`. Pack control phrases must be plain words, so every other template can be
-  checked against them exactly, and control phrases (and their whole repetitions) are matched
-  first from a table. `Phrase` and `GrammarPack` enforce these rules when constructed.
-- **A bad pack is left out, never fatal.** Packs load one at a time against the built-in pack and
-  the packs already accepted. A pack whose phrase could match a control phrase, whose control
-  phrase an accepted phrase matches, that names both control intents with one phrase, repeats a
-  language, exceeds the limit or is too complex to check is rejected and reported, blaming the
-  pack that introduced the conflict. Trusted packs are listed first, so they win.
+  checked against them and their repetitions exactly. Control phrases are matched first from a
+  table keyed by primitive root, so "stop" and "stop stop" always mean the same. `Phrase` and
+  `GrammarPack` enforce these rules when constructed.
+- **Trust is explicit; a bad community pack is left out, never fatal.** `Reflex` takes trusted
+  packs (Orvane's own) and community packs separately and loads them in that order, each checked
+  against those before it. A trusted pack failing the checks raises (a defect). A community pack
+  whose phrase could match a control phrase or repetition, whose control phrase an accepted phrase
+  matches, that gives one root both control meanings, repeats a language, exceeds the limit or is
+  too complex to check is rejected and reported, blaming the pack that introduced the conflict.
 
 ## Consequences
 

@@ -4,11 +4,12 @@ An utterance is recognised only when every way it can be read agrees on one inte
 two slot readings that mean different things, or an app name that fits several apps all make it
 ambiguous, and the reflex layer declines instead of picking one.
 
-Control phrases (stop, cancel) are matched first, exactly, from a table: an utterance that is a
-control phrase, or the same control phrase repeated ("stop stop"), is that control intent. Packs
-are checked when loaded so no other phrase can match a control phrase, which makes the shortcut
-exact. Everything else is charged to a `WorkBudget`, so a hostile pack or a huge app list cannot
-stall the reflex path.
+Control phrases (stop, cancel) are matched first, exactly, from a table keyed by primitive root:
+the shortest phrase whose repetition gives the utterance ("stop" for "stop stop stop"). So a
+control phrase and all its repetitions share one meaning, and a pack that would give them
+different meanings is refused. Packs are also checked when loaded so no other phrase can match a
+control phrase or any repetition of one, which makes the shortcut exact. Everything else is
+charged to a `WorkBudget`, so a hostile pack or a huge app list cannot stall the reflex path.
 """
 
 from __future__ import annotations
@@ -36,11 +37,11 @@ from orvane.reflex.catalog import (
 )
 from orvane.reflex.errors import GrammarError, UtteranceTooLongError, WorkBudgetExceededError
 from orvane.reflex.grammar import Reading
-from orvane.reflex.normalize import Tokens, normalize
+from orvane.reflex.normalize import MAX_TOKENS, Tokens, normalize
 from orvane.reflex.packs import BUILTIN_PACK, GrammarPack, Phrase
 
 MAX_PACKS: Final = 8
-"""Most language packs loaded at once, besides the built-in one."""
+"""Most language packs loaded at once, trusted and community together, besides the built-in one."""
 
 PACK_CHECK_BUDGET: Final = 200_000
 """Work units the control-phrase conflict check may spend on one pack."""
@@ -92,17 +93,30 @@ class _LoadedPhrase:
 class Reflex:
     """Deterministic recognition over the built-in control phrases and the given packs."""
 
-    def __init__(self, packs: Sequence[GrammarPack], apps: AppResolver) -> None:
-        """Load `packs` in order alongside the built-in pack, resolving app names with `apps`.
+    def __init__(
+        self,
+        *,
+        trusted: Sequence[GrammarPack],
+        community: Sequence[GrammarPack] = (),
+        apps: AppResolver,
+    ) -> None:
+        """Load the built-in pack, then `trusted` packs, then `community` packs, in that order.
 
-        Each pack is checked against the built-in pack and the packs accepted before it; a pack
-        that would break the safety net, repeats a language, exceeds `MAX_PACKS` or is too
-        complex to check is left out and reported in `rejected_packs`. The built-in "stop" and
-        "cancel" therefore always load, and list trusted packs first so they win conflicts.
+        Each pack is checked against the packs loaded before it, so trusted packs (Orvane's own,
+        reviewed) always win conflicts. A community pack that would break the safety net,
+        repeats a language, exceeds `MAX_PACKS` or is too complex to check is left out and
+        reported in `rejected_packs`; the built-in "stop" and "cancel" always load. App names
+        resolve with `apps`.
+
+        Raises:
+            GrammarError: If a trusted pack fails those checks: that is a defect in Orvane.
         """
         accepted: list[GrammarPack] = [BUILTIN_PACK]
+        for pack in trusted:
+            _check_pack(pack, accepted)
+            accepted.append(pack)
         rejected: list[PackRejection] = []
-        for pack in packs:
+        for pack in community:
             try:
                 _check_pack(pack, accepted)
             except GrammarError as err:
@@ -141,14 +155,7 @@ class Reflex:
 
     def _control(self, tokens: Tokens) -> ReflexMatch | None:
         """The control intent `tokens` say once or repeat; `None` when they are not one."""
-        exact = self._controls.get(tokens)
-        if exact is not None:
-            return exact
-        for words, control in self._controls.items():
-            repeats, remainder = divmod(len(tokens), len(words))
-            if remainder == 0 and tokens == words * repeats:
-                return control
-        return None
+        return self._controls.get(_primitive_root(tokens))
 
 
 class _Rejected(StrEnum):
@@ -200,15 +207,18 @@ class _Recognition:
         return ReflexMatch(intent, frozenset(languages))
 
     def _resolve_apps(self, spans: Sequence[Tokens]) -> Mapping[Tokens, AppResolution]:
-        """Resolve every app span, by exact evidence if any span has it, else by similarity.
+        """Resolve each app span on its own: by alias or exact name, else by similarity.
 
-        When any span names an app by alias or exact name, fuzzy similarity is not consulted for
-        the others: exact evidence outranks resemblance, and this keeps work low.
+        Every span is resolved, so readings that name different apps disagree (`AMBIGUOUS`);
+        no reading, and so no pack, can silence another by resolving exactly.
         """
-        exact = {span: self._apps.resolve_exact(span) for span in spans}
-        if any(result is not AppResolutionFailure.UNKNOWN for result in exact.values()):
+        return {span: self._resolve_app(span) for span in spans}
+
+    def _resolve_app(self, span: Tokens) -> AppResolution:
+        exact = self._apps.resolve_exact(span)
+        if exact is not AppResolutionFailure.UNKNOWN:
             return exact
-        return {span: self._apps.resolve_fuzzy(span, self._budget) for span in spans}
+        return self._apps.resolve_fuzzy(span, self._budget)
 
 
 def _app_spans(candidates: Iterable[_Candidate]) -> Sequence[Tokens]:
@@ -260,18 +270,28 @@ def _app(resolution: AppResolution) -> AppId | _Rejected:
             return _Rejected.UNFIT
 
 
+def _primitive_root(tokens: Tokens) -> Tokens:
+    """The shortest prefix whose repetition is `tokens` (`tokens` itself if none is shorter)."""
+    for length in range(1, len(tokens) // 2 + 1):
+        repeats, remainder = divmod(len(tokens), length)
+        if remainder == 0 and tokens[:length] * repeats == tokens:
+            return tokens[:length]
+    return tokens
+
+
 def _control_table(packs: Sequence[GrammarPack]) -> Mapping[Tokens, ReflexMatch]:
-    """Map each control phrase to its intent and the languages that declare it."""
+    """Map each control phrase's primitive root to its intent and the languages declaring it."""
     kinds: dict[Tokens, IntentKind] = {}
     languages: dict[Tokens, set[str]] = {}
     for pack in packs:
         for control in pack.controls:
-            kinds[control.words] = control.kind
-            languages.setdefault(control.words, set()).add(pack.language)
+            root = _primitive_root(control.words)
+            kinds[root] = control.kind
+            languages.setdefault(root, set()).add(pack.language)
     return MappingProxyType(
         {
-            words: ReflexMatch(build_intent(kind, {}), frozenset(languages[words]))
-            for words, kind in kinds.items()
+            root: ReflexMatch(build_intent(kind, {}), frozenset(languages[root]))
+            for root, kind in kinds.items()
         }
     )
 
@@ -280,18 +300,23 @@ def _check_pack(pack: GrammarPack, accepted: Sequence[GrammarPack]) -> None:
     """Refuse `pack` if loading it after `accepted` would weaken the safety net.
 
     Raises:
-        GrammarError: If there are already `MAX_PACKS` packs, the language is taken, one control
-            phrase would name two control intents, a phrase of `pack` would match any control
-            phrase, a control phrase of `pack` would be matched by an accepted phrase, or the
-            check needs more than `PACK_CHECK_BUDGET` work.
+        GrammarError: If there are already `MAX_PACKS` packs, the language is taken, control
+            phrases sharing a primitive root would name both control intents, a phrase of `pack`
+            would match any control phrase or repetition of one, a control phrase of `pack` (or
+            a repetition) would be matched by an accepted phrase, or the check needs more than
+            `PACK_CHECK_BUDGET` work.
     """
     if len(accepted) > MAX_PACKS:
         raise GrammarError(f"at most {MAX_PACKS} language packs can be loaded")
     if any(other.language == pack.language for other in accepted):
         raise GrammarError("another pack already has this language")
-    known = {control.words: control.kind for other in accepted for control in other.controls}
+    known = {
+        _primitive_root(control.words): control.kind
+        for other in accepted
+        for control in other.controls
+    }
     for control in pack.controls:
-        if known.setdefault(control.words, control.kind) is not control.kind:
+        if known.setdefault(_primitive_root(control.words), control.kind) is not control.kind:
             raise GrammarError("a phrase names two control intents")
     budget = WorkBudget(PACK_CHECK_BUDGET)
     try:
@@ -313,7 +338,7 @@ def _check_shadowing(
     for phrase in _ordinary(pack.phrases):
         if _matches_any(phrase, controls, budget):
             raise GrammarError(f"a {phrase.kind} phrase matches a control phrase")
-    own = {control.words: control.kind for control in pack.controls}
+    own = {_primitive_root(control.words): control.kind for control in pack.controls}
     for other in accepted:
         for phrase in _ordinary(other.phrases):
             if _matches_any(phrase, own, budget):
@@ -327,9 +352,12 @@ def _ordinary(phrases: Iterable[Phrase]) -> Iterable[Phrase]:
     return (phrase for phrase in phrases if phrase.kind not in CONTROL_KINDS)
 
 
-def _matches_any(phrase: Phrase, controls: Iterable[Tokens], budget: WorkBudget) -> bool:
+def _matches_any(phrase: Phrase, roots: Iterable[Tokens], budget: WorkBudget) -> bool:
+    """Whether `phrase` matches any control root, said once or repeated within `MAX_TOKENS`."""
     required = phrase.template.required_words
     return any(
-        required <= frozenset(words) and phrase.template.readings(words, budget)
-        for words in controls
+        phrase.template.readings(root * repeats, budget)
+        for root in roots
+        if required <= frozenset(root)
+        for repeats in range(1, MAX_TOKENS // len(root) + 1)
     )

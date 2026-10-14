@@ -8,6 +8,10 @@ kept, so grammars in any language work; a combining mark stranded at the start o
 punctuation) is dropped. `%` is kept as a letter so `50%` stays one token.
 
 Tokenising is idempotent: the words of `" ".join(tokenize(text))` are `tokenize(text)`.
+
+Dropping format characters includes the zero-width non-joiner, which separates morphemes in
+Persian and some Indic scripts. That merges such words, deliberately: both templates and
+utterances are merged the same way, and a typed or pasted phrase matches with or without one.
 """
 
 from __future__ import annotations
@@ -64,7 +68,8 @@ def _clean(text: str) -> str:
 
     One round is not always stable: dropping an apostrophe can let a mark compose with the letter
     before it, and folding can produce characters that NFKC rewrites, or an apostrophe. A few
-    rounds always settle, which keeps `tokenize` idempotent (tested over every BMP code point).
+    rounds settle every code point (tested over the BMP in several contexts, and checked over
+    all planes in review), which keeps `tokenize` idempotent.
     """
     cleaned = text
     for _ in range(_MAX_ROUNDS):

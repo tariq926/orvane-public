@@ -40,6 +40,14 @@ FUZZY_THRESHOLD: Final = 0.85
 FUZZY_LEAD: Final = 0.1
 """Least margin by which a fuzzy match must beat the best other app."""
 
+_QUICK_UNITS_PER_CHAR: Final = 4
+"""Characters per budget unit for difflib's `quick_ratio`, which counts characters (measured at
+about 0.15 microseconds per character against 0.8 per unit)."""
+
+_RATIO_CELLS_PER_UNIT: Final = 32
+"""difflib's exact `ratio` costs about `a + b + a * b / 32` units for texts of `a` and `b`
+characters (measured up to 128 characters, where it is about 1.8 microseconds per character)."""
+
 
 @dataclass(frozen=True, slots=True)
 class AppEntry:
@@ -139,23 +147,29 @@ class AppResolver:
 
         Scores like `difflib.get_close_matches`, cheap upper bounds first: names scoring below
         `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match ambiguous, so their
-        exact ratio is never computed. Each name spends one unit of `budget` for the bounds, and
-        each exact ratio as many units as the two texts have characters, which tracks its cost.
+        exact ratio is never computed. Each step spends `budget` in proportion to its measured
+        cost, so work is bounded at any name length. A phrase longer than any name allowed is
+        unknown without comparison.
 
         Raises:
             WorkBudgetExceededError: If `budget` runs out.
         """
-        relevant = FUZZY_THRESHOLD - FUZZY_LEAD
         text = " ".join(phrase)
+        if len(text) > MAX_NAME_CHARS:
+            return AppResolutionFailure.UNKNOWN
+        relevant = FUZZY_THRESHOLD - FUZZY_LEAD
         matcher = SequenceMatcher(autojunk=False)
         matcher.set_seq2(text)
         best: dict[AppId, float] = {}
         for name in self._names:
             budget.spend()
             matcher.set_seq1(name.text)
-            if matcher.real_quick_ratio() < relevant or matcher.quick_ratio() < relevant:
+            if matcher.real_quick_ratio() < relevant:
                 continue
-            budget.spend(len(name.text) + len(text))
+            budget.spend((len(name.text) + len(text)) // _QUICK_UNITS_PER_CHAR)
+            if matcher.quick_ratio() < relevant:
+                continue
+            budget.spend(_ratio_cost(len(name.text), len(text)))
             score = matcher.ratio()
             if score >= relevant:
                 best[name.app_id] = max(score, best.get(name.app_id, 0.0))
@@ -165,6 +179,10 @@ class AppResolver:
         if len(ranked) > 1 and ranked[0] - ranked[1] < FUZZY_LEAD:
             return AppResolutionFailure.AMBIGUOUS
         return ResolvedApp(max(best, key=best.__getitem__))
+
+
+def _ratio_cost(first: int, second: int) -> int:
+    return first + second + first * second // _RATIO_CELLS_PER_UNIT
 
 
 def _names(app: AppEntry) -> frozenset[Tokens]:

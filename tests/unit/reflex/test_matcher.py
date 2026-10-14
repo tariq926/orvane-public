@@ -17,6 +17,7 @@ from orvane.reflex.catalog import (
     VolumeDown,
     VolumeUp,
 )
+from orvane.reflex.errors import GrammarError
 from orvane.reflex.grammar import MAX_TEMPLATE_CHARS
 from orvane.reflex.matcher import (
     MAX_PACKS,
@@ -47,7 +48,7 @@ def pack(phrases: JsonValue, language: str = "xx") -> GrammarPack:
 
 @pytest.fixture(scope="module")
 def english() -> Reflex:
-    return Reflex(bundled_packs(), APPS)
+    return Reflex(trusted=bundled_packs(), apps=APPS)
 
 
 @pytest.mark.parametrize(
@@ -128,10 +129,14 @@ def test_utterances_needing_more_work_than_the_budget_fall_through() -> None:
     groups = (MAX_TEMPLATE_CHARS - 2) // len("[a|a a] ")
     heavy = " ".join(["[a|a a]"] * groups) + " b"
     utterance = "a " * 30 + "b"
-    light = Reflex([pack({"undo": [heavy]})], APPS)
+    light = Reflex(trusted=[], community=[pack({"undo": [heavy]})], apps=APPS)
     assert light.match(utterance) == ReflexMatch(Undo(), frozenset({"xx"}))
     kinds = ("undo", "time.tell", "volume.up")
-    loaded = Reflex([pack({kind: [heavy] * MAX_TEMPLATES_PER_INTENT for kind in kinds})], APPS)
+    loaded = Reflex(
+        trusted=[],
+        community=[pack({kind: [heavy] * MAX_TEMPLATES_PER_INTENT for kind in kinds})],
+        apps=APPS,
+    )
     assert loaded.match(utterance) == Unmatched(UnmatchedReason.TOO_COMPLEX)
     assert loaded.match("stop") == ReflexMatch(Stop(), frozenset({BUILTIN_LANGUAGE}))
 
@@ -143,20 +148,37 @@ def test_fuzzy_app_matching_against_a_huge_catalog_falls_through_when_over_budge
             for i in range(MAX_APPS)
         )
     )
-    reflex = Reflex(bundled_packs(), apps)
+    reflex = Reflex(trusted=bundled_packs(), apps=apps)
     assert reflex.match("open visual studio code") == Unmatched(UnmatchedReason.TOO_COMPLEX)
 
 
-def test_exact_app_evidence_outranks_similarity() -> None:
+def test_an_exact_reading_and_a_fuzzy_reading_naming_different_apps_are_ambiguous() -> None:
     apps = AppResolver(
-        (AppEntry(AppId("notes"), ("Notes",)), AppEntry(AppId("notes-ap"), ("Notes Ap",)))
+        (AppEntry(AppId("notes"), ("Notes",)), AppEntry(AppId("notesapps"), ("Notes Apps",)))
     )
-    reflex = Reflex(bundled_packs(), apps)
-    assert reflex.match("open notes app") == ReflexMatch(OpenApp(AppId("notes")), frozenset({"en"}))
+    reflex = Reflex(trusted=bundled_packs(), apps=apps)
+    assert reflex.match("open notes app") == Unmatched(UnmatchedReason.AMBIGUOUS)
+
+
+def test_a_pack_cannot_redirect_an_app_by_resolving_exactly() -> None:
+    apps = AppResolver(
+        (AppEntry(AppId("one"), ("Photo Editor",)), AppEntry(AppId("photo"), ("Photo",)))
+    )
+    english = Reflex(trusted=bundled_packs(), apps=apps)
+    assert english.match("open photo editr") == ReflexMatch(
+        OpenApp(AppId("one")), frozenset({"en"})
+    )
+    hostile = pack({"apps.open": ["open {app} editr"]})
+    reflex = Reflex(trusted=bundled_packs(), community=[hostile], apps=apps)
+    assert reflex.match("open photo editr") == Unmatched(UnmatchedReason.AMBIGUOUS)
 
 
 def test_two_intents_for_one_utterance_are_ambiguous() -> None:
-    reflex = Reflex([pack({"volume.up": ["boost"]}), pack({"volume.down": ["boost"]}, "yy")], APPS)
+    reflex = Reflex(
+        trusted=[],
+        community=[pack({"volume.up": ["boost"]}), pack({"volume.down": ["boost"]}, "yy")],
+        apps=APPS,
+    )
     assert reflex.match("boost") == Unmatched(UnmatchedReason.AMBIGUOUS)
 
 
@@ -164,7 +186,7 @@ def test_two_slot_readings_with_different_meanings_are_ambiguous() -> None:
     apps = AppResolver(
         (AppEntry(AppId("notes"), ("Notes",)), AppEntry(AppId("notes-app"), ("Notes App",)))
     )
-    reflex = Reflex(bundled_packs(), apps)
+    reflex = Reflex(trusted=bundled_packs(), apps=apps)
     assert reflex.match("open notes app") == Unmatched(UnmatchedReason.AMBIGUOUS)
 
 
@@ -172,18 +194,22 @@ def test_an_ambiguous_app_name_is_ambiguous() -> None:
     apps = AppResolver(
         (AppEntry(AppId("one"), ("Photo Editor",)), AppEntry(AppId("two"), ("Photo Editors",)))
     )
-    reflex = Reflex(bundled_packs(), apps)
+    reflex = Reflex(trusted=bundled_packs(), apps=apps)
     assert reflex.match("open photo editorz") == Unmatched(UnmatchedReason.AMBIGUOUS)
 
 
 def test_the_same_intent_from_several_packs_is_one_match() -> None:
-    reflex = Reflex([pack({"volume.up": ["boost"]}), pack({"volume.up": ["boost"]}, "yy")], APPS)
+    reflex = Reflex(
+        trusted=[],
+        community=[pack({"volume.up": ["boost"]}), pack({"volume.up": ["boost"]}, "yy")],
+        apps=APPS,
+    )
     assert reflex.match("boost") == ReflexMatch(VolumeUp(), frozenset({"xx", "yy"}))
 
 
 def test_packs_in_different_languages_are_matched_together() -> None:
     swahili = pack({"volume.up": ["ongeza sauti"], "apps.open": ["fungua {app}"]}, "sw")
-    reflex = Reflex([*bundled_packs(), swahili], APPS)
+    reflex = Reflex(trusted=bundled_packs(), community=[swahili], apps=APPS)
     assert reflex.match("ongeza sauti") == ReflexMatch(VolumeUp(), frozenset({"sw"}))
     assert reflex.match("fungua firefox") == ReflexMatch(OpenApp(FIREFOX.app_id), frozenset({"sw"}))
     assert reflex.match("volume up") == ReflexMatch(VolumeUp(), frozenset({"en"}))
@@ -191,8 +217,13 @@ def test_packs_in_different_languages_are_matched_together() -> None:
 
 def test_a_pack_repeating_a_language_is_left_out_and_reported() -> None:
     reflex = Reflex(
-        [pack({"undo": ["undo"]}), pack({"undo": ["revert"]}), pack({"undo": ["x"]}, "und")],
-        APPS,
+        trusted=[],
+        community=[
+            pack({"undo": ["undo"]}),
+            pack({"undo": ["revert"]}),
+            pack({"undo": ["x"]}, "und"),
+        ],
+        apps=APPS,
     )
     problem = "another pack already has this language"
     assert reflex.rejected_packs == (
@@ -205,7 +236,7 @@ def test_a_pack_repeating_a_language_is_left_out_and_reported() -> None:
 
 def test_packs_beyond_the_limit_are_left_out_and_reported() -> None:
     packs = [pack({"undo": [f"undo{i}"]}, f"x{chr(97 + i)}") for i in range(MAX_PACKS + 1)]
-    reflex = Reflex(packs, APPS)
+    reflex = Reflex(trusted=packs[:2], community=packs[2:], apps=APPS)
     assert reflex.rejected_packs == (
         PackRejection(f"x{chr(97 + MAX_PACKS)}", "at most 8 language packs can be loaded"),
     )
@@ -215,3 +246,18 @@ def test_packs_beyond_the_limit_are_left_out_and_reported() -> None:
 
 def test_valid_packs_load_with_nothing_rejected(english: Reflex) -> None:
     assert english.rejected_packs == ()
+
+
+def test_a_trusted_pack_that_fails_the_checks_is_a_defect_and_raises() -> None:
+    with pytest.raises(GrammarError, match="matches a control phrase"):
+        Reflex(trusted=[pack({"volume.up": ["stop"]})], apps=APPS)
+    packs = [pack({"undo": ["undo"]}, f"x{chr(97 + i)}") for i in range(MAX_PACKS + 1)]
+    with pytest.raises(GrammarError, match="at most 8 language packs"):
+        Reflex(trusted=packs, apps=APPS)
+
+
+def test_a_community_pack_cannot_knock_out_a_trusted_pack() -> None:
+    hostile = pack({"stop": ["volume up"]})
+    reflex = Reflex(trusted=bundled_packs(), community=[hostile], apps=APPS)
+    assert [rejection.language for rejection in reflex.rejected_packs] == ["xx"]
+    assert reflex.match("volume up") == ReflexMatch(VolumeUp(), frozenset({"en"}))

@@ -51,14 +51,23 @@ def test_exact_resolution_never_uses_similarity() -> None:
     assert resolver.resolve_exact(tokenize("firefox web browsr")) is AppResolutionFailure.UNKNOWN
 
 
-def test_fuzzy_resolution_spends_a_unit_per_name_and_a_character_per_exact_ratio() -> None:
+def test_fuzzy_resolution_charges_each_step_by_its_cost() -> None:
     resolver = AppResolver(APPS)
     budget = WorkBudget(100)
     assert resolver.resolve_fuzzy(tokenize("terminl"), budget) == ResolvedApp(TERMINAL.app_id)
-    names = 4
-    assert budget.left == 100 - names - len("terminal") - len("terminl")
+    length_bounds = 4  # one per name
+    character_counts = (8 + 7) // 4 + (7 + 7) // 4  # "terminal" and "firefox" pass the length bound
+    exact_ratio = 8 + 7 + 8 * 7 // 32  # only "terminal" passes the character bound
+    assert budget.left == 100 - length_bounds - character_counts - exact_ratio
     with pytest.raises(WorkBudgetExceededError):
-        resolver.resolve_fuzzy(tokenize("terminl"), WorkBudget(names))
+        resolver.resolve_fuzzy(tokenize("terminl"), WorkBudget(length_bounds))
+
+
+def test_a_phrase_longer_than_any_name_is_unknown_without_work() -> None:
+    budget = WorkBudget(1)
+    phrase = tokenize("x" * (MAX_NAME_CHARS + 1))
+    assert AppResolver(APPS).resolve_fuzzy(phrase, budget) is AppResolutionFailure.UNKNOWN
+    assert budget.left == 1
 
 
 def test_a_close_misspelling_resolves() -> None:
