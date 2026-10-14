@@ -1,0 +1,52 @@
+"""Fixtures shared by every test suite."""
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from fakes import FakeClock, StaticMasterKeySource
+
+from orvane.kernel.data_classes import RetentionPolicy
+from orvane.kernel.ledger import Ledger
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def master_keys() -> StaticMasterKeySource:
+    return StaticMasterKeySource()
+
+
+@pytest.fixture
+def ledger_path(tmp_path: Path) -> Path:
+    return tmp_path / "data" / "ledger.db"
+
+
+@pytest.fixture
+def open_ledger(
+    ledger_path: Path, clock: FakeClock, master_keys: StaticMasterKeySource
+) -> Iterator[Callable[..., Ledger]]:
+    """Open ledgers on the shared path and close every one of them after the test."""
+    opened: list[Ledger] = []
+
+    def _open(retention: RetentionPolicy | None = None) -> Ledger:
+        ledger = Ledger.open(
+            ledger_path,
+            master_keys=master_keys,
+            clock=clock,
+            retention=retention or RetentionPolicy(),
+        )
+        opened.append(ledger)
+        return ledger
+
+    yield _open
+    for ledger in opened:
+        ledger.close()
+
+
+@pytest.fixture
+def ledger(open_ledger: Callable[..., Ledger]) -> Ledger:
+    return open_ledger()

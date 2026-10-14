@@ -5,6 +5,8 @@ description = "Local-first, voice-native, screen-aware AI operating companion"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 dependencies = [
+  "cryptography>=43",  # Apache-2.0 OR BSD-3-Clause: Ledger AEAD (ADR 0002)
+  "keyring>=25",       # MIT: OS keychain for the Ledger master key (ADR 0002)
   "pydantic>=2.6",
 ]
 
@@ -48,6 +50,7 @@ select = [
   "ARG",            # unused arguments
   "PTH",            # use pathlib
   "ASYNC",          # async pitfalls
+  "DTZ",            # no naive datetimes
   "S",              # security (bandit rules)
   "BLE",            # blind except
   "T20",            # no print
@@ -80,7 +83,8 @@ explicit_package_bases = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "--strict-markers --cov=packages --cov=apps --cov-report=term-missing --cov-fail-under=85"
+pythonpath = ["tests"]
+addopts = "--import-mode=importlib --strict-markers --cov=packages --cov=apps --cov-report=term-missing --cov-fail-under=85"
 
 [tool.coverage.run]
 branch = true

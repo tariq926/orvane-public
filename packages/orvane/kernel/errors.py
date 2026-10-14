@@ -1,0 +1,86 @@
+"""Errors raised by the Ledger.
+
+Messages identify *where* a problem is (sequence numbers, event ids) and never *what* an event
+contains, because payloads are private and may hold untrusted text (AGENTS.md invariant 6).
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from orvane.common.errors import OrvaneError
+
+
+class LedgerError(OrvaneError):
+    """Base class for every Ledger failure."""
+
+
+class InvalidEventError(LedgerError):
+    """An event was rejected before anything was written."""
+
+
+class SecretDataRefusedError(InvalidEventError):
+    """Secret-class data was offered to the Ledger; it belongs only in the OS keychain."""
+
+
+class ReservedEventTypeError(InvalidEventError):
+    """A caller tried to append an event type that only the kernel may emit."""
+
+
+class UnknownEventError(LedgerError):
+    """No event with the requested id exists."""
+
+
+class LedgerClosedError(LedgerError):
+    """The Ledger was used after `close()`."""
+
+
+class LedgerCorruptError(LedgerError):
+    """Stored data cannot be decoded or authenticated.
+
+    Distinct from forgetting: a shredded or expired payload is a normal state, while corruption
+    means the database was damaged or modified outside the Ledger.
+    """
+
+
+class UnsupportedSchemaError(LedgerError):
+    """The database was written by a newer Orvane than this one."""
+
+
+class AuthenticationFailedError(LedgerError):
+    """A ciphertext failed authentication: wrong key, wrong context or modified bytes."""
+
+
+class KeychainUnavailableError(LedgerError):
+    """The OS keychain could not provide or durably store the master key."""
+
+
+class MasterKeyCorruptError(LedgerError):
+    """The keychain holds an entry for the master key, but it is not a valid key."""
+
+
+class MasterKeyMismatchError(LedgerError):
+    """The master key is valid but is not the one this Ledger was created with."""
+
+
+class ChainBreak(StrEnum):
+    """The ways a hash chain can fail verification."""
+
+    SEQUENCE_GAP = "sequence_gap"
+    PREV_HASH_MISMATCH = "prev_hash_mismatch"
+    HASH_MISMATCH = "hash_mismatch"
+
+
+class LedgerTamperedError(LedgerError):
+    """The hash chain is broken: an event was edited, removed, inserted or reordered."""
+
+    def __init__(self, seq: int, reason: ChainBreak) -> None:
+        """Record where and how the chain broke.
+
+        Args:
+            seq: Sequence number of the first record that failed verification.
+            reason: Which check failed.
+        """
+        super().__init__(f"ledger chain broken at seq {seq}: {reason.value}")
+        self.seq = seq
+        self.reason = reason
