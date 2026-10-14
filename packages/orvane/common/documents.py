@@ -13,8 +13,9 @@ sets and arbitrary tagged objects, are never used. Plain scalars are typed as in
 `false`, `null`, JSON numbers); any other plain scalar that YAML 1.1 or 1.2 would read as something
 other than text is refused and must be quoted. Explicit tags are refused.
 
-JSON is accepted with its JSON meaning, except that tabs outside strings and raw U+0085, U+2028
-and U+2029 are refused: YAML reads tabs as indentation and those characters as line breaks.
+JSON is accepted with its JSON meaning, except for what YAML reads differently or forbids, which
+is refused rather than reinterpreted: tabs outside strings (indentation), raw U+0085, U+2028 and
+U+2029 (line breaks), and raw DEL, C1 controls, U+FFFE and U+FFFF (escape them instead).
 """
 
 from __future__ import annotations

@@ -1,5 +1,6 @@
 """Strict documents: configuration and manifests mean exactly one thing, or are refused."""
 
+import json
 import os
 import re
 
@@ -18,6 +19,7 @@ from orvane.common.documents import (
     load_document,
     read_document,
 )
+from orvane.kernel.canonical import canonical_json
 
 PRIVATE = "hunter2-private-value"
 
@@ -356,9 +358,17 @@ def test_values_containing_themselves_are_refused(text):
 )
 def test_any_text_loads_as_json_or_is_refused_with_a_document_error(text):
     try:
-        load_document(text, source="m.yaml")
+        loaded = load_document(text, source="m.yaml")
     except DocumentError as error:
         assert error.__cause__ is None
+        assert error.__context__ is None or error.__suppress_context__
+    else:
+        assert json.loads(canonical_json(loaded)) == loaded
+
+
+@pytest.mark.parametrize("character", ["\x7f", "\x9f", "\ufffe", "\uffff"])
+def test_characters_yaml_forbids_are_refused_even_inside_json_strings(character):
+    assert "malformed or unsupported YAML" in str(refused(f'{{"a": "{PRIVATE}{character}"}}'))
 
 
 # --- Files ---------------------------------------------------------------------------------------
