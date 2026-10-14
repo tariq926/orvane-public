@@ -31,6 +31,10 @@ class UnknownEventTypeError(InvalidEventError):
     """The event type is not in the registry, so the Ledger does not know its shape."""
 
 
+class ActorNotAllowedError(InvalidEventError):
+    """The event type may not be written by this actor, such as model output from a skill."""
+
+
 class DataClassNotAllowedError(InvalidEventError):
     """The event type is not declared to carry data of this class."""
 

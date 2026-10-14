@@ -34,7 +34,11 @@ new_events = st.builds(
     type=st.sampled_from(["chat.message", "action.executed", "voice.turn.end"]),
     data_class=st.sampled_from([DataClass.PUBLIC, DataClass.PERSONAL, DataClass.SENSITIVE]),
     payload=json_values,
-    meta=st.dictionaries(st.text(min_size=1, max_size=8), json_values, max_size=3),
+    meta=st.dictionaries(
+        st.from_regex(r"\A[a-z_]{1,8}\Z"),
+        st.integers() | st.booleans() | st.none() | st.from_regex(r"\A[A-Za-z0-9_.:-]{0,8}\Z"),
+        max_size=3,
+    ),
     undo=st.none() | json_values,
 )
 

@@ -33,8 +33,7 @@ SubjectId = NewType("SubjectId", str)
 """Whatever can be forgotten as a unit: a session, a memory item, a contact."""
 
 REDACTION_EVENT_TYPE: Final = "redaction"
-RESERVED_EVENT_TYPES: Final = frozenset({REDACTION_EVENT_TYPE})
-"""Event types only the kernel may emit, so callers cannot forge deletion records."""
+"""The record that keys were shredded; reserved for the kernel by its registered spec."""
 
 KERNEL_SUBJECT: Final = SubjectId("orvane.ledger")
 """Subject of the kernel's own records. Callers may neither write under it nor forget it."""

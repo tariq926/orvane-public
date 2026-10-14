@@ -18,21 +18,24 @@ from types import MappingProxyType
 from typing import Annotated, Final, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 
 class RiskTier(IntEnum):
     """How much an action can affect the user's world, in increasing order."""
 
     OBSERVE = 0
-    """Reads only: screen, files, state. Changes nothing."""
+    """Changes nothing: read the time, system stats, search the web."""
     REVERSIBLE = 1
-    """Changes local state in a way Orvane can restore."""
+    """Journaled and undoable: open an app, change the volume, create a note."""
     IMPACTFUL = 2
-    """Changes that matter to the user but stay on the machine, such as installing software."""
+    """Previewed, then confirmed: move or rename files, send a drafted message, install a skill."""
     DESTRUCTIVE = 3
-    """Destroys data or reaches the outside world: deleting, sending, paying, publishing."""
+    """Destructive or external, needs a second factor: delete, shut down, run a shell command,
+    spend money, submit a form, post publicly."""
     FORBIDDEN = 4
-    """Never performed, whoever asks."""
+    """Never performed, whoever asks: disable security tools, read credential stores, change
+    Orvane's own policy, bind to a public interface."""
 
 
 class Reversibility(StrEnum):
@@ -68,8 +71,14 @@ def _integer_tier(value: object) -> object:
     a boolean risk in a manifest is a mistake, never a tier.
     """
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError("risk tier must be an integer from 0 to 4")  # noqa: TRY004
-        # Pydantic turns ValueError, not TypeError, into a validation error for the field.
+        raise PydanticCustomError("int_type", "risk tier must be an integer from 0 to 4")
+    return value
+
+
+def _text_reversibility(value: object) -> object:
+    """Accept only text as a reversibility class, so bytes such as `b"R0"` are not converted."""
+    if not isinstance(value, str):
+        raise PydanticCustomError("string_type", "reversibility must be R0, R1, R2 or R3")
     return value
 
 
@@ -83,7 +92,9 @@ class ActionSafety(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     risk: Annotated[RiskTier, Field(strict=False), BeforeValidator(_integer_tier)]
-    reversibility: Annotated[Reversibility, Field(strict=False)]
+    reversibility: Annotated[
+        Reversibility, Field(strict=False), BeforeValidator(_text_reversibility)
+    ]
 
     @model_validator(mode="after")
     def _consistent_with_tier(self) -> Self:

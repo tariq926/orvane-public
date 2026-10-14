@@ -77,6 +77,20 @@ def test_booleans_are_not_tiers_in_python_either():
         ActionSafety(risk=False, reversibility=Reversibility.REVERSIBLE)
 
 
+@pytest.mark.parametrize("reversibility", [b"R0", 0, None])
+def test_reversibility_must_be_text(reversibility):
+    with pytest.raises(ValidationError):
+        ActionSafety(risk=RiskTier.REVERSIBLE, reversibility=reversibility)
+
+
+def test_plain_values_are_accepted_from_python():
+    declared = ActionSafety(risk=1, reversibility="R1")
+    assert (declared.risk, declared.reversibility) == (
+        RiskTier.REVERSIBLE,
+        Reversibility.COMPENSABLE,
+    )
+
+
 def test_declarations_are_immutable():
     with pytest.raises(ValidationError):
         UNDECLARED_ACTION_SAFETY.risk = RiskTier.OBSERVE

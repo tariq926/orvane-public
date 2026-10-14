@@ -42,7 +42,7 @@ def open_ledger(
             ledger_path,
             master_keys=master_keys,
             clock=clock,
-            registry=registry or freeform_registry(),
+            registry=registry if registry is not None else freeform_registry(),
             retention=retention,
             page_size=page_size,
         )

@@ -9,8 +9,9 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
-from pydantic import ConfigDict, JsonValue, RootModel
+from pydantic import ConfigDict, JsonValue, RootModel, StringConstraints
 
 from orvane.kernel.crypto import SecretKey
 from orvane.kernel.data_classes import DataClass
@@ -26,8 +27,12 @@ class AnyJson(RootModel[JsonValue]):
     model_config = ConfigDict(frozen=True)
 
 
-class AnyMeta(RootModel[dict[str, JsonValue]]):
-    """Accepts any JSON object as metadata."""
+MetaKey = Annotated[str, StringConstraints(pattern=r"^[a-z_]{1,32}$")]
+MetaToken = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]*$")]
+
+
+class TokenMeta(RootModel[dict[MetaKey, int | float | bool | MetaToken | None]]):
+    """Accepts any flat metadata of numbers, flags and tokens: structural, as meta must be."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -41,7 +46,7 @@ def freeform_registry() -> EventRegistry:
     storable = frozenset({DataClass.PUBLIC, DataClass.PERSONAL, DataClass.SENSITIVE})
     return EventRegistry(
         EventSpec(
-            event_type=name, payload=AnyJson, meta=AnyMeta, undo=AnyJson, data_classes=storable
+            event_type=name, payload=AnyJson, meta=TokenMeta, undo=AnyJson, data_classes=storable
         )
         for name in FREEFORM_EVENT_TYPES
     )

@@ -7,9 +7,22 @@ import pytest
 from pydantic import ValidationError
 
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.event_types import RedactionMeta, RedactionScope
-from orvane.kernel.events import KeyId, NewEvent
+from orvane.kernel.event_types import (
+    MODEL_CALL_EVENT_TYPE,
+    ModelCall,
+    RedactionMeta,
+    RedactionScope,
+)
+from orvane.kernel.events import (
+    REDACTION_EVENT_TYPE,
+    KeyId,
+    NewEvent,
+    Revealed,
+    SessionId,
+    SubjectId,
+)
 from orvane.kernel.registry import EventRegistry
+from orvane.kernel.replay import model_call_event
 
 GOLDEN = Path(__file__).parents[2] / "golden" / "events"
 KERNEL_REGISTRY = EventRegistry()
@@ -34,6 +47,45 @@ def test_every_kernel_event_type_has_golden_records():
 @pytest.mark.parametrize(("event_type", "case"), golden_cases())
 def test_golden_records_still_validate(event_type, case):
     KERNEL_REGISTRY.validate(NewEvent.model_validate_json(json.dumps({**case, "type": event_type})))
+
+
+def golden_fields(event_type: str) -> set[tuple[str, frozenset[str]]]:
+    cases = json.loads((GOLDEN / f"{event_type}.json").read_text(encoding="utf-8"))
+    return {(part, frozenset(case[part])) for case in cases for part in ("payload", "meta")}
+
+
+def test_redactions_the_kernel_writes_have_the_golden_shape(ledger):
+    ledger.append(
+        NewEvent(
+            session="ses_1",
+            actor="user",
+            type="chat.message",
+            data_class=DataClass.PERSONAL,
+            payload="hello",
+        )
+    )
+    receipt = ledger.forget_subject(SubjectId("ses_1"), session=SessionId("ses_2"), actor="user")
+
+    assert receipt.record is not None
+    opened = ledger.get(receipt.record.event.id)
+    assert isinstance(opened.content, Revealed)
+    written = {
+        ("payload", frozenset(opened.content.payload)),
+        ("meta", frozenset(receipt.record.event.meta)),
+    }
+    assert written <= golden_fields(REDACTION_EVENT_TYPE)
+
+
+def test_model_calls_the_kernel_builds_have_the_golden_shape():
+    built = model_call_event(
+        session=SessionId("ses_1"),
+        actor="model:router",
+        call=ModelCall(request="ping", response=None),
+        data_class=DataClass.PUBLIC,
+    )
+    assert isinstance(built.payload, dict)
+    written = {("payload", frozenset(built.payload)), ("meta", frozenset(built.meta))}
+    assert written <= golden_fields(MODEL_CALL_EVENT_TYPE)
 
 
 def redaction_meta(**overrides) -> RedactionMeta:

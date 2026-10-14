@@ -1,0 +1,181 @@
+"""Metadata schemas must not be able to hold free text, because meta is never encrypted."""
+
+from enum import StrEnum
+from typing import Annotated, Literal
+
+import pytest
+from pydantic import BaseModel, ConfigDict, JsonValue, RootModel, StringConstraints
+
+from orvane.kernel.data_classes import DataClass
+from orvane.kernel.event_types import Empty, RedactionMeta
+from orvane.kernel.registry import EventSpec
+from orvane.kernel.structural import free_text_location
+
+Token = Annotated[str, StringConstraints(pattern=r"^[a-z.]{1,32}$")]
+STRICT = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+
+class Outcome(StrEnum):
+    OK = "ok"
+    FAILED = "failed"
+
+
+class Inner(BaseModel):
+    model_config = STRICT
+
+    tool: Token
+
+
+class Structural(BaseModel):
+    model_config = STRICT
+
+    tool: Token
+    outcome: Outcome
+    kind: Literal["file", "folder"]
+    count: int
+    ratio: float | None = None
+    flag: bool = False
+    path_ids: tuple[Token, ...] = ()
+    pair: tuple[int, Token] = (0, "a")
+    inner: Inner | None = None
+    counts: dict[Token, int] = {}
+
+
+class TreeNode(BaseModel):
+    model_config = STRICT
+
+    name: Token
+    children: tuple["TreeNode", ...] = ()
+
+
+class FreeString(BaseModel):
+    model_config = STRICT
+
+    note: str
+
+
+class NestedFreeString(BaseModel):
+    model_config = STRICT
+
+    inner: FreeString
+
+
+class LengthOnly(BaseModel):
+    model_config = STRICT
+
+    note: Annotated[str, StringConstraints(max_length=8)]
+
+
+class FreeKeys(BaseModel):
+    model_config = STRICT
+
+    counts: dict[str, int]
+
+
+class AnyValue(BaseModel):
+    model_config = STRICT
+
+    value: JsonValue
+
+
+class IgnoresExtras(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    count: int
+
+
+class AllowsExtras(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    count: int
+
+
+class FreeInUnion(BaseModel):
+    model_config = STRICT
+
+    value: int | str
+
+
+class FreeInList(BaseModel):
+    model_config = STRICT
+
+    values: list[str]
+
+
+class FreeRoot(RootModel[str]):
+    pass
+
+
+@pytest.mark.parametrize("model", [Empty, RedactionMeta, Structural, TreeNode])
+def test_schemas_of_numbers_flags_tokens_and_closed_sets_are_structural(model):
+    assert free_text_location(model) is None
+
+
+@pytest.mark.parametrize(
+    ("model", "location"),
+    [
+        (FreeString, "#/properties/note"),
+        (NestedFreeString, "#/$defs/FreeString/properties/note"),
+        (LengthOnly, "#/properties/note"),
+        (FreeKeys, "#/properties/counts/additionalProperties"),
+        (AnyValue, "#/$defs/JsonValue"),
+        (IgnoresExtras, "#/additionalProperties"),
+        (AllowsExtras, "#/additionalProperties"),
+        (FreeInUnion, "#/properties/value/anyOf/1"),
+        (FreeInList, "#/properties/values/items"),
+        (FreeRoot, "#"),
+    ],
+)
+def test_schemas_that_could_hold_free_text_are_located(model, location):
+    assert free_text_location(model) == location
+
+
+def crafted(schema: dict[str, object]) -> type[BaseModel]:
+    """A model whose author replaced the generated JSON schema."""
+
+    class Crafted(BaseModel):
+        @classmethod
+        def model_json_schema(cls, *args, **kwargs):
+            return schema
+
+    return Crafted
+
+
+@pytest.mark.parametrize(
+    ("schema", "location"),
+    [
+        (
+            {"type": "object", "properties": {"a": True}, "additionalProperties": False},
+            "#/properties/a",
+        ),
+        ({"type": "object", "properties": [1], "additionalProperties": False}, "#/properties"),
+        ({"$ref": "https://example.invalid/schema"}, "#"),
+        ({"$ref": "#/$defs/Missing"}, "#/$defs/Missing"),
+        ({"anyOf": {"type": "integer"}}, "#/anyOf"),
+        ({"type": "array", "prefixItems": {"type": "integer"}}, "#/prefixItems"),
+        ({"type": "array", "prefixItems": [{"type": "string"}], "maxItems": 1}, "#/prefixItems/0"),
+        ({"type": "array", "prefixItems": [{"type": "integer"}]}, "#/items"),
+        ({"type": "array", "prefixItems": [{"type": "integer"}], "maxItems": 1}, None),
+    ],
+)
+def test_hand_written_schemas_are_checked_too(schema, location):
+    assert free_text_location(crafted(schema)) == location
+
+
+def test_specs_refuse_metadata_schemas_that_could_hold_free_text():
+    with pytest.raises(ValueError, match=r"free text at #/properties/note"):
+        EventSpec(
+            event_type="note.created",
+            payload=Empty,
+            meta=FreeString,
+            data_classes=frozenset({DataClass.PUBLIC}),
+        )
+
+
+def test_payload_and_undo_schemas_may_hold_free_text_because_they_are_encrypted():
+    EventSpec(
+        event_type="note.created",
+        payload=FreeString,
+        undo=FreeString,
+        data_classes=frozenset({DataClass.PUBLIC}),
+    )

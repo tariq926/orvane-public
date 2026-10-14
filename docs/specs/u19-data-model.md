@@ -8,10 +8,14 @@ Gives Orvane one shared vocabulary for *what an event is* and *how dangerous and
 action is*, and makes the Ledger refuse anything outside it:
 
 - **Event type registry.** Every event type has a spec: a payload schema, a schema for its
-  plaintext `meta`, and the data classes it may carry. The Ledger validates every append against
-  the registry and refuses unknown types, payloads or metadata that do not match, and data classes
-  the type does not allow. Typos and ad-hoc event shapes can no longer reach the permanent log,
-  and readers can parse payloads with the same schemas.
+  plaintext `meta`, an optional undo schema, the data classes it may carry, optionally which actors
+  may write it, and whether only the kernel may. The Ledger validates every append against the
+  registry and refuses unknown types, payloads, metadata or undo records that do not match, data
+  classes the type does not allow, and actors it does not admit. Typos and ad-hoc event shapes can
+  no longer reach the permanent log, and readers parse payloads with the same schemas.
+- **Metadata is structural by construction.** `meta` is stored in plaintext and can never be
+  shredded, so a spec whose metadata schema could hold free text (an unconstrained string, free
+  object keys, any JSON value, extra fields) is refused when it is declared.
 - **Risk tiers 0 to 4** (blueprint 13.2): Observe, Reversible, Impactful, Destructive, Forbidden.
   *How impactful* an action is.
 - **Reversibility classes R0 to R3** (U19): Reversible, Compensable, Delayable, Irreversible.
@@ -38,9 +42,11 @@ Outbox and undo manager (Phase 3), tool manifests and `action.*` event types (to
 | Module | Responsibility |
 |--------|----------------|
 | `orvane.kernel.risk` | `RiskTier`, `Reversibility`, `ActionSafety`, `UNDECLARED_ACTION_SAFETY` |
-| `orvane.kernel.registry` | `EventSpec`, `EventRegistry` (validation, lookup, payload parsing) |
+| `orvane.kernel.registry` | `EventSpec`, `EventRegistry` (validation, lookup, payload parsing), kernel specs |
 | `orvane.kernel.event_types` | Kernel event schemas: `redaction` (`RedactionMeta`), `model.call` (`ModelCall`) |
-| `orvane.kernel.ledger`, `transaction` (changed) | `Ledger(..., registry=)`; every append is validated |
+| `orvane.kernel.structural` | `free_text_location`: proves a metadata schema admits no free text |
+| `orvane.kernel.encoded` | `EncodedEvent`, `encode_event`, size limits: the exact bytes validated and stored |
+| `orvane.kernel.ledger`, `transaction` (changed) | `Ledger(..., registry=)`; every append is validated; reserved types come from specs |
 | `orvane.kernel.shred`, `replay` (changed) | Build and read their events through the typed schemas |
 
 Key decisions (ADR 0004):
@@ -49,14 +55,22 @@ Key decisions (ADR 0004):
   the kernel's own redactions, is validated before encryption. Each layer contributes its own specs
   (`EventRegistry(specs)`); the kernel's are always included, so a Ledger can always record a
   redaction. Duplicate types are rejected when the registry is built.
-- **Schemas are frozen Pydantic models with `extra="forbid"`, validated in strict JSON mode**, the
-  same way stored payloads are decoded, so what is accepted on write is exactly what parses on
-  read.
+- **Order of checks:** Secret data first (whatever the type), then the type, reserved status,
+  actor and data class, then encoding and size limits, and only then the schemas, so an oversized
+  event is never parsed.
+- **What is validated is what is stored:** `EventRegistry.validate` returns the canonical bytes it
+  validated (`EncodedEvent`), and the transaction encrypts those same bytes. Schemas are frozen
+  Pydantic models with `extra="forbid"`, validated in strict JSON mode.
+- **Actors:** a spec may restrict who writes its type. `model.call` admits only `model:<tier>`,
+  because replay feeds recorded responses back to the planner as model output.
+- **Reserved types** are declared by their spec (`reserved=True`); `redaction` is the only one
+  today.
 - **Schema evolution:** compatible changes add optional fields with defaults; incompatible changes
   get a new type name. Golden fixtures of every registered kernel type, as first recorded, must
   keep validating; a test fails if a registered type has no fixture.
 - **Validation errors never quote content**: they name the event type and list Pydantic error codes
-  only, and are not chained to the `ValidationError` (which quotes input).
+  only, and are not chained to the `ValidationError` or encoder error (both can quote input). An
+  unexpected exception from a schema's own validator refuses the event the same way.
 - **Risk tier rejects booleans.** Strict JSON validation of an `IntEnum` accepts `false` as `0`;
   a boolean tier is refused explicitly.
 - `ActionSafety` uses the manifest field names `risk` and `reversibility` (blueprint 34.4), so the
@@ -67,8 +81,9 @@ Key decisions (ADR 0004):
 1. **Untrusted input:** event payloads can contain untrusted text; validation treats it as data and
    error messages never echo it.
 2. **New sinks:** none.
-3. **Worst hijacked action:** a component could try to write malformed or forged events; the
-   registry now refuses unknown shapes, and reserved types still need `append_reserved`.
+3. **Worst hijacked action:** a component could try to write malformed or forged events, such as
+   a fake model response that replay would feed to the planner. The registry refuses unknown
+   shapes and actors a type does not admit, and reserved types still need `append_reserved`.
 4. **Data leaving the machine:** none.
 5. **Undo / forgetting:** unchanged; `redaction` metadata is now schema-checked.
 
@@ -77,9 +92,20 @@ Key decisions (ADR 0004):
 - Risk: tier and reversibility values and ordering; contradictory declarations rejected (every
   combination checked); boolean and out-of-range tiers rejected; undeclared default is tier 2/R3;
   unknown fields rejected.
-- Registry: duplicate types and Secret-allowing specs rejected at construction; kernel specs always
-  present; unknown type, wrong payload, wrong meta and disallowed data class each refused with a
-  content-free error before anything is written (Ledger head unchanged); Secret still raises
-  `SecretDataRefusedError`; payload parsing returns the typed model.
-- Golden fixtures for `redaction` and `model.call` validate; every kernel type has a fixture.
-- Redactions written by forgetting and retention conform to `RedactionMeta`.
+- Registry: duplicate types, malformed names or actor patterns, and Secret-allowing specs rejected
+  at construction; kernel specs always present; unknown type, wrong payload, meta or undo,
+  disallowed data class or actor, unencodable values (NaN, lone surrogates) and misbehaving
+  validators each refused with a content-free, unchained error before anything is written
+  (Ledger head unchanged); Secret refused first even for reserved, unknown or oversized events;
+  spec-reserved types refused to callers and accepted from the kernel.
+- Property: whatever the Ledger accepts parses to the same model when read back.
+- Structural metadata: every way a schema can admit free text is located, including hand-written
+  schemas; payload and undo schemas are not restricted.
+- Golden fixtures for `redaction` and `model.call` validate; every kernel type has a fixture; what
+  the kernel writes has the fixtures' shape. Redactions from forgetting and retention conform.
+
+## Follow-ups
+
+- Tool manifests (tools increment): parse with a JSON/YAML loader that rejects duplicate keys, so
+  a repeated `risk` cannot override the first; embed `ActionSafety`; add `action.*` specs.
+- Typed metadata parsing (`parse_meta`) when the first reader needs it.

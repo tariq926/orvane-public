@@ -1,0 +1,63 @@
+"""An event's parts as the exact bytes the Ledger stores.
+
+The registry validates these bytes and the transaction encrypts the same ones, so what was checked
+is exactly what is stored, and each part is encoded once.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
+
+from orvane.kernel.canonical import canonical_json
+from orvane.kernel.errors import InvalidEventError
+from orvane.kernel.events import NewEvent
+
+MAX_PAYLOAD_BYTES: Final = 1 << 20
+"""Largest encoded payload or undo record. Bulk data belongs in files referenced by handle."""
+
+MAX_META_BYTES: Final = 16 << 10
+"""Largest encoded `meta`; metadata is structural and should be small."""
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedEvent:
+    """An event and the canonical JSON encoding of each part.
+
+    Attributes:
+        event: The event as offered.
+        payload: Encoded payload.
+        meta: Encoded metadata.
+        undo: Encoded undo record, or `None` when the event has none.
+    """
+
+    event: NewEvent
+    payload: bytes
+    meta: bytes
+    undo: bytes | None
+
+
+def encode_event(event: NewEvent) -> EncodedEvent:
+    """Encode every part of `event` canonically, within the size limits.
+
+    Raises:
+        InvalidEventError: If a part is not canonical JSON (NaN, a lone surrogate) or too large.
+            The message names the part only; the encoder's error, which can quote the content,
+            is not chained.
+    """
+    return EncodedEvent(
+        event=event,
+        payload=_encode(event.payload, "payload", MAX_PAYLOAD_BYTES),
+        meta=_encode(event.meta, "meta", MAX_META_BYTES),
+        undo=None if event.undo is None else _encode(event.undo, "undo", MAX_PAYLOAD_BYTES),
+    )
+
+
+def _encode(value: object, part: str, limit: int) -> bytes:
+    try:
+        encoded = canonical_json(value)
+    except (ValueError, TypeError):
+        raise InvalidEventError(f"event {part} is not canonical JSON") from None
+    if len(encoded) > limit:
+        raise InvalidEventError(f"event {part} exceeds {limit} bytes")
+    return encoded

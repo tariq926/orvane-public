@@ -8,16 +8,13 @@ shredder destroy keys and record the redaction atomically.
 from __future__ import annotations
 
 import sqlite3
-from typing import Final
 
 from orvane.kernel import store
-from orvane.kernel.canonical import canonical_json
 from orvane.kernel.crypto import Purpose, SecretKey, associated_data, seal
-from orvane.kernel.errors import InvalidEventError, ReservedEventTypeError, ReservedSubjectError
+from orvane.kernel.errors import ReservedEventTypeError, ReservedSubjectError
 from orvane.kernel.events import (
     KERNEL_SUBJECT,
     REDACTION_EVENT_TYPE,
-    RESERVED_EVENT_TYPES,
     EventId,
     KeyId,
     LedgerRecord,
@@ -29,12 +26,6 @@ from orvane.kernel.events import (
 from orvane.kernel.hashchain import link
 from orvane.kernel.keys import SubjectKeyStore
 from orvane.kernel.registry import EventRegistry
-
-MAX_PAYLOAD_BYTES: Final = 1 << 20
-"""Largest encoded payload or undo record. Bulk data belongs in files referenced by handle."""
-
-MAX_META_BYTES: Final = 16 << 10
-"""Largest encoded `meta`; metadata is structural and should be small."""
 
 
 class WriteTransaction:
@@ -86,14 +77,15 @@ class WriteTransaction:
         """Append a caller-supplied event.
 
         Raises:
+            SecretDataRefusedError: For Secret data, before anything else is checked.
+            UnknownEventTypeError: If the type is not registered.
             ReservedEventTypeError: If the type is reserved for the kernel.
             ReservedSubjectError: If the event would be encrypted under the kernel's subject.
-            SecretDataRefusedError: For Secret data.
-            InvalidEventError: If the event does not match its registered spec, or its payload,
-                undo or meta is too large.
+            InvalidEventError: If the event does not match its registered spec, or a part is too
+                large.
         """
-        if event.type in RESERVED_EVENT_TYPES:
-            raise ReservedEventTypeError(f"event type {event.type!r} is reserved for the kernel")
+        if self._registry.spec_for(event).reserved:
+            raise ReservedEventTypeError(f"event type {event.type} is reserved for the kernel")
         if event.effective_subject == KERNEL_SUBJECT:
             raise ReservedSubjectError("the kernel subject is reserved")
         return self._append(event)
@@ -102,22 +94,20 @@ class WriteTransaction:
         """Append a kernel-only event, such as a redaction record.
 
         Raises:
+            SecretDataRefusedError: For Secret data, before anything else is checked.
+            UnknownEventTypeError: If the type is not registered.
             ValueError: If the type is not reserved; ordinary events must use `append`.
             InvalidEventError: If the event does not match its registered spec.
         """
-        if event.type not in RESERVED_EVENT_TYPES:
-            raise ValueError(f"event type {event.type!r} is not reserved")
+        if not self._registry.spec_for(event).reserved:
+            raise ValueError(f"event type {event.type} is not reserved")
         record = self._append(event)
         if event.type == REDACTION_EVENT_TYPE:
             self._redacted = True
         return record
 
     def _append(self, event: NewEvent) -> LedgerRecord:
-        # Size limits first, so an oversized event is refused before its schema is parsed.
-        payload = _encode(event.payload, "payload", MAX_PAYLOAD_BYTES)
-        undo = None if event.undo is None else _encode(event.undo, "undo", MAX_PAYLOAD_BYTES)
-        _encode(event.meta, "meta", MAX_META_BYTES)
-        self._registry.validate(event)
+        encoded = self._registry.validate(event)
         key_id, key = self._keys.key_for_write(
             event.effective_subject, event.data_class, self._now_us
         )
@@ -130,10 +120,10 @@ class WriteTransaction:
             type=event.type,
             data_class=event.data_class,
             key_id=key_id,
-            payload_ct=_seal(key, payload, Purpose.EVENT_PAYLOAD, event_id, key_id),
+            payload_ct=_seal(key, encoded.payload, Purpose.EVENT_PAYLOAD, event_id, key_id),
             undo_ct=None
-            if undo is None
-            else _seal(key, undo, Purpose.EVENT_UNDO, event_id, key_id),
+            if encoded.undo is None
+            else _seal(key, encoded.undo, Purpose.EVENT_UNDO, event_id, key_id),
             meta=dict(event.meta),
             caused_by=None if event.caused_by is None else EventId(event.caused_by),
             taint=tuple(sorted(event.taint)),
@@ -143,16 +133,6 @@ class WriteTransaction:
         store.insert(self._db, record)
         self._last_seq = record.seq
         return record
-
-
-def _encode(value: object, field: str, limit: int) -> bytes:
-    try:
-        encoded = canonical_json(value)
-    except (ValueError, TypeError) as err:
-        raise InvalidEventError(f"event {field} is not canonical JSON") from err
-    if len(encoded) > limit:
-        raise InvalidEventError(f"event {field} exceeds {limit} bytes")
-    return encoded
 
 
 def _seal(

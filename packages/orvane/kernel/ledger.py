@@ -29,6 +29,7 @@ from orvane.kernel import shred, store
 from orvane.kernel.canonical import decode_json
 from orvane.kernel.crypto import Purpose, SecretKey, associated_data, unseal
 from orvane.kernel.data_classes import RetentionPolicy
+from orvane.kernel.encoded import MAX_META_BYTES, MAX_PAYLOAD_BYTES
 from orvane.kernel.errors import (
     AuthenticationFailedError,
     LedgerClosedError,
@@ -54,7 +55,7 @@ from orvane.kernel.keys import SubjectKeyStore, ensure_master_key_matches, has_m
 from orvane.kernel.registry import EventRegistry
 from orvane.kernel.schema import open_database
 from orvane.kernel.shred import RedactionReceipt
-from orvane.kernel.transaction import MAX_META_BYTES, MAX_PAYLOAD_BYTES, WriteTransaction
+from orvane.kernel.transaction import WriteTransaction
 
 _log = get_logger(__name__)
 

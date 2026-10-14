@@ -2,21 +2,38 @@
 
 import json
 import re
+import tempfile
+import traceback
+from datetime import timedelta
+from pathlib import Path
 
 import pytest
-from pydantic import BaseModel, ConfigDict
+from fakes import FakeClock, StaticMasterKeySource
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from orvane.kernel.data_classes import DataClass
+from orvane.kernel.encoded import MAX_PAYLOAD_BYTES
 from orvane.kernel.errors import (
+    ActorNotAllowedError,
     DataClassNotAllowedError,
     EventPart,
     EventSchemaError,
     InvalidEventError,
+    ReservedEventTypeError,
     SecretDataRefusedError,
     UnknownEventTypeError,
 )
-from orvane.kernel.event_types import MODEL_CALL_EVENT_TYPE, Empty, ModelCall, RedactionMeta
-from orvane.kernel.events import REDACTION_EVENT_TYPE, NewEvent, SessionId, SubjectId
+from orvane.kernel.event_types import (
+    MODEL_CALL_EVENT_TYPE,
+    Empty,
+    ModelCall,
+    RedactionMeta,
+    RedactionScope,
+)
+from orvane.kernel.events import REDACTION_EVENT_TYPE, NewEvent, Revealed, SessionId, SubjectId
+from orvane.kernel.ledger import Ledger
 from orvane.kernel.registry import EventRegistry, EventSpec
 
 PRIVATE_TEXT = "the launch code is 0000"
@@ -223,10 +240,108 @@ def test_types_without_a_meta_schema_carry_no_meta():
     assert caught.value.part is EventPart.META
 
 
-def test_values_json_cannot_represent_exactly_are_refused():
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"payload": {"text": PRIVATE_TEXT, "n": float("nan")}},
+        {"payload": {"text": PRIVATE_TEXT + "\ud800"}},
+        {"undo": {"restore": PRIVATE_TEXT + "\udfff"}},
+    ],
+)
+def test_values_json_cannot_represent_exactly_are_refused_without_quoting_them(overrides):
+    with pytest.raises(InvalidEventError, match="not canonical JSON") as caught:
+        REGISTRY.validate(note(**overrides))
+    assert_quotes_no_content(caught.value)
+
+
+def test_validation_returns_the_bytes_that_were_validated():
+    encoded = REGISTRY.validate(note())
+    assert json.loads(encoded.payload) == {"text": PRIVATE_TEXT}
+    assert json.loads(encoded.meta) == {"chars": len(PRIVATE_TEXT)}
+    assert encoded.undo is not None
+    assert json.loads(encoded.undo) == {"restore": PRIVATE_TEXT}
+    assert REGISTRY.validate(note(undo=None)).undo is None
+
+
+@pytest.mark.parametrize(
+    ("meta", "code"),
+    [({"chars": True}, "int_type"), ({"chars": 1.0}, "int_type"), ({"chars": "1"}, "int_type")],
+)
+def test_metadata_is_validated_strictly(meta, code):
     with pytest.raises(EventSchemaError) as caught:
-        REGISTRY.validate(note(payload={"text": float("nan")}))
+        REGISTRY.validate(note(meta=meta))
+    assert caught.value.codes == (code,)
+
+
+class Prickly(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def _refuse(cls, text: str) -> str:
+        raise KeyError(text)
+
+
+def test_schema_validators_that_raise_unexpectedly_refuse_the_event_without_quoting_it():
+    prickly = EventRegistry(
+        [
+            EventSpec(
+                event_type="note.prickly",
+                payload=Prickly,
+                data_classes=frozenset({DataClass.PERSONAL}),
+            )
+        ]
+    )
+    with pytest.raises(EventSchemaError) as caught:
+        prickly.validate(note(type="note.prickly", meta={}, undo=None))
+    assert caught.value.codes == ("validator_failed",)
+    assert_quotes_no_content(caught.value)
+
+
+def test_parsing_a_payload_json_cannot_represent_fails_cleanly():
+    with pytest.raises(EventSchemaError) as caught:
+        NOTE.parse_payload({"text": float("inf")})
     assert caught.value.codes == ("not_canonical_json",)
+
+
+# --- Who may write a type ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("actor", ["user", "system", "skill:evil", "channel:email", "agent:mcp:x"])
+def test_only_models_may_record_model_calls(actor):
+    forged = note(
+        type=MODEL_CALL_EVENT_TYPE,
+        actor=actor,
+        payload={"request": "plan", "response": {"tool": "files.delete"}},
+        meta={},
+        undo=None,
+    )
+    with pytest.raises(ActorNotAllowedError):
+        REGISTRY.validate(forged)
+
+
+def test_model_tiers_record_model_calls():
+    REGISTRY.validate(
+        note(
+            type=MODEL_CALL_EVENT_TYPE,
+            actor="model:reasoner",
+            payload={"request": "plan", "response": None},
+            meta={},
+            undo=None,
+        )
+    )
+
+
+def test_actor_patterns_must_be_valid_regular_expressions():
+    with pytest.raises(ValueError, match="actor pattern"):
+        EventSpec(
+            event_type="note.created",
+            payload=Empty,
+            data_classes=frozenset({DataClass.PUBLIC}),
+            actors="model:(",
+        )
 
 
 def test_payloads_parse_into_their_typed_model():
@@ -242,11 +357,23 @@ def test_parsing_a_malformed_payload_fails_without_quoting_it():
 def test_kernel_events_are_validated_too():
     call = ModelCall(request={"prompt": "hi"}, response="hello")
     REGISTRY.validate(
-        note(type=MODEL_CALL_EVENT_TYPE, payload=call.model_dump(mode="json"), meta={}, undo=None)
+        note(
+            type=MODEL_CALL_EVENT_TYPE,
+            actor="model:router",
+            payload=call.model_dump(mode="json"),
+            meta={},
+            undo=None,
+        )
     )
     with pytest.raises(EventSchemaError):
         REGISTRY.validate(
-            note(type=MODEL_CALL_EVENT_TYPE, payload={"request": 1}, meta={}, undo=None)
+            note(
+                type=MODEL_CALL_EVENT_TYPE,
+                actor="model:router",
+                payload={"request": 1},
+                meta={},
+                undo=None,
+            )
         )
 
 
@@ -293,3 +420,98 @@ def test_the_ledger_records_forgetting_with_well_formed_redactions(notes_ledger)
     meta = RedactionMeta.model_validate_json(json.dumps(receipt.record.event.meta), strict=True)
     assert meta.keys_shredded == len(meta.key_ids) == 1
     assert meta.categories == (DataClass.PERSONAL,)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"payload": {"text": PRIVATE_TEXT + "\ud800"}},
+        {"payload": {"text": PRIVATE_TEXT, "n": float("nan")}},
+        {"meta": {"chars": float("inf")}},
+    ],
+)
+def test_the_ledger_refuses_unencodable_events_without_leaking_them(notes_ledger, overrides):
+    with pytest.raises(InvalidEventError) as caught:
+        notes_ledger.append(note(**overrides))
+    assert PRIVATE_TEXT not in "".join(traceback.format_exception(caught.value))
+    assert_quotes_no_content(caught.value)
+    assert notes_ledger.head_seq() == 0
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"type": REDACTION_EVENT_TYPE},
+        {"type": "note.deleted"},
+        {"payload": {"text": "x" * (MAX_PAYLOAD_BYTES + 1)}},
+        {"payload": {"text": 1}},
+    ],
+)
+def test_the_ledger_refuses_secret_data_before_anything_else(notes_ledger, overrides):
+    with pytest.raises(SecretDataRefusedError):
+        notes_ledger.append(note(**{**overrides, "data_class": DataClass.SECRET}))
+    assert notes_ledger.head_seq() == 0
+
+
+def test_the_ledger_records_retention_with_well_formed_redactions(notes_ledger, clock):
+    notes_ledger.append(note(data_class=DataClass.SENSITIVE))
+    clock.advance(timedelta(days=8))
+
+    receipt = notes_ledger.enforce_retention()
+
+    assert receipt.record is not None
+    meta = RedactionMeta.model_validate_json(json.dumps(receipt.record.event.meta), strict=True)
+    assert meta.scope is RedactionScope.RETENTION
+    assert meta.categories == (DataClass.SENSITIVE,)
+
+
+SEALED = EventSpec(
+    event_type="note.sealed",
+    payload=Empty,
+    data_classes=frozenset({DataClass.PUBLIC}),
+    reserved=True,
+)
+
+
+def sealed_note() -> NewEvent:
+    return note(type="note.sealed", data_class=DataClass.PUBLIC, payload={}, meta={}, undo=None)
+
+
+def test_types_a_spec_reserves_cannot_be_appended_by_callers(open_ledger):
+    ledger = open_ledger(registry=EventRegistry([SEALED]))
+    with pytest.raises(ReservedEventTypeError):
+        ledger.append(sealed_note())
+    assert ledger.head_seq() == 0
+
+
+def test_the_kernel_appends_reserved_types_without_counting_them_as_forgetting(open_ledger):
+    ledger = open_ledger(registry=EventRegistry([SEALED]))
+    with ledger._write() as txn:
+        txn.append_reserved(sealed_note())
+        assert not txn.redacted
+    assert ledger.head_seq() == 1
+    assert ledger.forget_generation == 0
+
+
+@settings(max_examples=60, deadline=None)
+@given(text=st.text(max_size=40), chars=st.integers(min_value=-(2**63), max_value=2**63))
+def test_what_the_ledger_accepts_parses_identically_when_read_back(text, chars):
+    offered = note(payload={"text": text}, meta={"chars": chars}, undo=None)
+    with tempfile.TemporaryDirectory() as directory:
+        ledger = Ledger(
+            Path(directory) / "ledger.db",
+            master_keys=StaticMasterKeySource(),
+            clock=FakeClock(),
+            registry=REGISTRY,
+        )
+        try:
+            record = ledger.append(offered)
+            (opened,) = ledger.iter_events()
+        finally:
+            ledger.close()
+
+    assert isinstance(opened.content, Revealed)
+    assert NOTE.parse_payload(opened.content.payload) == Note(text=text)
+    assert NoteMeta.model_validate_json(json.dumps(record.event.meta), strict=True) == NoteMeta(
+        chars=chars
+    )
