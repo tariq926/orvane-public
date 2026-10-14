@@ -9,7 +9,9 @@ from orvane.reflex.apps import (
     AppResolver,
     ResolvedApp,
 )
+from orvane.reflex.budget import UTTERANCE_BUDGET, WorkBudget
 from orvane.reflex.catalog import AppId
+from orvane.reflex.errors import WorkBudgetExceededError
 from orvane.reflex.normalize import tokenize
 
 FIREFOX = AppEntry(AppId("firefox"), ("Firefox Web Browser", "Firefox"))
@@ -19,7 +21,12 @@ APPS = (FIREFOX, TERMINAL, CODE)
 
 
 def resolve(resolver: AppResolver, phrase: str) -> object:
-    return resolver.resolve(tokenize(phrase))
+    """Exact evidence first, then similarity, as the matcher does for a single span."""
+    words = tokenize(phrase)
+    exact = resolver.resolve_exact(words)
+    if exact is not AppResolutionFailure.UNKNOWN:
+        return exact
+    return resolver.resolve_fuzzy(words, WorkBudget(UTTERANCE_BUDGET))
 
 
 def test_an_exact_name_resolves_whatever_its_spelling() -> None:
@@ -34,9 +41,24 @@ def test_an_alias_resolves_to_its_app_and_beats_names() -> None:
     assert resolve(resolver, "my editor") == ResolvedApp(CODE.app_id)
 
 
-def test_an_alias_to_an_app_that_is_not_installed_is_unknown() -> None:
-    resolver = AppResolver(APPS, {"my mail": AppId("thunderbird")})
-    assert resolve(resolver, "my mail") is AppResolutionFailure.UNKNOWN
+def test_an_alias_to_an_app_that_is_not_installed_is_unknown_even_if_a_name_matches() -> None:
+    resolver = AppResolver(APPS, {"terminal": AppId("kitty")})
+    assert resolver.resolve_exact(tokenize("terminal")) is AppResolutionFailure.UNKNOWN
+
+
+def test_exact_resolution_never_uses_similarity() -> None:
+    resolver = AppResolver(APPS)
+    assert resolver.resolve_exact(tokenize("firefox web browsr")) is AppResolutionFailure.UNKNOWN
+
+
+def test_fuzzy_resolution_spends_a_unit_per_name_and_a_character_per_exact_ratio() -> None:
+    resolver = AppResolver(APPS)
+    budget = WorkBudget(100)
+    assert resolver.resolve_fuzzy(tokenize("terminl"), budget) == ResolvedApp(TERMINAL.app_id)
+    names = 4
+    assert budget.left == 100 - names - len("terminal") - len("terminl")
+    with pytest.raises(WorkBudgetExceededError):
+        resolver.resolve_fuzzy(tokenize("terminl"), WorkBudget(names))
 
 
 def test_a_close_misspelling_resolves() -> None:
@@ -101,7 +123,7 @@ def test_aliases_with_the_same_words_for_the_same_app_are_merged() -> None:
 
 def test_too_many_apps_or_aliases_are_refused() -> None:
     apps = tuple(AppEntry(AppId(f"app{i}"), (f"app {i}",)) for i in range(MAX_APPS + 1))
-    with pytest.raises(ValueError, match="at most 2048 apps"):
+    with pytest.raises(ValueError, match="at most 1024 apps"):
         AppResolver(apps)
     aliases = {f"alias {i}": CODE.app_id for i in range(MAX_ALIASES + 1)}
     with pytest.raises(ValueError, match="at most 512 aliases"):
@@ -124,11 +146,11 @@ def test_unusable_app_names_and_aliases_are_refused(name: str, problem: str) -> 
         AppResolver(APPS, {name: CODE.app_id})
 
 
-def test_an_app_needs_one_to_eight_names() -> None:
-    with pytest.raises(ValueError, match="1 to 8 names"):
+def test_an_app_needs_one_to_four_names() -> None:
+    with pytest.raises(ValueError, match="1 to 4 names"):
         AppEntry(AppId("a"), ())
-    with pytest.raises(ValueError, match="1 to 8 names"):
-        AppEntry(AppId("a"), tuple(f"name {i}" for i in range(9)))
+    with pytest.raises(ValueError, match="1 to 4 names"):
+        AppEntry(AppId("a"), tuple(f"name {i}" for i in range(5)))
 
 
 def test_a_single_string_is_not_mistaken_for_several_names() -> None:

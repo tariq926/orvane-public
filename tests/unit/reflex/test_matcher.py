@@ -1,7 +1,7 @@
 import pytest
 from pydantic import JsonValue
 
-from orvane.reflex.apps import AppEntry, AppResolver
+from orvane.reflex.apps import MAX_APPS, AppEntry, AppResolver
 from orvane.reflex.catalog import (
     AppId,
     Cancel,
@@ -17,10 +17,23 @@ from orvane.reflex.catalog import (
     VolumeDown,
     VolumeUp,
 )
-from orvane.reflex.errors import GrammarError
-from orvane.reflex.matcher import MAX_PACKS, Reflex, ReflexMatch, Unmatched, UnmatchedReason
+from orvane.reflex.grammar import MAX_TEMPLATE_CHARS
+from orvane.reflex.matcher import (
+    MAX_PACKS,
+    PackRejection,
+    Reflex,
+    ReflexMatch,
+    Unmatched,
+    UnmatchedReason,
+)
 from orvane.reflex.normalize import MAX_UTTERANCE_CHARS
-from orvane.reflex.packs import BUILTIN_LANGUAGE, GrammarPack, bundled_packs, parse_pack
+from orvane.reflex.packs import (
+    BUILTIN_LANGUAGE,
+    MAX_TEMPLATES_PER_INTENT,
+    GrammarPack,
+    bundled_packs,
+    parse_pack,
+)
 
 FIREFOX = AppEntry(AppId("firefox"), ("Firefox Web Browser", "Firefox"))
 TERMINAL = AppEntry(AppId("org.gnome.Terminal"), ("Terminal",))
@@ -54,6 +67,8 @@ def english() -> Reflex:
         ("What's the time right now?", TellTime()),
         ("tell me the time", TellTime()),
         ("set the volume to 50%", SetVolume(Percent(50))),
+        ("set the volume to 50 %", SetVolume(Percent(50))),
+        ("volume \u0665\u0660", SetVolume(Percent(50))),
         ("set volume to 0 percent", SetVolume(Percent(0))),
         ("turn volume to 100", SetVolume(Percent(100))),
         ("volume 30", SetVolume(Percent(30))),
@@ -91,6 +106,8 @@ def test_a_match_names_the_languages_whose_phrases_matched(english: Reflex) -> N
         "please stop",
         "volume 101",
         "volume 1000",
+        "volume 5\u0660",
+        "volume 50.5",
         "set the volume to loud",
         "open spotify",
         "undo that that",
@@ -104,7 +121,38 @@ def test_anything_else_falls_through(english: Reflex, utterance: str) -> None:
 
 def test_an_over_long_utterance_falls_through(english: Reflex) -> None:
     assert english.match("stop " * MAX_UTTERANCE_CHARS) == Unmatched(UnmatchedReason.TOO_LONG)
-    assert english.match("stop " * 40) == Unmatched(UnmatchedReason.TOO_LONG)
+    assert english.match("volume " * 40) == Unmatched(UnmatchedReason.TOO_LONG)
+
+
+def test_utterances_needing_more_work_than_the_budget_fall_through() -> None:
+    groups = (MAX_TEMPLATE_CHARS - 2) // len("[a|a a] ")
+    heavy = " ".join(["[a|a a]"] * groups) + " b"
+    utterance = "a " * 30 + "b"
+    light = Reflex([pack({"undo": [heavy]})], APPS)
+    assert light.match(utterance) == ReflexMatch(Undo(), frozenset({"xx"}))
+    kinds = ("undo", "time.tell", "volume.up")
+    loaded = Reflex([pack({kind: [heavy] * MAX_TEMPLATES_PER_INTENT for kind in kinds})], APPS)
+    assert loaded.match(utterance) == Unmatched(UnmatchedReason.TOO_COMPLEX)
+    assert loaded.match("stop") == ReflexMatch(Stop(), frozenset({BUILTIN_LANGUAGE}))
+
+
+def test_fuzzy_app_matching_against_a_huge_catalog_falls_through_when_over_budget() -> None:
+    apps = AppResolver(
+        tuple(
+            AppEntry(AppId(f"a{i}"), tuple(f"visual studio code {i:04d}{k}" for k in "abcd"))
+            for i in range(MAX_APPS)
+        )
+    )
+    reflex = Reflex(bundled_packs(), apps)
+    assert reflex.match("open visual studio code") == Unmatched(UnmatchedReason.TOO_COMPLEX)
+
+
+def test_exact_app_evidence_outranks_similarity() -> None:
+    apps = AppResolver(
+        (AppEntry(AppId("notes"), ("Notes",)), AppEntry(AppId("notes-ap"), ("Notes Ap",)))
+    )
+    reflex = Reflex(bundled_packs(), apps)
+    assert reflex.match("open notes app") == ReflexMatch(OpenApp(AppId("notes")), frozenset({"en"}))
 
 
 def test_two_intents_for_one_utterance_are_ambiguous() -> None:
@@ -141,14 +189,29 @@ def test_packs_in_different_languages_are_matched_together() -> None:
     assert reflex.match("volume up") == ReflexMatch(VolumeUp(), frozenset({"en"}))
 
 
-def test_packs_sharing_a_language_are_refused() -> None:
-    with pytest.raises(GrammarError, match="share a language"):
-        Reflex([pack({"undo": ["undo"]}), pack({"undo": ["revert"]})], APPS)
-    with pytest.raises(GrammarError, match="share a language"):
-        Reflex([pack({"undo": ["undo"]}, BUILTIN_LANGUAGE)], APPS)
+def test_a_pack_repeating_a_language_is_left_out_and_reported() -> None:
+    reflex = Reflex(
+        [pack({"undo": ["undo"]}), pack({"undo": ["revert"]}), pack({"undo": ["x"]}, "und")],
+        APPS,
+    )
+    problem = "another pack already has this language"
+    assert reflex.rejected_packs == (
+        PackRejection("xx", problem),
+        PackRejection(BUILTIN_LANGUAGE, problem),
+    )
+    assert isinstance(reflex.match("undo"), ReflexMatch)
+    assert reflex.match("revert") == Unmatched(UnmatchedReason.NO_MATCH)
 
 
-def test_too_many_packs_are_refused() -> None:
-    packs = [pack({"undo": ["undo"]}, f"x{chr(97 + i)}") for i in range(MAX_PACKS + 1)]
-    with pytest.raises(GrammarError, match="at most 8 language packs"):
-        Reflex(packs, APPS)
+def test_packs_beyond_the_limit_are_left_out_and_reported() -> None:
+    packs = [pack({"undo": [f"undo{i}"]}, f"x{chr(97 + i)}") for i in range(MAX_PACKS + 1)]
+    reflex = Reflex(packs, APPS)
+    assert reflex.rejected_packs == (
+        PackRejection(f"x{chr(97 + MAX_PACKS)}", "at most 8 language packs can be loaded"),
+    )
+    assert isinstance(reflex.match(f"undo{MAX_PACKS - 1}"), ReflexMatch)
+    assert reflex.match(f"undo{MAX_PACKS}") == Unmatched(UnmatchedReason.NO_MATCH)
+
+
+def test_valid_packs_load_with_nothing_rejected(english: Reflex) -> None:
+    assert english.rejected_packs == ()

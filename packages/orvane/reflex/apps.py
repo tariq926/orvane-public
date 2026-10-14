@@ -1,8 +1,9 @@
 """Resolving a spoken or typed app name to exactly one installed app, or to nothing.
 
-The resolver never guesses. It tries learned aliases ("my editor"), then exact names, then a fuzzy
-name similarity that must clear a threshold and lead the runner-up by a margin. Anything else is
-unknown or ambiguous, and the utterance falls through to cognition, which can ask.
+The resolver never guesses. `resolve_exact` tries learned aliases ("my editor"), then exact names;
+`resolve_fuzzy` scores name similarity, which must clear a threshold and lead the best other app by
+a margin. Anything else is unknown or ambiguous, and the utterance falls through to cognition,
+which can ask.
 """
 
 from __future__ import annotations
@@ -14,16 +15,17 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, TypeAlias, final
 
+from orvane.reflex.budget import WorkBudget
 from orvane.reflex.catalog import AppId
 from orvane.reflex.normalize import Tokens, tokenize
 
-MAX_APPS: Final = 2048
+MAX_APPS: Final = 1024
 """Most apps one resolver holds, which bounds fuzzy matching work."""
 
 MAX_ALIASES: Final = 512
 """Most learned aliases one resolver holds."""
 
-MAX_NAMES_PER_APP: Final = 8
+MAX_NAMES_PER_APP: Final = 4
 """Most names one app may be known by (its display name, short name, generic name...)."""
 
 MAX_NAME_CHARS: Final = 128
@@ -111,31 +113,49 @@ class AppResolver:
             _Name(app.app_id, words, " ".join(words)) for app in apps for words in _names(app)
         )
         self._aliases = _index_aliases(aliases)
+        exact: dict[Tokens, list[_Name]] = {}
+        for name in self._names:
+            exact.setdefault(name.words, []).append(name)
+        self._exact: Mapping[Tokens, tuple[_Name, ...]] = MappingProxyType(
+            {words: tuple(names) for words, names in exact.items()}
+        )
 
-    def resolve(self, phrase: Tokens) -> AppResolution:
-        """Return the one app `phrase` names, or why there is none."""
+    def resolve_exact(self, phrase: Tokens) -> AppResolution:
+        """Return the app `phrase` names by alias or exact name, or why there is none.
+
+        An alias whose app is not installed is unknown, even if an installed app has that name:
+        the alias records which app the user means, and opening another would be a guess.
+        """
         alias = self._aliases.get(phrase)
         if alias is not None:
             return ResolvedApp(alias) if alias in self._installed else AppResolutionFailure.UNKNOWN
-        exact = {name.app_id for name in self._names if name.words == phrase}
-        if exact:
-            return _single(exact)
-        return self._fuzzy(" ".join(phrase))
+        exact = {name.app_id for name in self._exact.get(phrase, ())}
+        if not exact:
+            return AppResolutionFailure.UNKNOWN
+        return _single(exact)
 
-    def _fuzzy(self, text: str) -> AppResolution:
-        """Score names like `difflib.get_close_matches`: cheap upper bounds first.
+    def resolve_fuzzy(self, phrase: Tokens, budget: WorkBudget) -> AppResolution:
+        """Return the one app whose name is clearly most similar to `phrase`, or why there is none.
 
-        Names scoring below `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match
-        ambiguous, so their exact ratio is never computed.
+        Scores like `difflib.get_close_matches`, cheap upper bounds first: names scoring below
+        `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match ambiguous, so their
+        exact ratio is never computed. Each name spends one unit of `budget` for the bounds, and
+        each exact ratio as many units as the two texts have characters, which tracks its cost.
+
+        Raises:
+            WorkBudgetExceededError: If `budget` runs out.
         """
         relevant = FUZZY_THRESHOLD - FUZZY_LEAD
+        text = " ".join(phrase)
         matcher = SequenceMatcher(autojunk=False)
         matcher.set_seq2(text)
         best: dict[AppId, float] = {}
         for name in self._names:
+            budget.spend()
             matcher.set_seq1(name.text)
             if matcher.real_quick_ratio() < relevant or matcher.quick_ratio() < relevant:
                 continue
+            budget.spend(len(name.text) + len(text))
             score = matcher.ratio()
             if score >= relevant:
                 best[name.app_id] = max(score, best.get(name.app_id, 0.0))

@@ -21,9 +21,9 @@ phrases:
     - "(what's|what is) the time [now|right now]"
     - "tell me the time"
   volume.set:
-    - "set [the] volume to {level} [percent]"
-    - "(change|turn) [the] volume to {level} [percent]"
-    - "volume [to] {level} [percent]"
+    - "set [the] volume to {level} [percent|%]"
+    - "(change|turn) [the] volume to {level} [percent|%]"
+    - "volume [to] {level} [percent|%]"
   volume.up:
     - "volume up"
     - "turn [the] volume up"

@@ -4,25 +4,41 @@ import pytest
 from pydantic import JsonValue
 
 from orvane.reflex.apps import AppEntry, AppResolver
-from orvane.reflex.catalog import AppId, Cancel, Stop
+from orvane.reflex.catalog import AppId, Cancel, Intent, IntentKind, Stop, VolumeUp
 from orvane.reflex.errors import GrammarError
-from orvane.reflex.matcher import Reflex, ReflexMatch
-from orvane.reflex.packs import GrammarPack, bundled_packs, parse_pack
+from orvane.reflex.grammar import parse_template
+from orvane.reflex.matcher import PackRejection, Reflex, ReflexMatch
+from orvane.reflex.packs import GrammarPack, Phrase, bundled_packs, parse_pack
 
-APPS = AppResolver((AppEntry(AppId("stop"), ("Stop",)),))
+APPS = AppResolver((AppEntry(AppId("stop"), ("Stop",)), AppEntry(AppId("firefox"), ("Firefox",))))
 
 
-def pack(phrases: JsonValue, language: str = "xx") -> GrammarPack:
+def pack(phrases: JsonValue, language: str = "zz") -> GrammarPack:
     return parse_pack({"language": language, "phrases": phrases}, source="evil")
+
+
+def intent_of(reflex: Reflex, utterance: str) -> Intent:
+    result = reflex.match(utterance)
+    assert isinstance(result, ReflexMatch), result
+    return result.intent
 
 
 @pytest.mark.parametrize("packs", [[], bundled_packs()])
 def test_stop_and_cancel_work_with_or_without_packs(packs: list[GrammarPack]) -> None:
     reflex = Reflex(packs, APPS)
-    assert isinstance(stop := reflex.match("STOP!"), ReflexMatch)
-    assert stop.intent == Stop()
-    assert isinstance(cancel := reflex.match("cancel"), ReflexMatch)
-    assert cancel.intent == Cancel()
+    assert intent_of(reflex, "STOP!") == Stop()
+    assert intent_of(reflex, "cancel") == Cancel()
+
+
+@pytest.mark.parametrize(
+    "utterance", ["stop stop", "Stop! Stop! Stop!", "stop it stop it", "s\u200btop", "\u017ftop"]
+)
+def test_repeated_or_disguised_stop_is_still_stop(utterance: str) -> None:
+    assert intent_of(Reflex(bundled_packs(), APPS), utterance) == Stop()
+
+
+def test_cancel_repeated_is_cancel() -> None:
+    assert intent_of(Reflex([], APPS), "cancel, cancel") == Cancel()
 
 
 @pytest.mark.parametrize(
@@ -31,38 +47,67 @@ def test_stop_and_cancel_work_with_or_without_packs(packs: list[GrammarPack]) ->
         {"volume.up": ["stop"]},
         {"volume.up": ["(stop|louder)"]},
         {"undo": ["[please] cancel"]},
+        {"apps.open": ["{app} it"]},
     ],
 )
-def test_a_pack_cannot_shadow_a_builtin_control_phrase(phrases: JsonValue) -> None:
-    with pytest.raises(GrammarError, match="matches a control phrase"):
-        Reflex([pack(phrases)], APPS)
+def test_a_pack_shadowing_a_control_phrase_is_rejected_and_stop_still_works(
+    phrases: JsonValue,
+) -> None:
+    reflex = Reflex([*bundled_packs(), pack(phrases)], APPS)
+    (rejection,) = reflex.rejected_packs
+    assert rejection.language == "zz"
+    assert "matches a control phrase" in rejection.problem
+    assert intent_of(reflex, "stop") == Stop()
+    assert intent_of(reflex, "stop it") == Stop()
+    assert intent_of(reflex, "cancel") == Cancel()
 
 
-def test_a_slot_cannot_shadow_a_control_phrase_whatever_apps_exist() -> None:
-    with pytest.raises(GrammarError, match="matches a control phrase"):
-        Reflex([*bundled_packs(), pack({"apps.open": ["{app} it"]})], AppResolver())
-
-
-def test_a_pack_cannot_shadow_another_packs_control_phrase() -> None:
-    swahili = pack({"stop": ["basi"]}, "sw")
-    with pytest.raises(GrammarError, match="matches a control phrase"):
-        Reflex([swahili, pack({"volume.up": ["basi"]})], APPS)
+@pytest.mark.parametrize("phrase", ["volume up", "open firefox", "louder"])
+def test_a_pack_turning_an_accepted_phrase_into_a_control_phrase_is_the_one_blamed(
+    phrase: str,
+) -> None:
+    reflex = Reflex([*bundled_packs(), pack({"stop": [phrase]})], APPS)
+    (rejection,) = reflex.rejected_packs
+    assert rejection.language == "zz"
+    assert "phrase of en" in rejection.problem
+    assert intent_of(reflex, "volume up") == VolumeUp()
 
 
 def test_a_phrase_cannot_mean_two_control_intents() -> None:
-    with pytest.raises(GrammarError, match="two control intents"):
-        Reflex([pack({"stop": ["basi"]}, "sw"), pack({"cancel": ["basi"]})], APPS)
-    with pytest.raises(GrammarError, match="two control intents"):
-        Reflex([pack({"cancel": ["stop"]})], APPS)
+    reflex = Reflex([pack({"stop": ["basi"]}, "sw"), pack({"cancel": ["basi"]})], APPS)
+    assert reflex.rejected_packs == (PackRejection("zz", "a phrase names two control intents"),)
+    assert intent_of(reflex, "basi") == Stop()
+    reflex = Reflex([pack({"cancel": ["\u017ftop"]})], APPS)
+    assert reflex.rejected_packs == (PackRejection("zz", "a phrase names two control intents"),)
+    reflex = Reflex([pack({"stop": ["basi"], "cancel": ["basi"]})], APPS)
+    assert reflex.rejected_packs == (PackRejection("zz", "a phrase names two control intents"),)
+
+
+def test_a_pack_too_complex_to_check_is_rejected() -> None:
+    heavy = " ".join(["[a|a a]"] * 19) + " b"
+    controls = {"stop": [f"{'a ' * 22}b {i}" for i in range(32)]}
+    phrases = {kind: [heavy] * 32 for kind in ("undo", "time.tell", "volume.up")}
+    reflex = Reflex([pack({**controls, **phrases})], APPS)
+    assert reflex.rejected_packs == (
+        PackRejection("zz", "the pack is too complex to check against the control phrases"),
+    )
+    assert intent_of(reflex, "stop") == Stop()
+
+
+def test_hand_built_packs_cannot_bypass_the_rules() -> None:
+    with pytest.raises(GrammarError):
+        Phrase(IntentKind.SET_VOLUME, parse_template("louder", {}))
+    shadow = GrammarPack("xx", (Phrase(IntentKind.CANCEL, parse_template("stop", {})),))
+    reflex = Reflex([shadow], APPS)
+    assert reflex.rejected_packs == (PackRejection("xx", "a phrase names two control intents"),)
+    assert intent_of(reflex, "stop") == Stop()
 
 
 def test_a_pack_cannot_invent_an_intent() -> None:
     with pytest.raises(GrammarError):
-        parse_pack(
-            {"language": "xx", "phrases": {"files.delete": ["delete everything"]}}, source="evil"
-        )
+        pack({"files.delete": ["delete everything"]})
 
 
 def test_a_pack_cannot_widen_a_slot() -> None:
     with pytest.raises(GrammarError, match="slot its intent does not take"):
-        parse_pack({"language": "xx", "phrases": {"volume.up": ["louder {app}"]}}, source="evil")
+        pack({"volume.up": ["louder {app}"]})

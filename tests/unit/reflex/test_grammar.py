@@ -1,7 +1,8 @@
 import pytest
 
+from orvane.reflex.budget import UTTERANCE_BUDGET, WorkBudget
 from orvane.reflex.catalog import SlotType
-from orvane.reflex.errors import GrammarError
+from orvane.reflex.errors import GrammarError, WorkBudgetExceededError
 from orvane.reflex.grammar import (
     MAX_ALTERNATIVES,
     MAX_ELEMENTS,
@@ -15,8 +16,12 @@ LEVEL = {"level": SlotType.PERCENT}
 APP = {"app": SlotType.APP}
 
 
+def budget() -> WorkBudget:
+    return WorkBudget(UTTERANCE_BUDGET)
+
+
 def matches(template: str, utterance: str, slots: dict[str, SlotType] = NO_SLOTS) -> bool:
-    return bool(parse_template(template, slots).readings(tokenize(utterance)))
+    return bool(parse_template(template, slots).readings(tokenize(utterance), budget()))
 
 
 def test_words_match_normalised_tokens() -> None:
@@ -45,24 +50,28 @@ def test_a_choice_group_matches_exactly_one_alternative() -> None:
 
 def test_a_slot_captures_its_words() -> None:
     template = parse_template("set volume to {level} [percent]", LEVEL)
-    assert template.readings(tokenize("set volume to 50 percent")) == {(("level", ("50",)),)}
-    assert template.readings(tokenize("set volume to 50%")) == {(("level", ("50%",)),)}
-    assert template.readings(tokenize("set volume to fifty five")) == frozenset()
+    assert template.readings(tokenize("set volume to 50 percent"), budget()) == {
+        (("level", ("50",)),)
+    }
+    assert template.readings(tokenize("set volume to 50%"), budget()) == {(("level", ("50%",)),)}
+    assert template.readings(tokenize("set volume to fifty five"), budget()) == frozenset()
 
 
 def test_an_app_slot_spans_one_to_four_words_and_returns_every_reading() -> None:
     template = parse_template("open {app} [app]", APP)
-    assert template.readings(tokenize("open terminal app")) == {
+    assert template.readings(tokenize("open terminal app"), budget()) == {
         (("app", ("terminal",)),),
         (("app", ("terminal", "app")),),
     }
-    assert template.readings(tokenize("open a b c d")) == {(("app", ("a", "b", "c", "d")),)}
-    assert template.readings(tokenize("open a b c d e")) == frozenset()
+    assert template.readings(tokenize("open a b c d"), budget()) == {
+        (("app", ("a", "b", "c", "d")),)
+    }
+    assert template.readings(tokenize("open a b c d e"), budget()) == frozenset()
 
 
 def test_identical_readings_from_different_paths_are_merged() -> None:
     template = parse_template("mute [the] [the]", NO_SLOTS)
-    assert template.readings(tokenize("mute the")) == {()}
+    assert template.readings(tokenize("mute the"), budget()) == {()}
 
 
 def test_plain_templates_are_only_words() -> None:
@@ -71,10 +80,34 @@ def test_plain_templates_are_only_words() -> None:
     assert not parse_template("open {app}", APP).is_plain
 
 
-def test_a_template_that_would_be_exponential_without_memoisation_is_fast() -> None:
+def test_matching_work_is_bounded_by_elements_tokens_and_alternatives() -> None:
+    """Without memoisation this template takes about 3**19 steps (it does not finish in 10 s)."""
     groups = (MAX_TEMPLATE_CHARS - 2) // len("[a|a a] ")
     template = parse_template(" ".join(["[a|a a]"] * groups) + " b", NO_SLOTS)
-    assert template.readings(tokenize(" ".join(["a"] * (MAX_TOKENS - 1)))) == frozenset()
+    tokens = tokenize(" ".join(["a"] * (MAX_TOKENS - 1)))
+    work = budget()
+    assert template.readings(tokens, work) == frozenset()
+    states = (groups + 2) * (len(tokens) + 1)
+    assert UTTERANCE_BUDGET - work.left <= states * (1 + 2)
+
+
+def test_matching_stops_when_the_budget_runs_out() -> None:
+    template = parse_template("open {app} [app]", APP)
+    with pytest.raises(WorkBudgetExceededError):
+        template.readings(tokenize("open a b c"), WorkBudget(3))
+
+
+def test_a_template_reports_its_slots_and_required_words() -> None:
+    template = parse_template("(set|change) volume to {level} [percent]", LEVEL)
+    assert dict(template.slots) == LEVEL
+    assert template.required_words == {"volume", "to"}
+    assert dict(parse_template("stop it", NO_SLOTS).slots) == {}
+
+
+def test_only_a_plain_template_has_words() -> None:
+    assert parse_template("Stop it!", NO_SLOTS).words == ("stop", "it")
+    with pytest.raises(ValueError, match="only plain templates"):
+        _ = parse_template("stop [it]", NO_SLOTS).words
 
 
 @pytest.mark.parametrize(

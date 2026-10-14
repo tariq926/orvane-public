@@ -18,16 +18,23 @@ OS directly.
 - **Meaning lives in code.** `orvane.reflex.catalog` defines every intent and the type of each
   slot. A pack maps phrase templates to those intents and cannot add an intent, change a slot's
   type, or widen what a slot accepts.
-- **Templates, not regular expressions.** Pack authors write a small template language (words,
-  optional and choice groups, slots) that Orvane parses and matches with memoisation, so work is
-  bounded whatever a pack contains.
+- **Templates, not regular expressions; counted work.** Pack authors write a small template
+  language (words, optional and choice groups, slots) that Orvane parses and matches with
+  memoisation. Every unit of matching work, including fuzzy app-name comparison, is charged to a
+  per-utterance budget; exhausting it declines the utterance (`TOO_COMPLEX`), so latency is
+  bounded whatever packs or app lists hold.
 - **Decline rather than guess.** If any two readings of an utterance disagree (two intents, two
   slot readings, or an app name close to two apps), the result is `AMBIGUOUS` and the utterance
   falls through to cognition, which can ask.
 - **The safety net is built in and exact.** "stop" and "cancel" are compiled into code under the
   language tag `und`. Pack control phrases must be plain words, so every other template can be
-  checked against them exactly: a pack whose phrase could match a control phrase is refused, as is
-  one phrase naming both control intents.
+  checked against them exactly, and control phrases (and their whole repetitions) are matched
+  first from a table. `Phrase` and `GrammarPack` enforce these rules when constructed.
+- **A bad pack is left out, never fatal.** Packs load one at a time against the built-in pack and
+  the packs already accepted. A pack whose phrase could match a control phrase, whose control
+  phrase an accepted phrase matches, that names both control intents with one phrase, repeats a
+  language, exceeds the limit or is too complex to check is rejected and reported, blaming the
+  pack that introduced the conflict. Trusted packs are listed first, so they win.
 
 ## Consequences
 

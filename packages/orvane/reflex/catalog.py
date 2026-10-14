@@ -69,8 +69,8 @@ class Percent:
     value: int
 
     def __post_init__(self) -> None:
-        """Refuse values outside 0 to 100, and booleans."""
-        if isinstance(self.value, bool) or not 0 <= self.value <= MAX_PERCENT:
+        """Refuse anything but an `int` from 0 to 100 (booleans and floats included)."""
+        if type(self.value) is not int or not 0 <= self.value <= MAX_PERCENT:
             raise ValueError(f"percentages must be whole numbers from 0 to {MAX_PERCENT}")
 
 

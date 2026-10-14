@@ -8,15 +8,18 @@ regular expression can take exponential time. A template is a sequence of
 - `{slot}`, capturing a slot of the phrased intent.
 
 Groups do not nest and cannot hold slots. Matching is memoised on (element, position), so its work
-is bounded by elements x tokens x slot width, whatever the template.
+is bounded by elements x tokens x alternatives, whatever the template, and every unit of it is
+charged to a `WorkBudget`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final, TypeAlias, final
 
+from orvane.reflex.budget import WorkBudget
 from orvane.reflex.catalog import SLOT_WIDTHS, SlotType
 from orvane.reflex.errors import GrammarError
 from orvane.reflex.normalize import Tokens, tokenize
@@ -54,8 +57,12 @@ class _Group:
 @dataclass(frozen=True, slots=True)
 class _Slot:
     name: str
-    min_width: int
-    max_width: int
+    slot_type: SlotType
+
+    @property
+    def widths(self) -> range:
+        low, high = SLOT_WIDTHS[self.slot_type]
+        return range(low, high + 1)
 
 
 _Element: TypeAlias = _Word | _Group | _Slot
@@ -69,13 +76,44 @@ class Template:
     _elements: tuple[_Element, ...]
 
     @property
+    def slots(self) -> Mapping[str, SlotType]:
+        """The slots the template captures, by name."""
+        return MappingProxyType(
+            {
+                element.name: element.slot_type
+                for element in self._elements
+                if isinstance(element, _Slot)
+            }
+        )
+
+    @property
     def is_plain(self) -> bool:
         """Whether the template is only words, with no groups or slots."""
         return all(isinstance(element, _Word) for element in self._elements)
 
-    def readings(self, tokens: Tokens) -> frozenset[Reading]:
-        """Return every distinct way the template matches all of `tokens`; empty if none."""
-        return _Matcher(self._elements, tokens).readings()
+    @property
+    def words(self) -> Tokens:
+        """The words of a plain template.
+
+        Raises:
+            ValueError: If the template has groups or slots.
+        """
+        if not self.is_plain:
+            raise ValueError("only plain templates are just words")
+        return tuple(element.token for element in self._elements if isinstance(element, _Word))
+
+    @property
+    def required_words(self) -> frozenset[str]:
+        """Words every matching utterance contains; a cheap filter before matching."""
+        return frozenset(element.token for element in self._elements if isinstance(element, _Word))
+
+    def readings(self, tokens: Tokens, budget: WorkBudget) -> frozenset[Reading]:
+        """Return every distinct way the template matches all of `tokens`; empty if none.
+
+        Raises:
+            WorkBudgetExceededError: If matching needs more work than `budget` has left.
+        """
+        return _Matcher(self._elements, tokens, budget).readings()
 
 
 def parse_template(text: str, slots: Mapping[str, SlotType]) -> Template:
@@ -163,16 +201,17 @@ class _Parser:
         if name in self._used:
             raise GrammarError("template uses a slot twice")
         self._used.add(name)
-        self._elements.append(_Slot(name, *SLOT_WIDTHS[slot_type]))
+        self._elements.append(_Slot(name, slot_type))
         return end + 1
 
 
 class _Matcher:
     """Memoised matching of one template against one token list."""
 
-    def __init__(self, elements: tuple[_Element, ...], tokens: Tokens) -> None:
+    def __init__(self, elements: tuple[_Element, ...], tokens: Tokens, budget: WorkBudget) -> None:
         self._elements = elements
         self._tokens = tokens
+        self._budget = budget
         self._memo: dict[tuple[int, int], frozenset[Reading]] = {}
 
     def readings(self) -> frozenset[Reading]:
@@ -188,6 +227,7 @@ class _Matcher:
         return known
 
     def _compute(self, index: int, position: int) -> frozenset[Reading]:
+        self._budget.spend()
         if index == len(self._elements):
             return frozenset({()}) if position == len(self._tokens) else frozenset()
         element = self._elements[index]
@@ -196,6 +236,7 @@ class _Matcher:
                 return self._from(index + 1, position + 1)
             return frozenset()
         if isinstance(element, _Group):
+            self._budget.spend(len(element.alternatives))
             found: set[Reading] = set()
             if element.optional:
                 found |= self._from(index + 1, position)
@@ -208,7 +249,8 @@ class _Matcher:
 
     def _slot(self, slot: _Slot, index: int, position: int) -> frozenset[Reading]:
         found: set[Reading] = set()
-        for width in range(slot.min_width, slot.max_width + 1):
+        for width in slot.widths:
+            self._budget.spend()
             end = position + width
             if end > len(self._tokens):
                 break

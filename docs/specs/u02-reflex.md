@@ -17,85 +17,115 @@ up, volume down, mute, unmute, open an app.
   two slot readings, two apps), the reflex layer declines with `AMBIGUOUS` instead of picking one.
   It never guesses an app: a name must resolve to exactly one known app or alias.
 - **Safety net.** "stop" and "cancel" are built into code for every language. They work even if
-  no language pack loads, and no pack can remove them or reuse their phrases for another intent.
-  The panic phrase (Phase 3) joins them.
+  no language pack loads, and no pack can shadow them or give one phrase both meanings. An
+  utterance that is a control phrase, or one control phrase repeated ("stop stop", "Stop! Stop!"),
+  is that control intent. The panic phrase (Phase 3) joins them.
 - **Language packs supply phrasings only.** A pack maps phrase templates to intents defined in
   code. What an intent means, and the type of each slot, is fixed in code, so a pack cannot turn
   "volume up" into a file move or widen a slot. Phrases from all loaded packs are matched
   together, which supports code-switching; conflicting matches are `AMBIGUOUS`.
+- **A bad pack is left out, not fatal.** Packs are checked one at a time, in the order given,
+  against the built-in pack and the packs accepted before them. A pack that would break the
+  safety net, repeats a language, exceeds the pack limit or is too complex to check is rejected
+  and reported (`Reflex.rejected_packs`), and the pack that introduced the conflict is the one
+  blamed. The built-in control phrases always load.
 
 ## Contract
 
-- Not a tool and holds no capability. Produces `ReflexMatch(intent, language)` or
-  `Unmatched(reason)`; never raises for user input.
+- Not a tool and holds no capability. `Reflex.match(utterance)` returns `ReflexMatch(intent,
+  languages)` or `Unmatched(reason)` with reason `NO_MATCH`, `AMBIGUOUS`, `TOO_LONG` or
+  `TOO_COMPLEX`; it never raises for user input.
 - Input text is the user's own; it is never put into a privileged prompt by this layer.
-- Latency: bounded work per utterance (below), well under the 100 ms budget on the floor tier.
+- Latency: every unit of matching work is charged to a per-utterance budget (below), which caps
+  the worst case at tens of milliseconds on one core whatever the packs or app list hold.
 
 ## Design
 
 | Module | Responsibility |
 |--------|----------------|
-| `orvane.reflex.normalize` | `normalize(text) -> Tokens \| None`: NFKC, casefold, drop apostrophes, other punctuation to spaces, bounded length |
-| `orvane.reflex.intents` | `IntentKind`, slot signatures, intent value types (`Stop`, `SetVolume`, `OpenApp`, ...) |
-| `orvane.reflex.grammar` | Template language: parse, compile, match into slot readings |
-| `orvane.reflex.apps` | `AppEntry` (an id and up to 8 names), `AppResolver` snapshot (aliases, then exact, then fuzzy with a margin) |
-| `orvane.reflex.packs` | `GrammarPack` loaded from YAML through `orvane.common.documents`; built-in control phrases |
-| `orvane.reflex.matcher` | `Reflex.match(utterance) -> ReflexMatch \| Unmatched` |
+| `orvane.reflex.normalize` | `normalize(text) -> Tokens` (raises `UtteranceTooLongError`), `tokenize`: drop apostrophes and invisible format characters, case-fold and NFKC until stable, other punctuation to spaces, drop marks stranded at a word's start |
+| `orvane.reflex.catalog` | `IntentKind`, slot signatures, intent value types (`Stop`, `SetVolume`, `OpenApp`, ...), `build_intent` |
+| `orvane.reflex.grammar` | Template language: `parse_template`, `Template.readings(tokens, budget)` |
+| `orvane.reflex.budget` | `WorkBudget`, `UTTERANCE_BUDGET` |
+| `orvane.reflex.apps` | `AppEntry` (an id and up to 4 names), `AppResolver` snapshot: `resolve_exact` (aliases, names), `resolve_fuzzy` |
+| `orvane.reflex.packs` | `Phrase`, `GrammarPack` (validated when built), `parse_pack`, `load_pack`, `packs_in`, `bundled_packs`; built-in control phrases |
+| `orvane.reflex.matcher` | `Reflex`, `ReflexMatch`, `Unmatched`, `PackRejection` |
 | `orvane/reflex/intents/en.yaml` | English pack |
 
 **Template language.** Written by pack authors, parsed by Orvane; never a regular expression, so
 a pack cannot cause catastrophic backtracking.
 
 - `word` matches one normalised token; `[a|b c]` optionally matches one alternative; `(a|b c)`
-  matches exactly one alternative; `{slot}` captures a slot. Groups do not nest.
-- Slots and their types come from the intent: `level` is a whole percent `0`..`100` (`50` or
-  `50%`), `app` is one to four tokens resolved by `AppResolver`.
-- A template must use exactly the slots its intent declares, each once.
+  matches exactly one alternative; `{slot}` captures a slot. Groups do not nest and cannot hold
+  slots. A template needs at least one required word, and holds at most 24 elements (fewer than
+  the 32 words an utterance may have, so every plain phrase can be said).
+- Slots and their types come from the intent: `level` is a whole percent `0`..`100` in the digits
+  of one script (`50`, `50%`), `app` is one to four words resolved by `AppResolver`.
+- A template must use exactly the slots its intent declares, each once; `Phrase` re-checks this
+  however it is built, and requires control phrases to be plain words.
 
-**Matching.** Each template is matched over the token list with memoised positions, so work is
-bounded by templates × tokens × slot width. Every distinct complete reading is resolved to an
-intent; one distinct intent across all templates and packs is a match, more is `AMBIGUOUS`, none is
-`NO_MATCH`. A slot whose words cannot fill it (`101`, an unknown app) drops that reading; an app
-name that fits several apps makes the utterance `AMBIGUOUS`. Utterances longer than 256
-characters or 32 tokens are `TOO_LONG` (not commands).
+**Matching.**
 
-**App resolution.** Each app has an id and up to eight names (display name, short name, generic
-name), so "firefox" finds "Firefox Web Browser" when the platform lists both. Order: learned
-aliases (exact phrase, e.g. "my editor"), then any exact name, then fuzzy name similarity
-(`difflib` ratio, deterministic) of at least 0.85 with a lead of at least 0.1 over the best
-*other* app. Names scoring below 0.75 cannot affect the outcome and are skipped with difflib's
-cheap upper bounds. The resolver is an immutable snapshot of at most 2,048 apps and 512 aliases;
-the platform layer rebuilds it when apps or aliases change.
+1. Normalise; more than 1,024 characters (checked first) or 32 words is `TOO_LONG`.
+2. Control phrases are looked up exactly in a table, including whole repetitions of one phrase.
+   This shortcut is exact because no other template may match a control phrase.
+3. Every other template whose required words all occur in the utterance is matched with
+   memoised positions, so its work is bounded by elements x tokens x alternatives.
+4. App slots resolve by exact evidence (alias or name) if any captured span has it, otherwise by
+   fuzzy similarity; exact evidence outranks resemblance.
+5. One distinct intent across all readings is a match; more, or any ambiguous app, is
+   `AMBIGUOUS`; none is `NO_MATCH`. A slot whose words cannot fill it (`101`, an unknown app)
+   drops that reading.
 
-**Measured** (2,003 apps, English pack, one core): words-only commands about 0.1 ms; app names
-that need fuzzy matching up to about 16 ms.
+Every template state, group alternative, slot width and app name compared spends one unit of a
+50,000-unit budget; each exact similarity ratio spends as many units as its two texts have
+characters, which tracks its cost. Exhausting the budget is `TOO_COMPLEX`. Pack conflict checks
+have their own 200,000-unit budget per pack.
+
+**App resolution.** Each app has an id and up to four names (display name, short name, generic
+name), so "firefox" finds "Firefox Web Browser" when the platform lists both. Exact resolution
+tries learned aliases (an alias to an uninstalled app is unknown, never redirected to a
+same-named app), then names. Fuzzy resolution needs a `difflib` ratio (deterministic) of at least
+0.85 with a lead of at least 0.1 over the best *other* app; names that cannot reach 0.75 are
+skipped with difflib's cheap upper bounds. The resolver is an immutable snapshot of at most 1,024
+apps and 512 aliases; the platform layer rebuilds it when apps or aliases change.
+
+**Measured** (one core, this development machine): commands without app names about 0.1 ms; an
+exhausted utterance budget about 40 ms; app names in a 300-app catalog a few milliseconds.
 
 ## Threat questions (sdlc 6.2)
 
 1. **Untrusted input:** language packs (community-contributed in Section 20). They are loaded with
    the strict document loader, bounded in size and count, can only phrase intents defined in
-   code, cannot use regular expressions, and cannot shadow stop or cancel. The utterance itself is
-   bounded before any matching.
+   code, cannot use regular expressions, cannot shadow stop or cancel, and a bad pack is left out
+   without disabling the others. The utterance itself is bounded before any matching, and all
+   matching work is budgeted.
 2. **New sinks:** none. The layer returns values; acting is downstream.
 3. **Worst hijacked action:** a malicious pack phrasing "volume up" as `open {app}`; the user sees
    an app proposal that still goes through policy, and the pack review (Section 20) catches it.
-   A pack cannot make stop or cancel do anything else.
+   A pack cannot make stop or cancel do anything else, nor stop them from working.
 4. **Data leaving the machine:** none.
 5. **Undo / forgetting:** not applicable; the layer stores nothing.
 
 ## Proof
 
-- Normalisation: case, width and accent-composition variants agree; apostrophes and punctuation
-  are handled; over-long input is refused before tokenising work.
-- Templates: each construct parses; malformed templates (unbalanced or nested groups, empty
-  alternatives, unknown or repeated slots, missing slots, slot inside a group) are refused
-  without quoting the pack.
-- Matching: every English phrase in the pack matches its intent; optional and alternative groups;
-  percent bounds; two slot readings or two intents are `AMBIGUOUS`; trailing words are
-  `NO_MATCH`.
-- Apps: alias beats name; exact name; fuzzy within threshold; close runner-up is unresolved;
-  unknown app falls through.
-- Safety net: stop and cancel match with no pack loaded; a pack that reuses a control phrase or
-  targets an unknown intent is refused.
-- Bounds: a template that takes exponential time without memoisation (19 groups over 31
-  tokens) finishes at once; with memoisation disabled it does not finish in 10 seconds.
+- Normalisation: case, width, compatibility and accent-composition variants agree; apostrophes,
+  invisible format characters and stranded marks are handled; over-long input is refused before
+  tokenising; idempotent for every BMP code point in several contexts and under a property test.
+- Templates: each construct parses; slots and required words are reported; malformed templates
+  (unbalanced or nested groups, empty alternatives, unknown, repeated or missing slots, slot
+  inside a group, no required word, over-size) are refused without quoting the pack.
+- Packs: errors name source and location, never pack text, and are unchained; non-JSON input is
+  refused cleanly; language tags are case-insensitive; `Phrase` and `GrammarPack` refuse invalid
+  contents however they are built; file names must match languages.
+- Matching: every English phrase matches its intent; percent bounds and scripts; two slot
+  readings or two intents are `AMBIGUOUS`; exact app evidence outranks similarity; trailing words
+  are `NO_MATCH`; bad packs are reported and left out.
+- Apps: alias beats name; alias to an uninstalled app is unknown; exact name; any of an app's
+  names; fuzzy within threshold; close runner-up is ambiguous; budget charged per name and ratio.
+- Safety net: stop and cancel match with no pack; repeated and disguised stop is stop; a pack that
+  shadows a control phrase, gives a phrase two control meanings or turns an accepted phrase into
+  a control phrase is rejected, the right pack is blamed, and stop still works.
+- Bounds: matching work for a template that is exponential without memoisation is counted and
+  stays within states x alternatives; hostile packs and huge app catalogs exhaust the budget and
+  fall through as `TOO_COMPLEX` while stop still matches.

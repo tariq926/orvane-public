@@ -15,3 +15,7 @@ class GrammarError(ReflexError):
 
 class UtteranceTooLongError(ReflexError):
     """An utterance is longer than any command the reflex layer recognises."""
+
+
+class WorkBudgetExceededError(ReflexError):
+    """Matching needed more work than its budget allows."""
