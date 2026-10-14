@@ -16,3 +16,13 @@
   `ReplayTape` replays recorded `model.call` events and reports the first divergence by index
   only. The Ledger gains `forget_generation`, `time_until_next_expiry` and commit listeners with
   their own lock. Spec `docs/specs/u01-bus-projections-replay.md`.
+- U19 data model (`orvane.kernel`): `RiskTier` (0 Observe to 4 Forbidden), `Reversibility` (R0 to
+  R3) and `ActionSafety`, which rejects declarations that contradict the tier definitions;
+  undeclared actions default to tier 2 and R3. An `EventRegistry` of `EventSpec`s (payload, meta
+  and undo schemas, allowed data classes and actors, reserved status) is enforced by the Ledger on
+  every append: Secret refused first, unknown types, actors, data classes, oversized or
+  unencodable parts and schema mismatches refused with content-free errors, and events a schema
+  accepts only by rewriting refused. Metadata schemas that could hold free text are refused when
+  declared, because plaintext meta can never be shredded. Kernel events get typed schemas
+  (`RedactionMeta`, `ModelCall`) pinned by golden fixtures. `Ledger` now requires `registry=`.
+  Spec `docs/specs/u19-data-model.md`; ADR 0004.

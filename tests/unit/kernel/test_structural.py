@@ -318,7 +318,7 @@ def test_serializers_are_allowed_because_they_cannot_widen_validation():
 
 
 def test_specs_explain_that_validators_which_skip_the_schema_are_refused():
-    with pytest.raises(ValueError, match="function-wrap validator"):
+    with pytest.raises(ValueError, match="validator of kind function-wrap"):
         EventSpec(
             event_type="note.created",
             payload=Empty,

@@ -99,8 +99,9 @@ class EventSpec(Generic[P_co]):
             return
         if location.startswith(VALIDATOR_LOCATION_PREFIX):
             raise ValueError(
-                f"{self.event_type} meta uses a {location.removeprefix(VALIDATOR_LOCATION_PREFIX)} "
-                "validator, which can accept values without checking them; meta is never encrypted"
+                f"{self.event_type} meta uses a validator of kind "
+                f"{location.removeprefix(VALIDATOR_LOCATION_PREFIX)}, which can accept values "
+                "without checking them; meta is never encrypted"
             )
         raise ValueError(
             f"{self.event_type} meta could hold free text at {location}; "
