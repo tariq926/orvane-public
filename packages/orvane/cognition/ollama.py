@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from typing import Final, Literal, NoReturn
+from typing import Final, Literal, NoReturn, final
 
 import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue
@@ -113,6 +113,7 @@ def _wire_tool(tool: ToolSpec) -> dict[str, JsonValue]:
     }
 
 
+@final
 class OllamaHttpClient(httpx.AsyncClient):
     """The runtime's HTTP client: guarded, with no proxies from the environment and no redirects.
 
@@ -143,23 +144,32 @@ class OllamaHttpClient(httpx.AsyncClient):
             timeout=timeout,
             trust_env=False,
             follow_redirects=False,
-            transport=_GuardedTransport(network, guard),
+            transport=_GuardedTransport(network, guard, origin=settings.origin),
         )
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):
-    """Verifies the runtime guard before handing each request to the network."""
+    """Sends only to the runtime the guard checks, and only after the guard accepts it."""
 
-    def __init__(self, inner: httpx.AsyncBaseTransport, guard: RuntimeGuard) -> None:
+    def __init__(
+        self, inner: httpx.AsyncBaseTransport, guard: RuntimeGuard, *, origin: tuple[str, str, int]
+    ) -> None:
         self._inner = inner
         self._guard = guard
+        self._origin = origin
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        if (url.scheme, url.host, url.port or _HTTP_PORT) != self._origin:
+            raise ModelProtocolError("requests may only go to the configured model runtime")
         await self._guard.verify()
         return await self._inner.handle_async_request(request)
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+
+_HTTP_PORT: Final = 80
 
 
 class OllamaBackend:

@@ -196,6 +196,33 @@ async def test_every_request_through_the_http_client_is_guarded():
     assert_unchained(caught.value)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:9999/api/tags",
+        "http://127.0.0.2:11434/api/tags",
+        "https://127.0.0.1:11434/api/tags",
+        "http://[::1]:11434/api/tags",
+    ],
+)
+async def test_the_client_sends_only_to_the_runtime_the_guard_checks(url):
+    seen: list[httpx.Request] = []
+    guard = FakeRuntimeGuard()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    async with OllamaHttpClient(
+        SETTINGS, guard=guard, transport=httpx.MockTransport(handler)
+    ) as client:
+        with pytest.raises(ModelProtocolError, match="only go to the configured model runtime"):
+            await client.get(url)
+        await client.get("/api/tags")
+    assert [request.url.path for request in seen] == ["/api/tags"]
+    assert guard.checks == 1
+
+
 async def test_the_backend_refuses_an_unguarded_client():
     async with httpx.AsyncClient(base_url="http://127.0.0.1:11434") as unguarded:
         with pytest.raises(TypeError, match="guarded"):

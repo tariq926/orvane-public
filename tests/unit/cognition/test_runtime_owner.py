@@ -158,5 +158,7 @@ def test_settings_expose_the_address_and_port_they_connect_to():
     assert (SETTINGS.address, SETTINGS.port) == (LOOPBACK, PORT)
     ipv6 = SETTINGS.model_copy(update={"base_url": "http://[::1]:8080"})
     assert (ipv6.address, ipv6.port) == (IPv6Address("::1"), 8080)
+    assert ipv6.origin == ("http", "::1", 8080)
+    assert SETTINGS.origin == ("http", "127.0.0.1", PORT)
     default_port = SETTINGS.model_copy(update={"base_url": "http://127.0.0.1"})
     assert default_port.port == 80

@@ -144,6 +144,11 @@ class OllamaSettings(BaseModel):
         """The port the runtime is reached at; HTTP's default if the URL names none."""
         return httpx.URL(self.base_url).port or _HTTP_PORT
 
+    @property
+    def origin(self) -> tuple[str, str, int]:
+        """The scheme, host and port every request to the runtime must go to."""
+        return ("http", httpx.URL(self.base_url).host, self.port)
+
 
 class TierSettings(BaseModel):
     """How one enabled tier calls its model.

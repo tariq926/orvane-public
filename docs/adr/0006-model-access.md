@@ -54,7 +54,7 @@ and httpx, our HTTP client, honours proxy environment variables by default.
   local users: if Ollama is not running, any local user could bind its port and receive every
   prompt. `OllamaBackend` accepts only an `OllamaHttpClient`, which cannot be built without a
   guard and runs it in its transport before every request, so no request reaches the runtime
-  unchecked. The guard reads the kernel's socket tables
+  unchecked; the transport also refuses any request to another scheme, host or port. The guard reads the kernel's socket tables
   (`/proc/net/tcp`, `/proc/net/tcp6`) and requires every socket that could accept the connection
   to be owned by the user running Orvane or an account in `backend.trusted_users` (`ollama` for
   the packaged service; remove it if you run `ollama serve` yourself). IPv4-mapped addresses
