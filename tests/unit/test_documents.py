@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from orvane.common import documents
 from orvane.common.documents import (
     MAX_DEPTH,
     MAX_DOCUMENT_CHARS,
@@ -339,3 +340,16 @@ def test_fifos_are_refused_without_blocking(tmp_path):
     os.mkfifo(path)
     with pytest.raises(DocumentError, match=r"^pipe\.yaml: not a regular file$"):
         read_document(path)
+
+
+def test_read_failures_are_reported_by_name(tmp_path, monkeypatch):
+    path = tmp_path / "flaky.yaml"
+    path.write_text("a: 1\n", encoding="utf-8")
+
+    def failing_read(fd: int, size: int) -> bytes:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(documents.os, "read", failing_read)
+    with pytest.raises(DocumentError, match=r"^flaky\.yaml: cannot be read$") as caught:
+        read_document(path)
+    assert caught.value.__suppress_context__
