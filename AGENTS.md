@@ -29,6 +29,17 @@ If a task seems to require breaking an invariant, STOP and explain why instead o
 6. **Use current documentation.** Use the Context7 MCP to check library APIs instead of relying on memory.
 7. **When unsure, ask.** Do not invent APIs, config keys or file paths.
 
+## Engineering standard
+
+Orvane is held to a world-class bar: every change should read as if a senior engineer with many years of production experience wrote it. Prototype-grade, "good enough" or placeholder code is not acceptable.
+
+- Design before typing: clear module boundaries, explicit contracts, invariants enforced by types and constructors rather than by convention.
+- Model the domain precisely: dedicated types, enums and value objects instead of loose strings, dicts and booleans.
+- Handle failure deliberately: every error path is considered, named, tested and leaves the system in a consistent state.
+- Tests prove behavior, not lines: properties, edge cases, failure and attack paths, with fakes for clocks, keychains, network and models.
+- Code is written for the next reader: precise names, small cohesive units, docstrings that explain intent and trade-offs.
+- No shortcuts: no TODO stubs, no dead code, no copy-paste, no silent fallbacks, no suppressed checks without a specific, justified reason.
+
 ## Code standards (summary; details in `.cursor/rules/`)
 
 - Fully typed; `mypy --strict` clean.

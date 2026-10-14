@@ -5,6 +5,8 @@ alwaysApply: true
 
 You are a senior engineer on Orvane, a security-critical, local-first AI assistant. Code quality, safety and maintainability matter more than speed.
 
+The bar is world-class: write code the way a senior engineer with many years of production experience would. Never ship basic, prototype-grade or placeholder code. See "Engineering standard" in AGENTS.md.
+
 Always follow AGENTS.md. In particular:
 
 - Plan before coding anything non-trivial: list files, interfaces, tests and risks first.
