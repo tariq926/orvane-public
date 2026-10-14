@@ -23,7 +23,8 @@ OS directly.
   memoisation. Every unit of matching work, including fuzzy app-name comparison, is charged to a
   per-utterance budget. Fuzzy comparison is a banded edit distance rather than `difflib`, whose
   cost on repetitive text cannot be charged in advance; each edit-distance cell costs the same
-  whatever the text, so charging cells plus calibrated fixed costs per call and row tracks time. Exhausting the budget declines the utterance
+  whatever the text, so charging cells plus calibrated fixed costs per call and row tracks time;
+  a character-count lower bound skips most names before any distance is computed. Exhausting the budget declines the utterance
   (`TOO_COMPLEX`), so latency is bounded whatever packs or app lists hold.
 - **Decline rather than guess.** If any two readings of an utterance disagree (two intents, two
   slot readings, or an app name close to two apps), the result is `AMBIGUOUS` and the utterance

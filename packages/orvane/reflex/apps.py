@@ -18,7 +18,11 @@ from typing import Final, TypeAlias, final
 from orvane.reflex.budget import WorkBudget
 from orvane.reflex.catalog import AppId
 from orvane.reflex.normalize import Tokens, tokenize
-from orvane.reflex.similarity import bounded_edit_distance
+from orvane.reflex.similarity import (
+    CharacterCounts,
+    bounded_edit_distance,
+    edit_distance_lower_bound,
+)
 
 MAX_APPS: Final = 256
 """Most apps one resolver holds; with `MAX_NAMES_PER_APP`, sized so an utterance can fuzzily
@@ -90,6 +94,12 @@ class _Name:
     app_id: AppId
     words: Tokens
     text: str
+    characters: CharacterCounts
+
+    @classmethod
+    def of(cls, app_id: AppId, words: Tokens) -> _Name:
+        text = " ".join(words)
+        return cls(app_id, words, text, CharacterCounts.of(text))
 
 
 @final
@@ -119,9 +129,7 @@ class AppResolver:
         if len({app.app_id for app in apps}) != len(apps):
             raise ValueError("app ids must be unique")
         self._installed = frozenset(app.app_id for app in apps)
-        self._names = tuple(
-            _Name(app.app_id, words, " ".join(words)) for app in apps for words in _names(app)
-        )
+        self._names = tuple(_Name.of(app.app_id, words) for app in apps for words in _names(app))
         self._aliases = _index_aliases(aliases)
         exact: dict[Tokens, list[_Name]] = {}
         for name in self._names:
@@ -155,13 +163,15 @@ class AppResolver:
 
         Similarity is `1 - distance / longer length`, with Levenshtein distance. Names that cannot
         reach `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match ambiguous, so
-        whole length buckets are skipped (one unit each) and each remaining distance is computed
-        only up to that cutoff.
+        whole length buckets are skipped (one unit each), names whose character counts already
+        differ by more than the cutoff are skipped, and each remaining distance is computed only up
+        to that cutoff.
 
         Raises:
             WorkBudgetExceededError: If `budget` runs out.
         """
         text = " ".join(phrase)
+        characters = CharacterCounts.of(text, budget)
         best: dict[AppId, Fraction] = {}
         for length, names in self._by_length:
             budget.spend()
@@ -170,6 +180,8 @@ class AppResolver:
             if abs(len(text) - length) > limit:
                 continue
             for name in names:
+                if edit_distance_lower_bound(name.characters, characters, budget) > limit:
+                    continue
                 distance = bounded_edit_distance(text, name.text, limit, budget)
                 if distance <= limit:
                     budget.spend(SCORE_UNITS)

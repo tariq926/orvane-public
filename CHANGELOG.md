@@ -66,7 +66,7 @@
   in code; language packs (`intents/en.yaml`) only phrase them, in a bounded template language
   matched with memoisation rather than regular expressions. Any disagreement between readings is
   `AMBIGUOUS` and falls through to cognition. Apps resolve through aliases, exact names, then
-  fuzzy similarity (a bounded Levenshtein distance, charged by the work it does) with a required lead,
+  fuzzy similarity (a character-count bound, then a bounded Levenshtein distance, charged by the work done) with a required lead,
   never a guess. "stop" and "cancel" (also repeated:
   "stop stop") are built in for every language and matched first; a community pack that would
   shadow them is left out and reported without disabling trusted packs. All

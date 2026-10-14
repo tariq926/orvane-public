@@ -15,7 +15,13 @@ from orvane.reflex.budget import UTTERANCE_BUDGET, WorkBudget
 from orvane.reflex.catalog import AppId
 from orvane.reflex.errors import WorkBudgetExceededError
 from orvane.reflex.normalize import tokenize
-from orvane.reflex.similarity import CALL_UNITS, ROW_UNITS
+from orvane.reflex.similarity import (
+    BOUND_UNITS,
+    CALL_UNITS,
+    COUNT_CHARS_PER_UNIT,
+    COUNT_UNITS,
+    ROW_UNITS,
+)
 
 FIREFOX = AppEntry(AppId("firefox"), ("Firefox Web Browser", "Firefox"))
 TERMINAL = AppEntry(AppId("org.gnome.Terminal"), ("Terminal",))
@@ -70,17 +76,31 @@ def test_fuzzy_work_is_bounded_by_the_cells_within_the_cutoff() -> None:
     resolver = AppResolver(APPS)
     budget = WorkBudget(UTTERANCE_BUDGET)
     resolver.resolve_fuzzy(tokenize("terminl"), budget)
+    counting = COUNT_UNITS + len("terminl") // COUNT_CHARS_PER_UNIT
     lengths = {19, 7, 8, 18}  # one unit per length of name
-    firefox = CALL_UNITS + 7 * (ROW_UNITS + 2 * 1 + 1)  # 7 rows within limit 1
-    terminal = CALL_UNITS + 7 * (ROW_UNITS + 2 * 2 + 1) + SCORE_UNITS  # limit 2, and it scores
-    assert UTTERANCE_BUDGET - budget.left <= len(lengths) + firefox + terminal
+    firefox = BOUND_UNITS + len(set("firefox"))  # f, o, x in surplus: beyond limit 1
+    terminal = BOUND_UNITS + len(set("terminal"))
+    terminal += CALL_UNITS + 7 * (ROW_UNITS + 2 * 2 + 1) + SCORE_UNITS  # 7 rows within limit 2
+    assert UTTERANCE_BUDGET - budget.left <= counting + len(lengths) + firefox + terminal
+
+
+def test_names_of_the_right_length_but_other_characters_skip_the_edit_distance() -> None:
+    resolver = AppResolver(
+        (AppEntry(AppId("a"), ("qwxzjvkq",)), AppEntry(AppId("b"), ("zzzzzzzz",)))
+    )
+    budget = WorkBudget(UTTERANCE_BUDGET)
+    assert resolver.resolve_fuzzy(tokenize("terminal"), budget) is AppResolutionFailure.UNKNOWN
+    counting = COUNT_UNITS + len("terminal") // COUNT_CHARS_PER_UNIT
+    bounds = (BOUND_UNITS + len(set("qwxzjvkq"))) + (BOUND_UNITS + 1)
+    assert UTTERANCE_BUDGET - budget.left == counting + 1 + bounds
 
 
 def test_names_whose_length_rules_them_out_cost_one_unit_per_length() -> None:
     budget = WorkBudget(UTTERANCE_BUDGET)
     phrase = tokenize("x" * (MAX_NAME_CHARS + 1))
     assert AppResolver(APPS).resolve_fuzzy(phrase, budget) is AppResolutionFailure.UNKNOWN
-    assert UTTERANCE_BUDGET - budget.left == len({19, 7, 8, 18})
+    counting = COUNT_UNITS + (MAX_NAME_CHARS + 1) // COUNT_CHARS_PER_UNIT
+    assert UTTERANCE_BUDGET - budget.left == counting + len({19, 7, 8, 18})
 
 
 def test_similarity_is_exact_at_the_threshold() -> None:

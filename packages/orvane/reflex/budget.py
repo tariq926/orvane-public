@@ -2,8 +2,9 @@
 
 A unit is about a third of a microsecond on one core (0.32 to 0.36 measured across short, long,
 random and repetitive inputs): one cell of a bounded edit distance, whose cost does not depend on
-the text. Fixed costs per edit-distance call and row, per scored app name, and per grammar step
-(a template state, a group alternative, a slot width) are charged in calibrated multiples of it.
+the text. Fixed costs per edit-distance call and row, per character-count bound and count, per
+scored app name, and per grammar step (a template state, a group alternative, a slot width) are
+charged in calibrated multiples of it.
 Bounds on templates, packs and apps keep ordinary work below the budget at their maximums; hostile
 packs or pathological app names exhaust it, and the utterance then falls through to cognition
 instead of stalling the reflex path.

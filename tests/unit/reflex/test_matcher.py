@@ -1,10 +1,12 @@
+import hashlib
 import itertools
+import string
 
 import pytest
 from assertions import assert_unchained
 from pydantic import JsonValue
 
-from orvane.reflex.apps import MAX_APPS, AppEntry, AppResolver
+from orvane.reflex.apps import MAX_APPS, MAX_NAMES_PER_APP, AppEntry, AppResolver
 from orvane.reflex.catalog import (
     AppId,
     Cancel,
@@ -192,6 +194,33 @@ def test_ordinary_commands_resolve_at_the_catalog_limit(utterance: str, app: str
     )
     reflex = Reflex(trusted=bundled_packs(), apps=apps)
     assert reflex.match(utterance) == ReflexMatch(OpenApp(AppId(app)), frozenset({"en"}))
+
+
+def test_misspelled_commands_resolve_when_names_cluster_at_the_spoken_length() -> None:
+    """Length buckets skip nothing here; the character-count bound must keep the work down."""
+
+    def word(seed: str) -> str:
+        """Nine to eleven letters spread like random text, the same on every run."""
+        digest = hashlib.blake2b(seed.encode()).digest()
+        return "".join(string.ascii_lowercase[byte % 26] for byte in digest[: 9 + digest[-1] % 3])
+
+    known = (
+        AppEntry(AppId("impress"), ("LibreOffice Impress", "Impress")),
+        AppEntry(AppId("thunderbird"), ("Thunderbird Mail", "Thunderbird")),
+    )
+    filler = tuple(
+        AppEntry(
+            AppId(f"filler{i}"),
+            tuple(f"{word(f'{i}{k}a')} {word(f'{i}{k}b')}" for k in range(MAX_NAMES_PER_APP)),
+        )
+        for i in range(MAX_APPS - len(known))
+    )
+    reflex = Reflex(trusted=bundled_packs(), apps=AppResolver((*known, *filler)))
+    for utterance, app in (
+        ("open the libreoffice impres app", "impress"),
+        ("open the thunderbird mial app", "thunderbird"),
+    ):
+        assert reflex.match(utterance) == ReflexMatch(OpenApp(AppId(app)), frozenset({"en"}))
 
 
 def test_a_catalog_of_near_identical_names_falls_through_when_over_budget() -> None:

@@ -6,7 +6,16 @@ from hypothesis import strategies as st
 
 from orvane.reflex.budget import WorkBudget
 from orvane.reflex.errors import WorkBudgetExceededError
-from orvane.reflex.similarity import CALL_UNITS, ROW_UNITS, bounded_edit_distance
+from orvane.reflex.similarity import (
+    BOUND_UNITS,
+    CALL_UNITS,
+    COUNT_CHARS_PER_UNIT,
+    COUNT_UNITS,
+    ROW_UNITS,
+    CharacterCounts,
+    bounded_edit_distance,
+    edit_distance_lower_bound,
+)
 
 LARGE = 10**9
 
@@ -81,3 +90,39 @@ def test_running_out_of_budget_raises() -> None:
 def test_a_negative_limit_is_refused() -> None:
     with pytest.raises(ValueError, match="negative"):
         bounded_edit_distance("a", "a", -1, WorkBudget(LARGE))
+
+
+@given(texts, texts)
+@example("ab", "ba")  # a transposition: equal counts, distance 2
+@example("aab", "b")  # the deficit side is the bound
+def test_the_character_count_bound_never_exceeds_the_distance(first: str, second: str) -> None:
+    budget = WorkBudget(LARGE)
+    bound = edit_distance_lower_bound(CharacterCounts.of(first), CharacterCounts.of(second), budget)
+    assert bound <= levenshtein(first, second)
+    assert bound >= abs(len(first) - len(second))
+    assert LARGE - budget.left == BOUND_UNITS + len(set(first))
+
+
+def test_the_character_count_bound_counts_surplus_and_deficit() -> None:
+    budget = WorkBudget(LARGE)
+    assert (
+        edit_distance_lower_bound(CharacterCounts.of("aaab"), CharacterCounts.of("b"), budget) == 3
+    )
+    assert (
+        edit_distance_lower_bound(CharacterCounts.of("xy"), CharacterCounts.of("abcd"), budget) == 4
+    )
+
+
+def test_counting_characters_is_charged_only_when_a_budget_is_given() -> None:
+    budget = WorkBudget(LARGE)
+    counted = CharacterCounts.of("terminal app", budget)
+    assert LARGE - budget.left == COUNT_UNITS + len("terminal app") // COUNT_CHARS_PER_UNIT
+    assert counted == CharacterCounts.of("terminal app")
+    assert counted.length == 12
+    assert counted.counts["a"] == 2
+
+
+def test_character_counts_are_read_only() -> None:
+    counts = CharacterCounts.of("ab")
+    with pytest.raises(TypeError):
+        counts.counts["a"] = 5
