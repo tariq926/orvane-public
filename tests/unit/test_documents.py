@@ -4,6 +4,8 @@ import os
 import re
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from yaml.resolver import Resolver
 
 from orvane.common import documents
@@ -94,9 +96,24 @@ def test_lone_surrogates_are_refused(escaped):
     assert str(error) == "m.yaml: line 1: text is not valid Unicode"
 
 
-def test_raw_next_line_characters_are_refused_because_yaml_folds_them():
-    error = refused('{"a": "x\x85y"}')
-    assert str(error) == "m.yaml: contains U+0085, which YAML reads as a line break"
+@pytest.mark.parametrize("character", ["\x85", "\u2028", "\u2029"])
+def test_characters_only_yaml_reads_as_line_breaks_are_refused(character):
+    error = refused(f'{{"a": "x {character} y"}}')
+    assert str(error) == "m.yaml: contains a character YAML reads as a line break"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("{}", {}),
+        ("a: {}\n", {"a": {}}),
+        ("a:\n  {}\n", {"a": {}}),
+        ("a: &e {}\nb: *e\n", {"a": {}, "b": {}}),
+        ('{"a": {}, "b": []}', {"a": {}, "b": []}),
+    ],
+)
+def test_empty_mappings_load(text, expected):
+    assert load_document(text, source="m.yaml") == expected
 
 
 def test_anchors_and_aliases_expand_into_independent_copies():
@@ -330,6 +347,18 @@ def test_aliases_of_long_text_are_refused():
 @pytest.mark.parametrize("text", ["a: &a [*a]\n", "a: &a {b: *a}\n", "a: &a [[1, *a]]\n"])
 def test_values_containing_themselves_are_refused(text):
     assert "an alias refers to a value that contains it" in str(refused(text))
+
+
+@settings(max_examples=500, deadline=None)
+@given(
+    st.text(alphabet=st.sampled_from(list("{}[]:,-?&*!|>'\"#%@`~ \n\tab01.eyn<=\\\u2028")))
+    | st.text()
+)
+def test_any_text_loads_as_json_or_is_refused_with_a_document_error(text):
+    try:
+        load_document(text, source="m.yaml")
+    except DocumentError as error:
+        assert error.__cause__ is None
 
 
 # --- Files ---------------------------------------------------------------------------------------

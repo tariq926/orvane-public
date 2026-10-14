@@ -13,8 +13,8 @@ sets and arbitrary tagged objects, are never used. Plain scalars are typed as in
 `false`, `null`, JSON numbers); any other plain scalar that YAML 1.1 or 1.2 would read as something
 other than text is refused and must be quoted. Explicit tags are refused.
 
-JSON is accepted with its JSON meaning, except that tabs outside strings and a raw U+0085 are
-refused: YAML reads tabs as indentation and U+0085 as a line break.
+JSON is accepted with its JSON meaning, except that tabs outside strings and raw U+0085, U+2028
+and U+2029 are refused: YAML reads tabs as indentation and those characters as line breaks.
 """
 
 from __future__ import annotations
@@ -82,6 +82,8 @@ _YAML_1_1_RESOLVERS: Final = MappingProxyType(
 registrations elsewhere in the process cannot change how Orvane reads documents."""
 
 _SURROGATE: Final = re.compile("[\ud800-\udfff]")
+_YAML_ONLY_LINE_BREAK: Final = re.compile("[\x85\u2028\u2029]")
+"""Line breaks to YAML but ordinary characters to JSON, which YAML would fold inside strings."""
 _AMBIGUOUS_PLAIN: Final = "plain value is not text in some YAML versions; quote it"
 
 
@@ -156,8 +158,8 @@ def load_document(text: str, *, source: str) -> JsonValue:
     """
     if len(text) > MAX_DOCUMENT_CHARS:
         raise DocumentError(f"{source}: larger than {MAX_DOCUMENT_CHARS} characters")
-    if "\x85" in text:
-        raise DocumentError(f"{source}: contains U+0085, which YAML reads as a line break")
+    if _YAML_ONLY_LINE_BREAK.search(text) is not None:
+        raise DocumentError(f"{source}: contains a character YAML reads as a line break")
     try:
         composed = _compose(text, source)
     except YAMLError as err:
@@ -319,7 +321,7 @@ class _Builder:
 
     def _mapping(self, node: MappingNode, depth: int) -> JsonValue:
         built: dict[str, JsonValue] = {}
-        key_marks = self.child_marks[id(node)][::2]
+        key_marks = self.child_marks.get(id(node), ())[::2]
         for (key_node, value_node), key_mark in zip(node.value, key_marks, strict=True):
             key = self.build(key_node, depth=depth + 1)
             if not isinstance(key, str):

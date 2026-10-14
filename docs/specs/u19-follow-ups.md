@@ -13,7 +13,7 @@ Closes the follow-ups recorded in `docs/specs/u19-data-model.md`:
   `2026-10-14`, `<<`, `.nan`), which must be quoted. Plain values are typed as in JSON; integers
   must fit in 64 bits, numbers must be finite, and escaped surrogate pairs join into one
   character as in JSON. Two JSON texts are refused because YAML reads them differently: tabs
-  outside strings (indentation) and a raw U+0085 (a line break). Size, nesting, value count and alias expansion
+  outside strings (indentation) and raw U+0085, U+2028 or U+2029 (line breaks). Size, nesting, value count and alias expansion
   are bounded while parsing, so no document can exhaust memory, CPU or the stack.
 - **Attributed writers.** Components append events through an `EventWriter` bound to their
   principal. They supply an `EventDraft`, which has no actor; the writer stamps it. Code that holds
