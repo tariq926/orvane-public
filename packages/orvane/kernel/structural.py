@@ -12,9 +12,10 @@ neither multi-line nor verbose mode. Pydantic patterns search, so an unanchored 
 accept any sentence containing a letter. Patterns are read with the semantics of Pydantic's
 default Rust regex engine.
 
-Wrap and plain validators are refused too, because they can accept a value without running the
-schema at all. Before-validators are allowed: their result still goes through the schema, and the
-registry refuses any event a schema accepts only by changing it.
+Wrap and plain validators, and fields that skip validation, are refused too, because they can
+accept a value without running the schema at all. Before-validators are allowed: their result
+still goes through the schema, and the registry refuses any event a schema accepts only by
+changing it.
 
 This is a guard against mistakes, not against a hostile spec author. Shapes and patterns are read
 from the JSON schema and validators from the core schema, so a JSON schema that claims constraints
@@ -38,7 +39,9 @@ _REF_PREFIX: Final = "#/$defs/"
 _MODE_FLAGS: Final = re.compile(r"\(\?[a-zA-Z-]*[mx]")
 """Inline flags that defeat anchoring: multi-line moves `^` and `$` to every line, and verbose
 mode turns `#` into a comment that can hide alternation from the scanner."""
-_BYPASSING_VALIDATORS: Final = frozenset({"function-wrap", "function-plain"})
+_BYPASSING_VALIDATORS: Final = frozenset({"function-wrap", "function-plain", "any"})
+"""Core schema kinds that can accept a value without checking it. `any` is how Pydantic validates
+`SkipValidation` fields, whose JSON schema still shows the skipped constraint."""
 
 VALIDATOR_LOCATION_PREFIX: Final = "validator:"
 """Prefix of locations that name a validator rather than part of the JSON schema."""
@@ -51,12 +54,12 @@ def free_text_location(model: type[BaseModel]) -> str | None:
     `validator:function-wrap` for a validator that could skip the schema. It names part of the
     schema, never any data.
     """
-    bypass = _bypassing_validator(model.__pydantic_core_schema__)
-    if bypass is not None:
-        return f"{VALIDATOR_LOCATION_PREFIX}{bypass}"
     schema = model.model_json_schema()
-    definitions = schema.get("$defs", {})
-    return _Walker(definitions).first_problem(schema, "#")
+    problem = _Walker(schema.get("$defs", {})).first_problem(schema, "#")
+    if problem is not None:
+        return problem
+    bypass = _bypassing_validator(model.__pydantic_core_schema__)
+    return None if bypass is None else f"{VALIDATOR_LOCATION_PREFIX}{bypass}"
 
 
 class _Walker:
@@ -159,9 +162,14 @@ def _bypassing_validator(core_schema: object) -> str | None:
         node = pending.pop()
         if isinstance(node, Mapping):
             kind = node.get("type")
-            if kind in _BYPASSING_VALIDATORS:
+            # Only schema nodes have a string `type`; a mapping of field names does not, so a field
+            # that happens to be named `type` or `serialization` is still searched.
+            is_schema = isinstance(kind, str)
+            if is_schema and kind in _BYPASSING_VALIDATORS:
                 return str(kind)
-            pending.extend(value for key, value in node.items() if key != "serialization")
+            pending.extend(
+                value for key, value in node.items() if not (is_schema and key == "serialization")
+            )
         elif isinstance(node, list | tuple):
             pending.extend(node)
     return None

@@ -12,6 +12,7 @@ from pydantic import (
     PlainSerializer,
     PlainValidator,
     RootModel,
+    SkipValidation,
     StringConstraints,
     WrapValidator,
     field_serializer,
@@ -270,9 +271,28 @@ def test_unanchored_key_patterns_count_as_free_text():
     assert free_text_location(UnanchoredKeys) == "#/properties/counts/patternProperties/[a-z]"
 
 
+class SkipsValidation(BaseModel):
+    model_config = STRICT
+
+    kind: SkipValidation[Literal["file"]]
+
+
+class NamedLikeSchemaKeys(BaseModel):
+    model_config = STRICT
+
+    type: Literal["file"]
+    serialization: Annotated[Literal["file"], WrapValidator(lambda v, h: v)]
+
+
 @pytest.mark.parametrize(
     ("model", "location"),
-    [(SkipsSchema, "validator:function-wrap"), (ReplacesSchema, "validator:function-plain")],
+    [
+        (SkipsSchema, "validator:function-wrap"),
+        # A plain validator also erases the field's JSON schema, so the shape check finds it.
+        (ReplacesSchema, "#/properties/kind"),
+        (SkipsValidation, "validator:any"),
+        (NamedLikeSchemaKeys, "validator:function-wrap"),
+    ],
 )
 def test_validators_that_can_skip_the_schema_count_as_free_text(model, location):
     assert free_text_location(model) == location
