@@ -1,11 +1,12 @@
 """A counted work budget, so the reflex layer's latency bound is a fact rather than a hope.
 
-A unit is about a third of a microsecond on one core: one cell of a bounded edit distance (see
-`orvane.reflex.similarity`), whose cost does not depend on the text. Grammar steps (a template
-state, a group alternative, a slot width) cost `STEP_UNITS` each, as measured. Bounds on
-templates, packs and apps keep normal work well below the budget at their maximums; hostile packs
-or pathological app names exhaust it, and the utterance then falls through to cognition instead
-of stalling the reflex path.
+A unit is about a third of a microsecond on one core (0.32 to 0.36 measured across short, long,
+random and repetitive inputs): one cell of a bounded edit distance, whose cost does not depend on
+the text. Fixed costs per edit-distance call and row, per scored app name, and per grammar step
+(a template state, a group alternative, a slot width) are charged in calibrated multiples of it.
+Bounds on templates, packs and apps keep ordinary work below the budget at their maximums; hostile
+packs or pathological app names exhaust it, and the utterance then falls through to cognition
+instead of stalling the reflex path.
 """
 
 from __future__ import annotations
@@ -14,8 +15,8 @@ from typing import Final, final
 
 from orvane.reflex.errors import WorkBudgetExceededError
 
-UTTERANCE_BUDGET: Final = 120_000
-"""Work units one utterance may spend: about 40 milliseconds on one core."""
+UTTERANCE_BUDGET: Final = 150_000
+"""Work units one utterance may spend: about 50 milliseconds on one core."""
 
 STEP_UNITS: Final = 3
 """Units charged per grammar step, which costs about three edit-distance cells."""

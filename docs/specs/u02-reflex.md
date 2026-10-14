@@ -80,12 +80,12 @@ a pack cannot cause catastrophic backtracking.
    drops that reading. So readings naming different apps disagree, and no pack can silence
    another reading by resolving exactly.
 
-Work is charged to a 120,000-unit budget. A unit is one cell of a bounded edit distance (about
-0.33 microseconds, measured the same on random and on repetitive text, because each cell does
-the same constant work); a template state, group alternative or slot width costs 3 units, as
-measured. Fuzzy matching spends one unit per distinct name length (a whole length bucket that
-cannot be within the cutoff is skipped) and one unit per cell computed, so its charge is exact
-whatever the names contain. Exhausting the budget is `TOO_COMPLEX`. Pack conflict checks have
+Work is charged to a 150,000-unit budget. A unit is one cell of a bounded edit distance, which
+does the same constant work whatever the text; measured at 0.32 to 0.36 microseconds per unit
+across short and long, random and repetitive inputs once fixed costs are charged too: 6 units per
+edit-distance call, 3 per row, 16 per app name scored within the cutoff, 1 per distinct name
+length (a whole length bucket out of reach is skipped), and 3 per template state, group
+alternative or slot width. Exhausting the budget is `TOO_COMPLEX`. Pack conflict checks have
 their own 600,000-unit budget per pack.
 
 **App resolution.** Each app has an id and up to two names (display name and short name), so "firefox" finds "Firefox Web Browser" when the platform lists both. Exact resolution
@@ -100,11 +100,11 @@ and 512 aliases, sized so an utterance can fuzzily resolve all its app spans wit
 change.
 
 **Measured** (one core, this development machine): commands without app names about 0.1 ms; app
-names at the full 512-app catalog resolve in 12 to 40 ms (the longest, "launch the visual studio
-code app", spends about 82,000 units); worst cases at the bounds (512 apps whose names are all
-near the spoken one, including low-entropy names over two letters, or seven hostile packs of 128
-exponential-shaped templates) decline as `TOO_COMPLEX` in 30 to 41 ms, while "stop" still
-matches at once.
+names at the full 512-app catalog resolve in 12 to 39 ms (the longest, "launch the visual studio
+code app", spends about 114,000 units); worst cases at the bounds (512 apps whose names are all
+near the spoken one, including low-entropy names over two letters; a hostile pack fitted to a
+crafted utterance; seven hostile packs of 128 exponential-shaped templates) decline as
+`TOO_COMPLEX` in 38 to 55 ms, while "stop" still matches at once.
 
 ## Threat questions (sdlc 6.2)
 
@@ -142,7 +142,8 @@ matches at once.
   work is charged exactly (one unit less raises) and bounded by the cells within the cutoff;
   lengths out of reach cost one unit each.
 - Edit distance: equals a textbook Levenshtein within the limit and `limit + 1` beyond it
-  (property test), symmetric in result and work, never more cells than the band, early exit.
+  (property test), symmetric in result and work (equal-length texts are ordered canonically),
+  never more work than the band, early exit.
 - Safety net: stop and cancel match with no pack; repeated and disguised stop is stop; a pack that
   shadows a control phrase or a repetition of one, gives a phrase or its repetition two control
   meanings, or turns an accepted phrase into a control phrase is rejected, the right pack is

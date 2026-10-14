@@ -8,7 +8,6 @@ which can ask.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -42,6 +41,13 @@ FUZZY_THRESHOLD: Final = Fraction(85, 100)
 
 FUZZY_LEAD: Final = Fraction(1, 10)
 """Least margin by which a fuzzy match must beat the best other app."""
+
+_CUTOFF: Final = 1 - (FUZZY_THRESHOLD - FUZZY_LEAD)
+"""Largest fraction of the longer text an edit distance may be and still matter: a name scoring
+below `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match ambiguous."""
+
+SCORE_UNITS: Final = 16
+"""Units charged per name within the cutoff, for its exact score and the final decision."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,31 +155,46 @@ class AppResolver:
         Similarity is `1 - distance / longer length`, with Levenshtein distance. Names that cannot
         reach `FUZZY_THRESHOLD - FUZZY_LEAD` can neither match nor make a match ambiguous, so
         whole length buckets are skipped (one unit each) and each remaining distance is computed
-        only up to that cutoff, one unit per cell.
+        only up to that cutoff.
 
         Raises:
             WorkBudgetExceededError: If `budget` runs out.
         """
         text = " ".join(phrase)
-        relevant = FUZZY_THRESHOLD - FUZZY_LEAD
         best: dict[AppId, Fraction] = {}
         for length, names in self._by_length:
             budget.spend()
             longest = max(len(text), length)
-            limit = math.floor((1 - relevant) * longest)
+            limit = longest * _CUTOFF.numerator // _CUTOFF.denominator
             if abs(len(text) - length) > limit:
                 continue
             for name in names:
                 distance = bounded_edit_distance(text, name.text, limit, budget)
                 if distance <= limit:
+                    budget.spend(SCORE_UNITS)
                     score = 1 - Fraction(distance, longest)
-                    best[name.app_id] = max(score, best.get(name.app_id, score))
-        ranked = sorted(best.values(), reverse=True)
-        if not ranked or ranked[0] < FUZZY_THRESHOLD:
-            return AppResolutionFailure.UNKNOWN
-        if len(ranked) > 1 and ranked[0] - ranked[1] < FUZZY_LEAD:
-            return AppResolutionFailure.AMBIGUOUS
-        return ResolvedApp(max(best, key=best.__getitem__))
+                    if name.app_id not in best or score > best[name.app_id]:
+                        best[name.app_id] = score
+        return _decide(best)
+
+
+def _decide(scores: Mapping[AppId, Fraction]) -> AppResolution:
+    """Resolve to the best-scoring app if it clears the threshold and leads by the margin.
+
+    One pass, so its work is covered by `SCORE_UNITS` charged per score.
+    """
+    winner: AppId | None = None
+    top = runner_up = Fraction(0)
+    for app_id, score in scores.items():
+        if winner is None or score > top:
+            winner, top, runner_up = app_id, score, top
+        elif score > runner_up:
+            runner_up = score
+    if winner is None or top < FUZZY_THRESHOLD:
+        return AppResolutionFailure.UNKNOWN
+    if len(scores) > 1 and top - runner_up < FUZZY_LEAD:
+        return AppResolutionFailure.AMBIGUOUS
+    return ResolvedApp(winner)
 
 
 def _names(app: AppEntry) -> frozenset[Tokens]:
