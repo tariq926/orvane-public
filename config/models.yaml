@@ -1,0 +1,28 @@
+# Cortex tiers (blueprint U3). All tiers run locally through Ollama.
+# The model is configuration, never code: no model name may appear outside this file (docs/sdlc.md 3.2).
+backend:
+  kind: ollama
+  base_url: http://127.0.0.1:11434
+  keep_alive: 30m          # keep the model warm; first load takes about 6 s on this CPU
+
+default_model: &default huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M
+
+tiers:
+  router:                  # T1: intent, entities, routing
+    model: *default
+    temperature: 0.0
+    num_ctx: 4096
+  reasoner:                # T2: planning over handles, tool use, conversation
+    model: *default
+    temperature: 0.3
+    num_ctx: 16384
+  deep:                    # T3: long research, coding, background missions
+    model: *default
+    temperature: 0.4
+    num_ctx: 32768
+  quarantine:              # TQ: reads untrusted content, no tools, schema-constrained output
+    model: *default
+    temperature: 0.0
+    num_ctx: 16384
+  vision:                  # TV: screen understanding; chosen in Phase 6
+    model: null

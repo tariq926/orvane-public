@@ -1,0 +1,24 @@
+# Uses the tools installed in the project virtual environment, so versions stay in sync with pyproject.toml.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: .venv/bin/ruff check --fix
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: .venv/bin/ruff format
+        language: system
+        types: [python]
+      - id: mypy
+        name: mypy
+        entry: .venv/bin/mypy packages apps
+        language: system
+        pass_filenames: false
+        types: [python]
+      - id: no-secrets
+        name: block private keys
+        entry: "-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"
+        language: pygrep

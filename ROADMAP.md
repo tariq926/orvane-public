@@ -1,0 +1,72 @@
+# Roadmap
+
+Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification: [docs/blueprint.md](docs/blueprint.md).
+
+## Phase 0: Foundation
+- [x] Repository skeleton, packaging, pre-commit, CI, `make check`
+- [x] AGENTS.md, Cursor rules and prompts installed
+- [x] `orvane.common`: error hierarchy and secret-redacting logger
+- [x] README, LICENSE, SECURITY.md outline, SDLC, roadmap
+
+## Phase 1: Spark (v0.1)
+- [ ] Ledger: hash chain, per-subject encryption, crypto-shredding, retention [62 base] (U1)
+- [ ] Event bus, projections with rebuild, replay (U1)
+- [ ] Event type registry, data classes, risk tiers, reversibility classes (U19)
+- [ ] Ollama client by tier, streaming, timing (U3)
+- [ ] Reflex layer: volume, mute, open app, stop, undo, time (U2)
+- [ ] Tool registry and manifests; five tools with undo
+- [ ] Policy engine v1 and basic capability tokens (U8)
+- [ ] Modes skeleton (U13)
+- [ ] Loopback-only daemon API with keychain client tokens (U21)
+- [ ] CLI: chat, undo, replay, forget, ledger verify, pipe mode [81]
+- [ ] "Undo that" for every R0 action [3 base]
+
+## Phase 2: Voice (v0.2)
+- [ ] Separate audio process, VAD, streaming STT, sentence TTS, state machine (U18)
+- [ ] Push-to-talk via portal GlobalShortcuts, barge-in, turn detector
+- [ ] Follow-up Window [13], Dictate Anywhere [19], Voice Macros [22]
+- [ ] Model scheduler, Battery-Aware Model Swap [72]
+
+## Phase 3: Glass (v0.3)
+- [ ] Verified execution (U5)
+- [ ] Undo manager, Outbox [89], R3 path (U19)
+- [ ] Previews and second factor [9]
+- [ ] Panic phrase [59], Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]
+- [ ] `orvane doctor` [8] and `--security` [94]
+- [ ] Red-team suite, exposure test, threat model
+
+## Phase 4: Web (v0.4)
+- [ ] Handles, quarantine, interpreter, taint, flow policy (U7)
+- [ ] Egress gate and classifiers (U14)
+- [ ] Model manifest (U20)
+- [ ] Search, fetch, cache, connectivity, read-only browser
+- [ ] Cloud Router, off by default [90]
+
+## Phase 5: Reach (v0.5)
+- [ ] Channel gateway: Telegram and Gmail [87]
+- [ ] HUD [11], Privacy Dashboard [58], Latency Waterfall [77], Cinematic Boot [83]
+
+## Phase 6: Eyes (v0.6)
+- [ ] Portal capture, AT-SPI, OCR, vision model [2]
+- [ ] Reliability Ladder and drivers (U4), Context Broker (U6)
+- [ ] Clarify UI [95], Smart Capture [33], Dev Mode [41]
+
+## Phase 7: Skills (v0.7)
+- [ ] Skill SDK, loader, bubblewrap sandbox [4]
+- [ ] MCP client and MCP server [88], OpenAI-compatible endpoint [97]
+- [ ] Local hub, `skill install`, Detonation Scanner [98]
+- [ ] Teach Mode [5], NL Automations [35], Semantic File Search [38], full Modes
+
+## Phase 8: Depth (v0.8)
+- [ ] Memory 2.0 [7] (U11), Missions [10] (U10), Attention Manager (U12), Sentinel [6]
+- [ ] Multilingual Auto-Switch [14], Language Packs [92]
+
+## Phase 9: Proof (v0.9)
+- [ ] OrvaneBench [12], simulator, Break the Glass Box [91]
+- [ ] Run Replay [78], Personal Eval Suite [82], chaos and soak tests, Onboarding [96]
+
+## Phase 10: Meridian (v1.0)
+- [ ] All L and W1 features done, daily driver, four stable weeks
+
+## Phase 11: Depth drops (v1.x) and Phase 12: Horizon (v2.0)
+See docs/sdlc.md Section 5.

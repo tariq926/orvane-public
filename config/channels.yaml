@@ -1,0 +1,17 @@
+# Channel gateway (blueprint Section 12). Every channel must be paired before it is trusted.
+# Credentials never go in this file; they live in the OS keychain.
+channels:
+  telegram:
+    enabled: false
+  gmail:                     # ADR 0004: Gmail is the email channel
+    enabled: false
+    address: null            # your Gmail address
+    allowed_senders: []      # only these addresses may command Orvane
+  signal:
+    enabled: false
+  whatsapp:
+    enabled: false
+  matrix:
+    enabled: false
+  slack:
+    enabled: false
