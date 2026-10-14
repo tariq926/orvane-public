@@ -12,6 +12,9 @@ Orvane then builds JSON values from the graph itself: PyYAML's constructors, whi
 sets and arbitrary tagged objects, are never used. Plain scalars are typed as in JSON (`true`,
 `false`, `null`, JSON numbers); any other plain scalar that YAML 1.1 or 1.2 would read as something
 other than text is refused and must be quoted. Explicit tags are refused.
+
+JSON is accepted with its JSON meaning, except that tabs outside strings and a raw U+0085 are
+refused: YAML reads tabs as indentation and U+0085 as a line break.
 """
 
 from __future__ import annotations
@@ -20,8 +23,10 @@ import math
 import os
 import re
 import stat
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final, Protocol
 
 from pydantic import JsonValue
@@ -44,7 +49,8 @@ MAX_DEPTH: Final = 64
 """Most lists and mappings that may enclose one another."""
 
 MAX_NODES: Final = 10_000
-"""Most values a document may hold, counting every use of an alias, so aliases cannot bomb."""
+"""Most keys and values a document may hold, counting every use of an alias, so aliases cannot
+bomb."""
 
 MAX_EXPANDED_CHARS: Final = 4 * MAX_DOCUMENT_CHARS
 """Most text a document may expand to through aliases, counting keys and values."""
@@ -61,12 +67,22 @@ _JSON_INT: Final = re.compile(r"-?(?:0|[1-9][0-9]*)")
 _JSON_FLOAT: Final = re.compile(
     r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+(?:[eE][-+]?[0-9]+)?|[eE][-+]?[0-9]+)"
 )
-_YAML_1_2_NON_TEXT: Final = re.compile(
+_OTHER_NON_TEXT: Final = re.compile(
     r"[-+]?(?:0o[0-7]+|0x[0-9a-fA-F]+|[0-9]+"
     r"|(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|\.(?:inf|Inf|INF))"
-    r"|\.(?:nan|NaN|NAN)|true|True|TRUE|false|False|FALSE|null|Null|NULL|~"
+    r"|\.(?:nan|NaN|NAN)|true|True|TRUE|false|False|FALSE|null|Null|NULL|~|[yYnN]"
 )
-"""Plain scalars the YAML 1.2 core schema reads as numbers, booleans or null."""
+"""Plain scalars the YAML 1.2 core schema reads as numbers, booleans or null, and the YAML 1.1
+booleans `y` and `n`, which PyYAML reads as text but other YAML 1.1 readers do not."""
+
+_YAML_1_1_RESOLVERS: Final = MappingProxyType(
+    {first: tuple(rules) for first, rules in Resolver.yaml_implicit_resolvers.items()}
+)
+"""PyYAML's YAML 1.1 implicit typing rules by first character, copied at import so later
+registrations elsewhere in the process cannot change how Orvane reads documents."""
+
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+_AMBIGUOUS_PLAIN: Final = "plain value is not text in some YAML versions; quote it"
 
 
 class DocumentError(OrvaneError):
@@ -140,27 +156,46 @@ def load_document(text: str, *, source: str) -> JsonValue:
     """
     if len(text) > MAX_DOCUMENT_CHARS:
         raise DocumentError(f"{source}: larger than {MAX_DOCUMENT_CHARS} characters")
+    if "\x85" in text:
+        raise DocumentError(f"{source}: contains U+0085, which YAML reads as a line break")
     try:
-        root = _compose(text, source)
+        composed = _compose(text, source)
     except YAMLError as err:
         # PyYAML messages quote the offending text, so at most the line is kept.
         raise DocumentError(f"{source}: {_line_of(err)}malformed or unsupported YAML") from None
-    value = None if root is None else _Builder(source).build(root, depth=0)
+    if composed.root is None:
+        raise DocumentError(f"{source}: empty document")
+    value = _Builder(source, composed.child_marks).build(composed.root, depth=0)
     if value is None:
         raise DocumentError(f"{source}: empty document")
     return value
 
 
-def _compose(text: str, source: str) -> Node | None:
-    """Compose the single document in `text` into a node graph; `None` if there is none.
+@dataclass(frozen=True, slots=True)
+class _Composed:
+    """A composed document and where each mapping's children were written.
+
+    Attributes:
+        root: The root node, or `None` for a document with no content.
+        child_marks: For each mapping, by identity, the positions of its keys and values in
+            order. An alias resolves to its anchor's node, which carries the anchor's position, so
+            this is the only record of where an aliased key was used.
+    """
+
+    root: Node | None
+    child_marks: Mapping[int, Sequence[_Mark | None]]
+
+
+def _compose(text: str, source: str) -> _Composed:
+    """Compose the single document in `text` into a node graph.
 
     Raises:
         YAMLError: If PyYAML refuses the text; it checks characters when the reader is built.
-        DocumentError: If the document nests too deeply or holds too many values.
+        DocumentError: If the document has a tag, nests too deeply or holds too many values.
     """
     composer = _BoundedComposer(text, source)
     try:
-        return composer.get_single_node()
+        return _Composed(composer.get_single_node(), composer.child_marks)
     finally:
         composer.dispose()
 
@@ -198,6 +233,7 @@ class _BoundedComposer(Reader, Scanner, Parser, Composer, BaseResolver):
         self._source: Final = source
         self._depth = 0
         self._composed = 0
+        self.child_marks: dict[int, list[_Mark | None]] = {}
 
     def resolve(self, kind: type[Node], _value: str | None, implicit: tuple[bool, bool]) -> str:
         """Tag plain scalars for `_Builder` to type, and everything else with its default tag."""
@@ -211,6 +247,8 @@ class _BoundedComposer(Reader, Scanner, Parser, Composer, BaseResolver):
         """Compose one node, refusing tags, excess nesting or size before descending into it."""
         self._refuse_explicit_tag()
         self._count()
+        if isinstance(parent, MappingNode):
+            self.child_marks.setdefault(id(parent), []).append(self.current_event.start_mark)
         if not self.check_event(CollectionStartEvent):
             return super().compose_node(parent, index)
         if self._depth == MAX_DEPTH:
@@ -247,6 +285,7 @@ class _Builder:
     """
 
     source: str
+    child_marks: Mapping[int, Sequence[_Mark | None]]
     values: int = field(default=0, init=False)
     chars: int = field(default=0, init=False)
     building: set[int] = field(default_factory=set, init=False)
@@ -264,7 +303,7 @@ class _Builder:
         if isinstance(node, ScalarNode):
             return self._scalar(node)
         if id(node) in self.building:
-            raise self._error(node, "an alias refers to a value that contains it")
+            raise self._error(node.start_mark, "an alias refers to a value that contains it")
         if depth == MAX_DEPTH:
             raise DocumentError(f"{self.source}: nests deeper than {MAX_DEPTH} levels")
         self.building.add(id(node))
@@ -280,12 +319,13 @@ class _Builder:
 
     def _mapping(self, node: MappingNode, depth: int) -> JsonValue:
         built: dict[str, JsonValue] = {}
-        for key_node, value_node in node.value:
+        key_marks = self.child_marks[id(node)][::2]
+        for (key_node, value_node), key_mark in zip(node.value, key_marks, strict=True):
             key = self.build(key_node, depth=depth + 1)
             if not isinstance(key, str):
-                raise self._error(key_node, "keys must be text")
+                raise self._error(key_mark, "keys must be text")
             if key in built:
-                raise self._error(key_node, "duplicate key")
+                raise self._error(key_mark, "duplicate key")
             built[key] = self.build(value_node, depth=depth + 1)
         return built
 
@@ -296,7 +336,23 @@ class _Builder:
             raise DocumentError(
                 f"{self.source}: expands to more than {MAX_EXPANDED_CHARS} characters"
             )
-        return self._plain(node, text) if node.tag == _PLAIN_TAG else text
+        if node.tag == _PLAIN_TAG:
+            return self._plain(node, text)
+        return self._quoted(node, text)
+
+    def _quoted(self, node: ScalarNode, text: str) -> str:
+        r"""Return quoted text, joining surrogate pairs written as escapes.
+
+        JSON writes characters beyond the Basic Multilingual Plane as escaped surrogate pairs
+        (`"\ud83d\ude00"`), which PyYAML leaves as two separate code points. A surrogate with
+        no partner is not text at all and is refused.
+        """
+        if _SURROGATE.search(text) is None:
+            return text
+        try:
+            return text.encode("utf-16", "surrogatepass").decode("utf-16")
+        except UnicodeDecodeError:
+            raise self._error(node.start_mark, "text is not valid Unicode") from None
 
     def _plain(self, node: ScalarNode, text: str) -> JsonValue:
         """Type a plain scalar as JSON would, refusing text other YAML readers would not see."""
@@ -307,27 +363,22 @@ class _Builder:
         if _JSON_INT.fullmatch(text):
             # Checked by length first, so a huge literal is never converted.
             if len(text) > _MAX_INT_CHARS or int(text) not in _INT64:
-                raise self._error(node, "integer out of the 64-bit range")
+                raise self._error(node.start_mark, "integer out of the 64-bit range")
             return int(text)
         if _JSON_FLOAT.fullmatch(text):
             number = float(text)
             if not math.isfinite(number):
-                raise self._error(node, "number out of range")
+                raise self._error(node.start_mark, "number out of range")
             return number
-        if _yaml_1_1_reads_as_text(text) and not _YAML_1_2_NON_TEXT.fullmatch(text):
+        if _yaml_1_1_reads_as_text(text) and not _OTHER_NON_TEXT.fullmatch(text):
             return text
-        raise self._error(node, "plain value is not text in some YAML versions; quote it")
+        raise self._error(node.start_mark, _AMBIGUOUS_PLAIN)
 
-    def _error(self, node: Node, problem: str) -> DocumentError:
-        return DocumentError(f"{self.source}: {_at(node.start_mark)}{problem}")
+    def _error(self, mark: _Mark | None, problem: str) -> DocumentError:
+        return DocumentError(f"{self.source}: {_at(mark)}{problem}")
 
 
 def _yaml_1_1_reads_as_text(text: str) -> bool:
-    """Whether PyYAML's YAML 1.1 resolver would load `text` as a string.
-
-    Consults the resolver's own table, which is what `add_implicit_resolver` extends, so this
-    tracks exactly what a default PyYAML reader would do with the same document.
-    """
-    table = Resolver.yaml_implicit_resolvers
-    candidates = [*table.get(text[:1], []), *table.get(None, [])]
+    """Whether PyYAML's YAML 1.1 implicit typing would load `text` as a string."""
+    candidates = (*_YAML_1_1_RESOLVERS.get(text[:1], ()), *_YAML_1_1_RESOLVERS.get(None, ()))
     return not any(regexp.match(text) for _, regexp in candidates)

@@ -1,8 +1,10 @@
 """Strict documents: configuration and manifests mean exactly one thing, or are refused."""
 
 import os
+import re
 
 import pytest
+from yaml.resolver import Resolver
 
 from orvane.common import documents
 from orvane.common.documents import (
@@ -65,7 +67,7 @@ def test_json_is_accepted_with_json_meaning():
 
 @pytest.mark.parametrize(
     "text",
-    ["30m", "127.0.0.1", "1.2.3", "v1", "y", "n", "http://127.0.0.1:11434", "qwen3:4b-q4_K_M"],
+    ["30m", "127.0.0.1", "1.2.3", "v1", "yes-please", "http://127.0.0.1:11434", "qwen3:4b-q4_K_M"],
 )
 def test_plain_text_that_no_yaml_version_types_stays_text(text):
     assert load_document(f"value: {text}\n", source="m.yaml") == {"value": text}
@@ -82,6 +84,21 @@ def test_quoting_makes_any_value_text():
     }
 
 
+def test_escaped_surrogate_pairs_load_as_one_character_like_json():
+    assert load_document('{"a": "\\ud83d\\ude00 ok"}', source="m.json") == {"a": "\U0001f600 ok"}
+
+
+@pytest.mark.parametrize("escaped", ["\\ud800", "\\ude00", "\\ude00\\ud83d"])
+def test_lone_surrogates_are_refused(escaped):
+    error = refused(f'{{"a": "{PRIVATE}{escaped}"}}')
+    assert str(error) == "m.yaml: line 1: text is not valid Unicode"
+
+
+def test_raw_next_line_characters_are_refused_because_yaml_folds_them():
+    error = refused('{"a": "x\x85y"}')
+    assert str(error) == "m.yaml: contains U+0085, which YAML reads as a line break"
+
+
 def test_anchors_and_aliases_expand_into_independent_copies():
     loaded = load_document("base: &m {model: x}\nrouter: *m\ndeep: *m\n", source="models.yaml")
     assert loaded == {"base": {"model": "x"}, "router": {"model": "x"}, "deep": {"model": "x"}}
@@ -91,7 +108,7 @@ def test_anchors_and_aliases_expand_into_independent_copies():
 
 @pytest.mark.parametrize("value", [(1 << 63) - 1, -(1 << 63)])
 def test_64_bit_integers_load(value):
-    assert load_document(f"n: {value}\n", source="m.yaml") == {"n": value}
+    assert load_document(f"num: {value}\n", source="m.yaml") == {"num": value}
 
 
 def test_tiny_floats_underflow_to_zero_like_json():
@@ -109,6 +126,7 @@ def test_tiny_floats_underflow_to_zero_like_json():
         ('{"risk": 3, "risk": 0}', 1),
         ("risk: 3\n'risk': 0\n", 2),
         ("k: &k risk\n*k : 1\nrisk: 2\n", 3),
+        ("k: &k risk\nrisk: 2\n\n\n*k : 1\n", 5),
     ],
 )
 def test_duplicate_keys_are_refused_at_their_line(text, line):
@@ -121,6 +139,10 @@ def test_duplicate_keys_are_refused_at_their_line(text, line):
 )
 def test_keys_must_be_text(text):
     assert "keys must be text" in str(refused(text))
+
+
+def test_aliased_keys_are_reported_where_they_are_used():
+    assert str(refused("k: &k [1]\n\n\n*k : 1\n")) == "m.yaml: line 4: keys must be text"
 
 
 def test_merge_keys_are_refused_because_they_override_silently():
@@ -136,6 +158,8 @@ def test_merge_keys_are_refused_because_they_override_silently():
     [
         "yes",
         "no",
+        "y",
+        "N",
         "on",
         "off",
         "NO",
@@ -168,6 +192,13 @@ def test_plain_values_some_yaml_version_types_are_refused(value):
     assert str(error) == "m.yaml: line 1: plain value is not text in some YAML versions; quote it"
 
 
+def test_resolvers_registered_elsewhere_do_not_change_typing(monkeypatch):
+    widened = {first: list(rules) for first, rules in Resolver.yaml_implicit_resolvers.items()}
+    widened.setdefault("o", []).append(("tag:yaml.org,2002:bool", re.compile("^orvane$")))
+    monkeypatch.setattr(Resolver, "yaml_implicit_resolvers", widened)
+    assert load_document("name: orvane\n", source="m.yaml") == {"name": "orvane"}
+
+
 def test_ambiguous_plain_keys_are_refused_too():
     assert "quote it" in str(refused("on: push\n"))
 
@@ -175,9 +206,9 @@ def test_ambiguous_plain_keys_are_refused_too():
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        ("n: 9223372036854775808\n", "integer out of the 64-bit range"),
-        ("n: -9223372036854775809\n", "integer out of the 64-bit range"),
-        ("n: " + "9" * 5000 + "\n", "integer out of the 64-bit range"),
+        ("num: 9223372036854775808\n", "integer out of the 64-bit range"),
+        ("num: -9223372036854775809\n", "integer out of the 64-bit range"),
+        ("num: " + "9" * 5000 + "\n", "integer out of the 64-bit range"),
         ("f: 1e999\n", "number out of range"),
         ("f: -1e999\n", "number out of range"),
     ],

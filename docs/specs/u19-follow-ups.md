@@ -9,9 +9,11 @@ Closes the follow-ups recorded in `docs/specs/u19-data-model.md`:
 - **Strict documents.** Configuration and manifests (YAML or JSON) are read by one loader whose
   result is plain JSON and which refuses what could silently change meaning: duplicate keys (a
   repeated `risk` would override the first), non-text keys, explicit tags, and plain values that
-  some YAML version reads as something other than text (`yes`, `on`, `0755`, `1:30`,
+  some YAML version reads as something other than text (`yes`, `y`, `on`, `0755`, `1:30`,
   `2026-10-14`, `<<`, `.nan`), which must be quoted. Plain values are typed as in JSON; integers
-  must fit in 64 bits and numbers must be finite. Size, nesting, value count and alias expansion
+  must fit in 64 bits, numbers must be finite, and escaped surrogate pairs join into one
+  character as in JSON. Two JSON texts are refused because YAML reads them differently: tabs
+  outside strings (indentation) and a raw U+0085 (a line break). Size, nesting, value count and alias expansion
   are bounded while parsing, so no document can exhaust memory, CPU or the stack.
 - **Attributed writers.** Components append events through an `EventWriter` bound to their
   principal. They supply an `EventDraft`, which has no actor; the writer stamps it. Code that holds
