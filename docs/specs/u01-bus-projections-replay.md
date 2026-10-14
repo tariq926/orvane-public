@@ -71,16 +71,17 @@ Key decisions:
   Under a continuous stream of forgets the views stay empty (safe) and the rebuild completes once
   forgets pause; giving up instead would stop following during an ordinary burst of forgets.
   Each attempt enforces retention first, so keys already due do not trigger restarts through the
-  fill's own reads. A `redaction` read from the Ledger also triggers a rebuild, which covers
+  fill's own reads; this is best-effort, and a refused write (another process holds the lock) is
+  logged and skipped rather than failing a read-side rebuild. A `redaction` read from the Ledger also triggers a rebuild, which covers
   forgets made by another process (its shredding does not move this process's generation).
   Projections with external stores (Phase 8 memory) will add targeted purging by source key id.
 - **Waiting for read-your-writes.** `wait_until_applied(seq)` waits while at least one follower is
   running; `start_following()` registers the follower synchronously, so waiting right after
   starting is safe. With no follower, or once the last one ends (bus closed, cancelled, or a
-  projection failed), waiters get `ProjectionsHaltedError`. A failed standalone `rebuild()` or
-  `catch_up()` clears the views but does not stop a running follower, which re-applies from the
-  start on its next wake-up. A wait lasts as long as a rebuild takes, which is longer while
-  forgets keep arriving.
+  projection failed), waiters get `ProjectionsHaltedError`. A failed or cancelled standalone
+  `rebuild()` or `catch_up()` clears the views but does not stop a running follower: followers
+  wake on any change of position as well as on commits, so they refill cleared views at once. A
+  wait lasts as long as a rebuild takes, which is longer while forgets keep arriving.
 - **A view belongs to one runner**, and readers must not keep `view.current` across an `await`.
 - **Commit listeners have their own lock**, separate from the lock held during database I/O, so
   creating or closing a bus on the event loop never waits for a scan or a write.

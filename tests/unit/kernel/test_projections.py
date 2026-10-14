@@ -6,7 +6,11 @@ import pytest
 
 from orvane.kernel.bus import EventBus
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.errors import ProjectionFailedError, ProjectionsHaltedError
+from orvane.kernel.errors import (
+    LedgerStorageError,
+    ProjectionFailedError,
+    ProjectionsHaltedError,
+)
 from orvane.kernel.events import NewEvent, OpenedEvent, Revealed, SessionId, SubjectId
 from orvane.kernel.projections.rebuild import ProjectionRunner, View
 from orvane.kernel.projections.sessions import SessionsProjection, SessionSummary
@@ -303,6 +307,85 @@ async def test_a_failed_standalone_rebuild_does_not_halt_a_running_follow(ledger
     assert sorted(index.current.texts.values()) == ["a", "b"]
     bus.close()
     await asyncio.wait_for(follower, TIMEOUT)
+
+
+async def test_the_follower_refills_views_cleared_by_a_failed_rebuild_without_new_commits(ledger):
+    armed = [False]
+
+    class FailsWhenArmed(TextIndex):
+        def apply(self, opened: OpenedEvent) -> None:
+            if armed[0]:
+                armed[0] = False
+                raise RuntimeError("transient bug")
+            super().apply(opened)
+
+    ledger.append(event(text="a"))
+    bus = EventBus(ledger)
+    index = View(FailsWhenArmed)
+    runner = ProjectionRunner(ledger, [index])
+    follower = runner.start_following(bus)
+    await asyncio.wait_for(runner.wait_until_applied(1), TIMEOUT)
+
+    armed[0] = True
+    with pytest.raises(ProjectionFailedError):
+        await runner.rebuild()
+
+    await asyncio.wait_for(runner.wait_until_applied(1), TIMEOUT)
+    assert list(index.current.texts.values()) == ["a"]
+    bus.close()
+    await asyncio.wait_for(follower, TIMEOUT)
+
+
+async def test_the_follower_refills_views_cleared_by_a_cancelled_rebuild(ledger):
+    for n in range(4):
+        ledger.append(event(text=str(n)))
+    bus = EventBus(ledger)
+    factory = SwitchableFactory()
+    index = View(factory)
+    runner = ProjectionRunner(ledger, [index], page_size=1)
+    follower = runner.start_following(bus)
+    await asyncio.wait_for(runner.wait_until_applied(4), TIMEOUT)
+    started = factory.signal_next_build()
+
+    rebuild = asyncio.create_task(runner.rebuild())
+    await asyncio.wait_for(started.wait(), TIMEOUT)
+    rebuild.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await rebuild
+
+    await asyncio.wait_for(runner.wait_until_applied(4), TIMEOUT)
+    assert len(index.current.texts) == 4
+    bus.close()
+    await asyncio.wait_for(follower, TIMEOUT)
+
+
+def test_a_follower_that_cannot_start_is_not_counted(ledger):
+    async def make_bus():
+        return EventBus(ledger)
+
+    bus = asyncio.run(make_bus())
+    runner = ProjectionRunner(ledger, [View(TextIndex)])
+
+    with pytest.raises(RuntimeError):
+        runner.start_following(bus)
+    with pytest.raises(ProjectionsHaltedError):
+        asyncio.run(runner.wait_until_applied(1))
+
+
+async def test_a_rebuild_survives_a_refused_retention_write(ledger, monkeypatch, caplog):
+    ledger.append(event(text="a"))
+
+    def refuse() -> None:
+        raise LedgerStorageError("database is locked")
+
+    monkeypatch.setattr(ledger, "enforce_retention", refuse)
+    index = View(TextIndex)
+
+    with caplog.at_level(logging.WARNING, logger="orvane.kernel.projections.rebuild"):
+        await ProjectionRunner(ledger, [index]).rebuild()
+
+    assert list(index.current.texts.values()) == ["a"]
+    assert [r.getMessage() for r in caplog.records] == ['{"event": "projection.retention_skipped"}']
 
 
 async def test_waits_continue_while_any_follower_remains(ledger):

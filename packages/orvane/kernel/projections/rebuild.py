@@ -19,7 +19,12 @@ from typing import Final, Generic, TypeVar
 
 from orvane.common.log import get_logger
 from orvane.kernel.bus import EventBus, read_batch
-from orvane.kernel.errors import ProjectionError, ProjectionFailedError, ProjectionsHaltedError
+from orvane.kernel.errors import (
+    LedgerStorageError,
+    ProjectionError,
+    ProjectionFailedError,
+    ProjectionsHaltedError,
+)
 from orvane.kernel.events import REDACTION_EVENT_TYPE, OpenedEvent
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.projections.base import Projection
@@ -153,15 +158,30 @@ class ProjectionRunner:
             `ProjectionFailedError` if a projection raised (every view is then empty). The caller
             owns it and must await or supervise it.
         """
-        self._followers += 1
         task = asyncio.get_running_loop().create_task(self._follow(bus))
+        self._followers += 1
         task.add_done_callback(self._follower_done)
         return task
 
     async def _follow(self, bus: EventBus) -> None:
         while not bus.closed:
             await self.catch_up()
-            await bus.wait_beyond(self._position)
+            await self._wait_for_work(bus)
+
+    async def _wait_for_work(self, bus: EventBus) -> None:
+        """Wait for a commit past the position, or for the position to move by other means.
+
+        A failed or cancelled standalone `rebuild()` clears the views back to position 0 without
+        any commit; waking on that too means the follower refills them at once instead of leaving
+        them empty until the next unrelated commit.
+        """
+        committed = asyncio.ensure_future(bus.wait_beyond(self._position))
+        moved = asyncio.ensure_future(self._moved.wait())
+        try:
+            await asyncio.wait({committed, moved}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            committed.cancel()
+            moved.cancel()
 
     def _follower_done(self, _task: asyncio.Task[None]) -> None:
         self._followers -= 1
@@ -214,7 +234,7 @@ class ProjectionRunner:
         """
         try:
             while True:
-                await asyncio.to_thread(self._ledger.enforce_retention)
+                await self._enforce_retention_if_possible()
                 generation = self._ledger.forget_generation
                 staged = [view._stage() for view in self._views]
                 position = await self._fill([fresh for fresh, _ in staged])
@@ -229,6 +249,18 @@ class ProjectionRunner:
             publish()
         self._seen_generation = generation
         self._move_to(position)
+
+    async def _enforce_retention_if_possible(self) -> None:
+        """Shred due keys before a fill; skipped if the database refuses the write.
+
+        Only an optimization: if it is skipped, the fill's own reads shred due keys and the
+        generation check still keeps the rebuild safe. A read-side rebuild must not fail just
+        because another process holds the write lock.
+        """
+        try:
+            await asyncio.to_thread(self._ledger.enforce_retention)
+        except LedgerStorageError:
+            _log.warning("projection.retention_skipped")
 
     async def _fill(self, projections: list[Projection]) -> int:
         """Apply the whole Ledger to `projections` and return the last sequence number applied."""
