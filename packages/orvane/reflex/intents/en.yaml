@@ -1,0 +1,47 @@
+# English phrasings of the reflex intents (orvane.reflex.catalog). Template syntax: see
+# orvane.reflex.grammar. "stop" and "cancel" are built in; phrases here add to them.
+language: en
+phrases:
+  stop:
+    - "stop it"
+    - "stop now"
+    - "stop talking"
+    - "be quiet"
+  cancel:
+    - "cancel that"
+    - "cancel it"
+    - "never mind"
+    - "nevermind"
+  undo:
+    - "undo [that|it|the last thing|the last action]"
+    - "take that back"
+    - "revert that"
+  time.tell:
+    - "what time is it [now|right now]"
+    - "(what's|what is) the time [now|right now]"
+    - "tell me the time"
+  volume.set:
+    - "set [the] volume to {level} [percent|%]"
+    - "(change|turn) [the] volume to {level} [percent|%]"
+    - "volume [to] {level} [percent|%]"
+  volume.up:
+    - "volume up"
+    - "turn [the] volume up"
+    - "turn up the volume"
+    - "turn it up"
+    - "(raise|increase) [the] volume"
+    - "louder"
+  volume.down:
+    - "volume down"
+    - "turn [the] volume down"
+    - "turn down the volume"
+    - "turn it down"
+    - "(lower|decrease|reduce) [the] volume"
+    - "quieter"
+  volume.mute:
+    - "mute [the] [sound|audio|volume]"
+  volume.unmute:
+    - "unmute [the] [sound|audio|volume]"
+  apps.open:
+    - "open [the] {app} [app]"
+    - "(launch|start) [the] {app} [app]"

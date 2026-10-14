@@ -48,9 +48,9 @@
   `ReplayBackend`. Errors name the tier and never carry content or chained exceptions. Adds the
   `httpx` dependency (BSD-3-Clause) and raises the pydantic floor to 2.12. Spec
   `docs/specs/u03-ollama-client.md`; ADR 0006.
-- U3 hardening: `OllamaBackend` requires an `OllamaHttpClient`, whose transport runs
-  `RuntimeOwnerGuard` before every request, which checks in the kernel's socket tables that every socket able to accept the
-  connection belongs to the user running Orvane or an account in `backend.trusted_users`, so no
+- U3 hardening: `OllamaBackend` requires an `OllamaHttpClient`, whose transport sends only to
+  the configured runtime and runs `RuntimeOwnerGuard` before every request, which checks in the
+  kernel's socket tables that every socket able to accept the connection belongs to the user running Orvane or an account in `backend.trusted_users`, so no
   other local user can squat on the runtime's port to read prompts, and an IPv6-only squatter
   cannot block calls (`orvane.common.listeners`; ADR 0006). Taint is inferred, not declared:
   untrusted content is an opaque `UntrustedText` that fits no conversation field, only
@@ -60,3 +60,15 @@
   of a timing test. Refusals whose cause could carry content (key text, stored JSON, event
   payloads, prompts, YAML snippets, projection errors) are raised after the handling block so
   nothing is reachable through the exception chain; tests assert `__context__ is None`.
+- U2 reflex layer (`orvane.reflex`): recognises stop, cancel, undo, the time, volume (set, up,
+  down, mute, unmute) and opening apps with no model, deterministically, in well under 100 ms;
+  it only recognises, and intents take the normal policy path. Intents and slot types are defined
+  in code; language packs (`intents/en.yaml`) only phrase them, in a bounded template language
+  matched with memoisation rather than regular expressions. Any disagreement between readings is
+  `AMBIGUOUS` and falls through to cognition. Apps resolve through aliases, exact names, then
+  fuzzy similarity (a character-count bound, then a bounded Levenshtein distance, charged by the work done) with a required lead,
+  never a guess. "stop" and "cancel" (also repeated:
+  "stop stop") are built in for every language and matched first; a community pack that would
+  shadow them is left out and reported without disabling trusted packs. All
+  matching work is charged to a per-utterance budget, so hostile packs or huge app lists decline
+  as `TOO_COMPLEX` instead of stalling. Spec `docs/specs/u02-reflex.md`; ADR 0007.
