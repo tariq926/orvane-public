@@ -158,6 +158,20 @@ def test_taint_labels_must_name_an_untrusted_source(label):
         CallContext(session=SESSION, data_class=DataClass.PUBLIC, taint=frozenset({label}))
 
 
+@pytest.mark.parametrize("taint", [["untrusted:web"], {"untrusted:web"}, "untrusted:web"])
+def test_taint_must_be_a_frozenset(taint):
+    with pytest.raises(ValueError, match="frozenset"):
+        CallContext(session=SESSION, data_class=DataClass.PUBLIC, taint=taint)
+
+
+def test_call_contexts_are_hashable_values():
+    assert hash(TAINTED) == hash(
+        CallContext(
+            session=SESSION, data_class=DataClass.PERSONAL, taint=frozenset({"untrusted:web"})
+        )
+    )
+
+
 @pytest.mark.parametrize("deadline", [timedelta(0), timedelta(seconds=-1)])
 def test_the_call_deadline_must_be_positive(deadline):
     with pytest.raises(ValueError, match="deadline must be positive"):

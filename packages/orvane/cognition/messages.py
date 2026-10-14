@@ -33,6 +33,9 @@ MAX_MESSAGE_CHARS: Final = 1 << 20
 MAX_TOKENS_LIMIT: Final = 32_768
 """Largest `max_tokens` a request may ask for."""
 
+MAX_JSON_DEPTH: Final = 32
+"""Deepest nesting of tool arguments and parameters; deeper values exhaust recursive encoders."""
+
 ToolName = Annotated[
     str,
     StringConstraints(max_length=64, pattern=r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$"),
@@ -50,11 +53,34 @@ def _refuse_surrogates(value: object) -> object:
     return value
 
 
+def _nesting_depth(value: JsonValue) -> int:
+    """Return how deeply `value` nests arrays and objects, without recursion."""
+    deepest = 0
+    pending: list[tuple[JsonValue, int]] = [(value, 1)]
+    while pending:
+        node, depth = pending.pop()
+        if isinstance(node, dict):
+            children: list[JsonValue] = list(node.values())
+        elif isinstance(node, list):
+            children = node
+        else:
+            continue
+        deepest = max(deepest, depth)
+        pending.extend((child, depth + 1) for child in children)
+    return deepest
+
+
 def _canonical_object(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    if _nesting_depth(value) > MAX_JSON_DEPTH:
+        raise ValueError(f"JSON nests deeper than {MAX_JSON_DEPTH} levels")
     try:
         canonical_json(value)
     except ValueError:
-        raise ValueError("JSON numbers must be finite and text valid Unicode") from None
+        malformed = True
+    else:
+        malformed = False
+    if malformed:
+        raise ValueError("JSON numbers must be finite and text valid Unicode")
     return value
 
 
@@ -62,7 +88,7 @@ Text = Annotated[str, BeforeValidator(_refuse_surrogates)]
 """Text that can be encoded as UTF-8, and so recorded: no lone surrogates."""
 
 JsonObject = Annotated[dict[str, JsonValue], AfterValidator(_canonical_object)]
-"""A JSON object that canonical JSON can encode: finite numbers and valid text at any depth."""
+"""A JSON object canonical JSON can encode: finite numbers, valid text, at most 32 levels deep."""
 
 
 class Role(StrEnum):

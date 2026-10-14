@@ -39,6 +39,14 @@ BODY = {"model": "qwen3:4b", "messages": [{"role": "user", "content": PRIVATE}],
 
 
 NAN_CALL = {"function": {"name": "a.b", "arguments": {"x": float("nan")}}}
+DEEP_CALL = {"function": {"name": "a.b", "arguments": {"x": json.loads("[" * 40 + "]" * 40)}}}
+ABYSS_LINE = (
+    b'{"done": true, "done_reason": "stop", "message": {"role": "assistant", "tool_calls": '
+    b'[{"function": {"name": "a.b", "arguments": {"x": '
+    + b"[" * 100_000
+    + b"]" * 100_000
+    + b"}}}]}}\n"
+)
 SURROGATE_LINE = b'{"message": {"role": "assistant", "content": "\\ud800"}, "done": false}\n'
 
 
@@ -314,14 +322,20 @@ async def test_oversized_lines_are_refused_before_they_end():
 
 
 async def test_line_splitting_is_linear_in_the_stream_size():
+    """A 200 KB line fed one byte at a time: about 0.2 s of CPU when linear, minutes if quadratic.
+
+    Work done inside a C call cannot be counted from Python, so CPU time is the observable; the
+    budget leaves a wide margin either way.
+    """
+
     async def one_byte_at_a_time():
         for byte in (b"x" * 200_000) + b"\n":
             yield bytes([byte])
 
-    started = time.perf_counter()
+    started = time.process_time()
     lines = [line async for line in _lines(one_byte_at_a_time())]
     assert lines == [b"x" * 200_000]
-    assert time.perf_counter() - started < 5
+    assert time.process_time() - started < 5
 
 
 async def test_lines_spanning_many_chunks_keep_their_bytes():

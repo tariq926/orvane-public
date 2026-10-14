@@ -267,7 +267,11 @@ def _refuse_constant(_name: str) -> NoReturn:
 
 
 def _decode_line(line: bytes) -> _WireChunk:
-    """Decode one line strictly; JSON, UTF-8 and validation failures are all `ValueError`."""
+    """Decode one line strictly.
+
+    JSON, UTF-8 and validation failures are `ValueError`; nesting too deep for the decoder is
+    `RecursionError`.
+    """
     document = json.loads(
         line, object_pairs_hook=_refuse_duplicate_keys, parse_constant=_refuse_constant
     )
@@ -278,7 +282,7 @@ def _parse_line(line: bytes) -> StreamChunk:
     """Parse one stream line, refusing anything outside the protocol without quoting it."""
     try:
         wire = _decode_line(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         wire = None
     if wire is None:
         raise ModelProtocolError(_MALFORMED)

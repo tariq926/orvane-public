@@ -19,9 +19,11 @@ Orvane reaches local models through one client, by tier, never by model name:
   injected monotonic clock.
 - `extract(output_model, request, context)` runs the quarantine tier with the output model's JSON
   schema as a hard constraint and returns a validated instance of that model, or fails. The model
-  must be a `QuarantineOutput` with a closed, bounded schema, so the result is never open-ended
-  text: only enums, literals, numbers, booleans, dates, strings with a maximum length, bounded
-  arrays and closed nested models. It cannot carry tools.
+  must be a `QuarantineOutput` whose validator is closed and bounded, so the result is never
+  open-ended text: only enums, literals, bounded integers, finite floats, booleans, dates, times,
+  UUIDs, strings and arrays with a capped maximum length, and closed nested models. The check is
+  on the validator (pydantic core schema), not the JSON schema, which can be customised to claim
+  bounds that validation lacks. It cannot carry tools.
 - Calls declare the untrusted sources in their prompt as taint (`untrusted:<source>`): `chat`
   refuses tainted calls (invariant 2), `extract` requires at least one source, and the taint is
   stamped on the record.
@@ -92,12 +94,13 @@ Key decisions (ADR 0006):
   control characters, other schemes, bad durations and out-of-range settings are refused without
   quoting values or chaining exceptions.
 - Messages: roles are closed; tool calls only on assistant messages; tool results need a tool
-  name; requests need at least one message and a positive `max_tokens`; lone surrogates and
-  non-finite numbers are refused at any depth.
+  name; requests need at least one message and a positive `max_tokens`; lone surrogates,
+  non-finite numbers and JSON nested deeper than 32 levels are refused.
 - Backend: the wire body matches what the live runtime accepted (probed against Ollama 0.30.7);
   streamed deltas, tool calls and stop reasons parse; connection failures, timeouts, missing
   models, other statuses, every other HTTP failure, compressed responses, error lines, malformed
-  (duplicate keys, non-finite numbers, invalid UTF-8) or oversized lines and streams that end
+  (duplicate keys, non-finite numbers, invalid UTF-8, nesting deep enough to exhaust the decoder)
+  or oversized lines and streams that end
   early map to the right errors without content or context; line splitting is linear.
 - Client: deltas stream in order; timing and the deadline use the injected clock; `chat` refuses
   the quarantine tier and tainted calls; calls to tools not offered are refused; extraction needs
@@ -105,6 +108,8 @@ Key decisions (ADR 0006):
   configuration is copied; completed calls are recorded once under `model:<tier>` with the
   declared data class and taint; abandoned streams are not; a replayed session reproduces
   responses and detects divergence.
-- Outputs: closed, bounded models are accepted; unbounded strings and arrays, open dictionaries,
-  unconstrained values, permissive nested models, recursion and customised schemas that open the
-  shape are refused at definition, or at use for models completed later.
+- Outputs: closed, bounded models are accepted; unbounded or over-cap strings and arrays,
+  unbounded integers, non-finite floats, open dictionaries, unconstrained values, permissive
+  nested models, recursion, validators that run before or instead of type checks, and JSON
+  schemas that claim bounds validation lacks are refused at definition, or at use for models
+  completed later.

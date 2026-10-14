@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from orvane.cognition.messages import (
+    MAX_JSON_DEPTH,
     MAX_TOKENS_LIMIT,
     ChatMessage,
     ChatRequest,
@@ -91,6 +92,25 @@ def test_tool_arguments_and_parameters_must_be_finite_at_any_depth(bad):
         ToolCall(name="clock.now", arguments={"deep": [{"x": bad}]})
     with pytest.raises(ValidationError, match="must be finite"):
         ToolSpec(name="clock.now", description="x", parameters={"default": bad})
+
+
+def nested(depth: int) -> dict:
+    """An object nesting arrays so that the whole value is `depth` levels deep."""
+    value: object = 1
+    for _ in range(depth - 1):
+        value = [value]
+    return {"x": value}
+
+
+def test_tool_arguments_may_nest_up_to_the_depth_limit():
+    assert ToolCall(name="clock.now", arguments=nested(MAX_JSON_DEPTH)).arguments
+
+
+def test_tool_arguments_nesting_deeper_than_the_limit_are_refused():
+    with pytest.raises(ValidationError, match=f"deeper than {MAX_JSON_DEPTH} levels"):
+        ToolCall(name="clock.now", arguments=nested(MAX_JSON_DEPTH + 1))
+    with pytest.raises(ValidationError, match="deeper than"):
+        ToolSpec(name="clock.now", description="x", parameters=nested(MAX_JSON_DEPTH + 1))
 
 
 def test_json_objects_must_hold_valid_unicode():

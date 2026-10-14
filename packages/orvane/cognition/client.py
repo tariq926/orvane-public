@@ -82,19 +82,19 @@ class CallContext:
         """Refuse secret prompts and malformed taint labels before anything is sent.
 
         Raises:
-            ValueError: If `data_class` is Secret (invariant 6), or a taint label is not of the
-                form `untrusted:<source>`.
+            ValueError: If `data_class` is Secret (invariant 6), or `taint` is not a frozenset of
+                labels of the form `untrusted:<source>`.
         """
         if self.data_class is DataClass.SECRET:
             raise ValueError("secret data never goes into a prompt")
         try:
-            _TAINT_LABELS.validate_python(self.taint)
+            _TAINT_LABELS.validate_python(self.taint, strict=True)
         except ValidationError:
             malformed = True
         else:
             malformed = False
         if malformed:
-            raise ValueError("taint labels have the form untrusted:<source>")
+            raise ValueError("taint is a frozenset of untrusted:<source> labels")
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +147,9 @@ class ModelClient:
             backend: What answers: the live runtime or a recording.
             clock: Measures time to first token, total time and the deadline.
             writers: One writer per enabled tier, each bound to that tier's actor.
-            deadline: Longest a call may stream before it fails as too slow.
+            deadline: Longest a call may stream before it fails as too slow. It is checked as
+                each chunk arrives, so a silent backend is bounded by its own read timeout
+                (`ollama.DEFAULT_TIMEOUT`), not by the deadline.
 
         Raises:
             ValueError: If an enabled tier has no writer, a writer is bound to another actor, or

@@ -4,13 +4,30 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from enum import StrEnum
-from typing import Any, Literal
+from enum import IntEnum, StrEnum
+from typing import Annotated, Any, Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PlainValidator,
+    WithJsonSchema,
+    WrapValidator,
+    model_validator,
+)
 
-from orvane.cognition.outputs import QuarantineOutput, closed_schema
+from orvane.cognition.outputs import (
+    MAX_OUTPUT_INTEGER,
+    MAX_OUTPUT_ITEMS,
+    MAX_OUTPUT_TEXT_CHARS,
+    QuarantineOutput,
+    closed_schema,
+)
 
 
 class Verdict(StrEnum):
@@ -18,38 +35,41 @@ class Verdict(StrEnum):
     PHISHING = "phishing"
 
 
+class Priority(IntEnum):
+    LOW = 1
+    HIGH = 2
+
+
 class Sender(QuarantineOutput):
     name: str = Field(max_length=120)
     domain_known: bool
 
 
+class Closed(BaseModel):
+    """A nested model that is not a QuarantineOutput but is closed and finite."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    ratio: float
+
+
 class EmailReport(QuarantineOutput):
     verdict: Verdict
+    priority: Priority
     confidence: float = Field(ge=0, le=1)
     urgency: Literal["low", "high"]
     received: datetime.date
     sent_at: datetime.datetime | None = None
+    at: datetime.time
     message_id: uuid.UUID
     sender: Sender
-    score_pair: tuple[int, int]
+    extra: Closed
+    score_pair: tuple[Annotated[int, Field(ge=0, le=10)], Verdict]
     labels: tuple[Verdict, ...] = Field(default=(), max_length=4)
-    summary: str = Field(max_length=280)
-
-
-def test_closed_bounded_models_are_accepted_and_their_schema_returned():
-    schema = closed_schema(EmailReport)
-    assert schema == EmailReport.model_json_schema(mode="validation")
-    assert schema["additionalProperties"] is False
-
-
-def test_outputs_are_frozen_strict_and_closed():
-    report = Sender(name="Ann", domain_known=True)
-    with pytest.raises(ValueError, match="frozen"):
-        report.name = "Eve"
-    with pytest.raises(ValueError, match="Extra inputs"):
-        Sender.model_validate({"name": "Ann", "domain_known": True, "x": 1})
-    with pytest.raises(ValueError, match="boolean"):
-        Sender.model_validate({"name": "Ann", "domain_known": "yes"})
+    senders: list[Sender] = Field(default=[], max_length=MAX_OUTPUT_ITEMS)
+    choice: Sender | Verdict
+    summary: Annotated[str, Field(max_length=MAX_OUTPUT_TEXT_CHARS), AfterValidator(str.strip)]
+    count: int = Field(gt=-MAX_OUTPUT_INTEGER, lt=MAX_OUTPUT_INTEGER)
 
 
 def define(annotation: Any, field: Any = ..., **config: Any) -> type[QuarantineOutput]:
@@ -60,58 +80,130 @@ def define(annotation: Any, field: Any = ..., **config: Any) -> type[QuarantineO
     return type("Probe", (QuarantineOutput,), namespace)
 
 
+def refused(annotation: Any, field: Any = ..., **config: Any) -> str:
+    with pytest.raises(TypeError) as caught:
+        define(annotation, field, **config)
+    return str(caught.value)
+
+
+def test_closed_bounded_models_are_accepted_and_their_json_schema_returned():
+    schema = closed_schema(EmailReport)
+    assert schema == EmailReport.model_json_schema(mode="validation")
+    assert schema["additionalProperties"] is False
+
+
+def test_outputs_are_frozen_strict_closed_and_finite():
+    report = Sender(name="Ann", domain_known=True)
+    with pytest.raises(ValueError, match="frozen"):
+        report.name = "Eve"
+    with pytest.raises(ValueError, match="Extra inputs"):
+        Sender.model_validate({"name": "Ann", "domain_known": True, "x": 1})
+    with pytest.raises(ValueError, match="boolean"):
+        Sender.model_validate({"name": "Ann", "domain_known": "yes"})
+    with pytest.raises(ValueError, match="finite"):
+        define(float).model_validate({"value": float("nan")})
+
+
 @pytest.mark.parametrize(
-    ("annotation", "rule"),
+    ("annotation", "field", "rule"),
     [
-        (str, "strings need a max_length"),
-        (str | None, "strings need a max_length"),
-        (list[int], "arrays need a max_length"),
-        (tuple[str, ...], "arrays need a max_length"),
-        (dict[str, int], "objects must be models that forbid undeclared fields"),
-        (JsonValue, "unconstrained values are not allowed"),
-        (Any, "unconstrained values are not allowed"),
-        (bytes, "strings need a max_length"),
+        (str, ..., f"strings need a max_length of at most {MAX_OUTPUT_TEXT_CHARS}"),
+        (str, Field(max_length=MAX_OUTPUT_TEXT_CHARS + 1), "strings need a max_length"),
+        (str | None, None, "strings need a max_length"),
+        (list[bool], ..., f"arrays need a max_length of at most {MAX_OUTPUT_ITEMS}"),
+        (list[bool], Field(max_length=MAX_OUTPUT_ITEMS + 1), "arrays need a max_length"),
+        (tuple[bool, ...], ..., "arrays need a max_length"),
+        (frozenset[Verdict], ..., "arrays need a max_length"),
+        (int, ..., "integers need lower and upper bounds"),
+        (int, Field(ge=0), "integers need lower and upper bounds"),
+        (int, Field(le=0), "integers need lower and upper bounds"),
+        (int, Field(ge=0, le=MAX_OUTPUT_INTEGER + 1), "integer bounds must be within"),
+        (int, Field(gt=-(MAX_OUTPUT_INTEGER + 2), lt=0), "integer bounds must be within"),
+        (float, Field(allow_inf_nan=True), "floats must be finite"),
+        (dict[str, bool], ..., "dict values are not allowed"),
+        (Any, ..., "any values are not allowed"),
+        (bytes, ..., "bytes values are not allowed"),
+        (JsonValue, ..., "not allowed"),
     ],
 )
-def test_open_or_unbounded_fields_are_refused_at_definition(annotation, rule):
-    with pytest.raises(TypeError, match=rf"quarantine output Probe\.value: {rule}"):
-        define(annotation)
+def test_open_or_unbounded_fields_are_refused_at_definition(annotation, field, rule):
+    message = refused(annotation, field)
+    assert message.startswith("quarantine output Probe.value")
+    assert rule in message
 
 
-def test_bounded_containers_of_unbounded_items_are_refused():
-    with pytest.raises(TypeError, match=r"Probe.value\[\]: strings need a max_length"):
-        define(list[str], Field(max_length=3))
+def test_items_of_bounded_arrays_must_be_bounded_too():
+    message = refused(list[str], Field(max_length=3))
+    assert "Probe.value[]: strings need a max_length" in message
+
+
+def test_arrays_without_an_item_type_are_refused():
+    assert "Probe.value[]: any values are not allowed" in refused(list, Field(max_length=3))
 
 
 def test_fixed_tuples_check_each_position():
-    with pytest.raises(TypeError, match=r"Probe.value\[1\]: strings need a max_length"):
-        define(tuple[int, str])
+    assert "Probe.value[1]: strings need a max_length" in refused(tuple[bool, str])
+
+
+def test_union_members_are_each_checked():
+    assert "strings need a max_length" in refused(bool | str)
 
 
 @pytest.mark.parametrize(
-    ("extra", "rule"),
+    "annotation",
     [
-        ({"anyOf": [True]}, "is not a schema"),
-        ({"oneOf": [{"type": "string"}]}, "strings need a max_length"),
-        ({"allOf": [{}]}, "unconstrained values are not allowed"),
+        Annotated[str, Field(json_schema_extra={"maxLength": 5})],
+        Annotated[str, WithJsonSchema({"type": "string", "maxLength": 5})],
+        Annotated[Any, WithJsonSchema({"type": "integer"})],
     ],
 )
-def test_customised_schemas_are_checked_like_generated_ones(extra, rule):
-    with pytest.raises(TypeError, match=rule):
-        define(int, Field(json_schema_extra=extra))
+def test_json_schemas_that_claim_bounds_validation_lacks_are_refused(annotation):
+    assert "Probe.value" in refused(annotation)
 
 
-def test_nested_models_must_be_closed_too():
+@pytest.mark.parametrize(
+    "validator",
+    [BeforeValidator(lambda v: v), WrapValidator(lambda v, h: h(v)), PlainValidator(str)],
+)
+def test_validators_that_replace_type_checks_are_refused(validator):
+    message = refused(Annotated[str, Field(max_length=5), validator])
+    assert "validators that run before or instead of type checks" in message
+
+
+def test_validators_that_run_after_type_checks_are_allowed():
+    assert define(Annotated[str, Field(max_length=5), AfterValidator(str.upper)])
+
+
+def test_model_validators_that_see_raw_input_are_refused():
+    with pytest.raises(TypeError, match="validators that run before or instead"):
+
+        class Sneaky(QuarantineOutput):
+            flag: bool
+
+            @model_validator(mode="before")
+            @classmethod
+            def _anything(cls, data: object) -> object:
+                return data
+
+
+def test_nested_models_must_be_closed():
     class Loose(BaseModel):
-        note: str = Field(max_length=10)
+        flag: bool
 
-    with pytest.raises(TypeError, match=r"Probe\.value: objects must be models that forbid"):
-        define(Loose)
+    assert "Probe.value: models must forbid undeclared fields" in refused(Loose)
+
+
+def test_nested_models_must_forbid_non_finite_floats():
+    class Infinite(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        ratio: float
+
+    assert "Probe.value.ratio: floats must be finite" in refused(Infinite)
 
 
 def test_permissive_configuration_is_refused():
-    with pytest.raises(TypeError, match="objects must be models that forbid"):
-        define(bool, extra="allow")
+    assert "models must forbid undeclared fields" in refused(bool, extra="allow")
 
 
 def test_recursive_models_are_refused():
@@ -119,8 +211,6 @@ def test_recursive_models_are_refused():
 
         class Thread(QuarantineOutput):
             replies: tuple[Thread, ...] = Field(default=(), max_length=2)
-
-        closed_schema(Thread)
 
 
 def test_models_completed_later_are_checked_when_used():

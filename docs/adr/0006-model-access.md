@@ -25,10 +25,12 @@ and httpx, our HTTP client, honours proxy environment variables by default.
   JSON, refusing duplicate keys and non-finite numbers, with per-line, per-response and tool-call
   caps, a linear-time line splitter and an overall call deadline. Answers may only call tools the
   request offered. Anything else is a protocol error.
-- **Quarantine has its own entry point.** `extract` takes a `QuarantineOutput` model whose JSON
-  schema must be closed and bounded (enums, literals, numbers, booleans, dates, strings with a
-  maximum length, arrays with a maximum size, closed nested models; never open dictionaries,
-  unconstrained values or recursion). It sends that schema as the runtime's format constraint,
+- **Quarantine has its own entry point.** `extract` takes a `QuarantineOutput` model whose
+  validator must be closed and bounded (enums, literals, bounded integers, finite floats,
+  booleans, dates, capped strings and arrays, closed nested models; never open dictionaries,
+  unconstrained values, recursion or validators that bypass type checks). The check walks the
+  validator, not the JSON schema, because a JSON schema can claim bounds that validation does not
+  enforce. It sends the JSON schema as the runtime's format constraint,
   carries no tools, and returns only an instance validated strictly with undeclared fields
   refused. Bounded strings are still attacker-influenced; they reach the planner as handles (U7).
 - **Taint is declared, not inferred.** A call names the untrusted sources in its prompt
