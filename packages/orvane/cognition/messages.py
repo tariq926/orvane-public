@@ -33,6 +33,9 @@ MAX_MESSAGE_CHARS: Final = 1 << 20
 MAX_TOKENS_LIMIT: Final = 32_768
 """Largest `max_tokens` a request may ask for."""
 
+MAX_UNTRUSTED_PARTS: Final = 16
+"""Most untrusted parts one extraction may read."""
+
 MAX_JSON_DEPTH: Final = 32
 """Deepest nesting of tool arguments and parameters; deeper values exhaust recursive encoders."""
 
@@ -183,18 +186,63 @@ class ChatRequest(BaseModel):
         return self
 
 
-class ExtractionRequest(BaseModel):
-    """Content for the quarantine tier to turn into a typed value. It has no way to offer tools.
+UntrustedSource = Annotated[str, StringConstraints(max_length=32, pattern=r"^[a-z0-9_.-]+$")]
+"""Where untrusted content came from, such as `web` or `gmail`; it becomes `untrusted:<source>`."""
+
+
+class UntrustedText(BaseModel):
+    """Content from outside the trust boundary: web pages, email, files, screen text, chats.
+
+    It is its own type, accepted only by `ExtractionRequest`, so no conversation that can call
+    tools can hold it (invariant 2) and the taint of a call follows from what it reads rather
+    than from what its caller declares.
 
     Attributes:
-        messages: Instructions and the content to read; at least one message.
+        source: Where the text came from.
+        text: The text itself.
+    """
+
+    model_config = _STRICT
+
+    source: UntrustedSource
+    text: Text = Field(max_length=MAX_MESSAGE_CHARS)
+
+    @property
+    def taint(self) -> str:
+        """The Ledger taint label of this content."""
+        return f"untrusted:{self.source}"
+
+
+class ExtractionRequest(BaseModel):
+    """Untrusted content for the quarantine tier to turn into a typed value.
+
+    It has no way to offer tools. The instructions are Orvane's own and go in the system
+    message; each untrusted part is a separate user message, so parts never run together.
+
+    Attributes:
+        instructions: What to extract; written by Orvane, never derived from the content.
+        content: The untrusted parts to read.
         max_tokens: Most tokens the answer may have.
     """
 
     model_config = _STRICT
 
-    messages: Messages
+    instructions: Text = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    content: Annotated[
+        tuple[UntrustedText, ...], Field(min_length=1, max_length=MAX_UNTRUSTED_PARTS)
+    ]
     max_tokens: MaxTokens
+
+    @property
+    def taint(self) -> frozenset[str]:
+        """The taint labels of every source read."""
+        return frozenset(part.taint for part in self.content)
+
+    def messages(self) -> tuple[ChatMessage, ...]:
+        """The conversation sent to the quarantine tier."""
+        instructions = ChatMessage(role=Role.SYSTEM, content=self.instructions)
+        parts = (ChatMessage(role=Role.USER, content=part.text) for part in self.content)
+        return (instructions, *parts)
 
 
 class StopReason(StrEnum):

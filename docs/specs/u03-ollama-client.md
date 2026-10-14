@@ -24,9 +24,11 @@ Orvane reaches local models through one client, by tier, never by model name:
   UUIDs, strings and arrays with a capped maximum length, and closed nested models. The check is
   on the validator (pydantic core schema), not the JSON schema, which can be customised to claim
   bounds that validation lacks. It cannot carry tools.
-- Calls declare the untrusted sources in their prompt as taint (`untrusted:<source>`): `chat`
-  refuses tainted calls (invariant 2), `extract` requires at least one source, and the taint is
-  stamped on the record.
+- Untrusted content has its own type, `UntrustedText(source, text)`, accepted only by
+  `ExtractionRequest`: a `ChatRequest` cannot hold it (invariant 2). The taint stamped on the
+  record (`untrusted:<source>` per part read) is inferred from the request, never declared by the
+  caller. Extraction instructions are Orvane's own and go in the system message; each untrusted
+  part is a separate user message.
 - Every completed call is recorded as a `model.call` event by the tier's own `EventWriter`
   (`model:<tier>`), with the data class the caller declares. A replay backend serves recorded
   responses for the same requests, so a session can be re-run without a model.
@@ -76,8 +78,8 @@ Key decisions (ADR 0006):
 ## Threat questions (sdlc 6.2)
 
 1. **Untrusted input:** prompt content may carry untrusted text only through `extract` (TQ),
-   whose output is closed, bounded, schema-constrained and validated; `chat` refuses calls that
-   declare taint, and its callers must pass handles (U7). The runtime's own output is untrusted
+   whose output is closed, bounded, schema-constrained and validated; `chat` requests have no
+   type for untrusted content, and its callers must pass handles (U7). The runtime's own output is untrusted
    too: it is parsed strictly, size-capped, time-bounded and never executed. Residual risk: a
    local process squatting on the runtime's port reads prompts (ADR 0006, follow-up in U21).
 2. **New sinks:** HTTP to the loopback model runtime.
@@ -101,12 +103,14 @@ Key decisions (ADR 0006):
   models, other statuses, every other HTTP failure, compressed responses, error lines, malformed
   (duplicate keys, non-finite numbers, invalid UTF-8, nesting deep enough to exhaust the decoder)
   or oversized lines and streams that end
-  early map to the right errors without content or context; line splitting is linear.
+  early map to the right errors without content or context; each streamed byte is scanned for a
+  newline exactly once, however the stream is chunked.
 - Client: deltas stream in order; timing and the deadline use the injected clock; `chat` refuses
-  the quarantine tier and tainted calls; calls to tools not offered are refused; extraction needs
-  taint and a closed `QuarantineOutput`, and validates its output; disabled tiers fail cleanly; the
+  the quarantine tier and records no taint; calls to tools not offered are refused; extraction
+  needs a closed `QuarantineOutput`, records the taint of every source it reads, and validates its
+  output; disabled tiers fail cleanly; the
   configuration is copied; completed calls are recorded once under `model:<tier>` with the
-  declared data class and taint; abandoned streams are not; a replayed session reproduces
+  declared data class; abandoned streams are not; a replayed session reproduces
   responses and detects divergence.
 - Outputs: closed, bounded models are accepted; unbounded or over-cap strings and arrays,
   unbounded integers, non-finite floats, open dictionaries, unconstrained values, permissive
