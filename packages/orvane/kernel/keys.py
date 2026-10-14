@@ -95,7 +95,9 @@ class SubjectKeyStore:
     ) -> tuple[KeyId, SecretKey]:
         """Return the key that new events of this subject and class are encrypted with.
 
-        Reuses the current key while it is inside its rotation window, otherwise creates one.
+        Reuses the current key while `now_us` is inside its rotation window, otherwise creates
+        one. A key created in the future (the clock was wrong and has since been corrected) is
+        never reused, so a bad clock cannot stretch a key's lifetime or its message count.
 
         Raises:
             SecretDataRefusedError: For Secret data.
@@ -103,9 +105,9 @@ class SubjectKeyStore:
         lifetime = self._retention.lifetime(data_class)
         row = self._db.execute(
             "SELECT key_id, wrapped FROM subject_keys"
-            " WHERE subject = ? AND data_class = ? AND write_until_us > ?"
+            " WHERE subject = ? AND data_class = ? AND created_us <= ? AND write_until_us > ?"
             " ORDER BY created_us DESC LIMIT 1",
-            (subject, data_class.value, now_us),
+            (subject, data_class.value, now_us, now_us),
         ).fetchone()
         if row is not None:
             key_id = KeyId(row[0])

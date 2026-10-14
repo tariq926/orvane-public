@@ -4,10 +4,9 @@ This module is the facade the rest of Orvane uses. It owns the database connecti
 access with a lock, and wraps every write in one SQLite transaction. The Ledger is synchronous and
 thread-safe; async callers run it through `asyncio.to_thread` so the event loop never blocks.
 
-Time only moves forward inside the Ledger: the effective time is the later of the clock and the
-newest moment the Ledger has already seen. A clock set backwards can therefore never make expired
-data readable again or stamp an event earlier than its predecessor. A clock set far forwards errs
-toward forgetting early, which is the privacy-safe direction.
+The Ledger trusts the injected clock (ADR 0003). Order comes from sequence numbers, never from
+timestamps. Expiry, once a read observes it, is made permanent on the spot by shredding, so setting
+the clock back can never make expired data readable again.
 """
 
 from __future__ import annotations
@@ -103,7 +102,6 @@ class Ledger:
         try:
             master = self._load_master_key(self._db, master_keys)
             self._keys = SubjectKeyStore(self._db, master, retention or RetentionPolicy())
-            self._high_water_us = store.latest_ts_us(self._db)
             with self._write() as txn:
                 ensure_master_key_matches(self._db, master)
                 shred.enforce_retention(txn)
@@ -141,7 +139,9 @@ class Ledger:
         if not is_event_id(event_id):
             raise UnknownEventError("no event has the requested id")
         with self._read() as db:
-            return self._open_record(store.fetch_by_id(db, event_id))
+            opened = self._open_record(store.fetch_by_id(db, event_id))
+        self._make_expiry_permanent([opened])
+        return opened
 
     def iter_events(
         self, *, session: SessionId | None = None, after_seq: int = 0
@@ -149,7 +149,8 @@ class Ledger:
         """Yield events in sequence order, optionally for one session or after a position.
 
         Events are fetched in pages and the lock is released between pages, so writers are never
-        blocked for the length of a scan. Events appended during iteration are included.
+        blocked for the length of a scan. Events appended during iteration are included, which
+        covers the `redaction` event recorded when the scan itself observes expired keys.
         """
         while True:
             with self._read() as db:
@@ -157,8 +158,9 @@ class Ledger:
                     db, after_seq=after_seq, session=session, limit=self._page_size
                 )
                 opened = [self._open_record(record) for record in page]
+            shredded = self._make_expiry_permanent(opened)
             yield from opened
-            if len(page) < self._page_size:
+            if not page or (len(page) < self._page_size and not shredded):
                 return
             after_seq = page[-1].seq
 
@@ -248,7 +250,7 @@ class Ledger:
             except sqlite3.Error as err:
                 raise LedgerStorageError("the ledger could not start a write") from err
             try:
-                yield WriteTransaction(db, self._keys, self._advance_time())
+                yield WriteTransaction(db, self._keys, self._now_us())
                 db.execute("COMMIT")
             except BaseException as err:
                 self._roll_back(db)
@@ -281,14 +283,25 @@ class Ledger:
             raise LedgerClosedError("the ledger is closed")
         return self._db
 
-    def _advance_time(self) -> int:
-        """Return the effective time in microseconds. Call only while holding the lock."""
-        self._high_water_us = max(self._high_water_us, to_epoch_us(self._clock.now()))
-        return self._high_water_us
+    def _now_us(self) -> int:
+        return to_epoch_us(self._clock.now())
+
+    def _make_expiry_permanent(self, opened: list[OpenedEvent]) -> bool:
+        """Shred expired keys as soon as a read notices them.
+
+        Without this, an expired key that the retention job had not reached yet would become
+        readable again if the clock were set back.
+
+        Returns:
+            Whether keys were shredded (and a `redaction` event appended).
+        """
+        if not any(o.content == Forgotten(ForgetReason.EXPIRED) for o in opened):
+            return False
+        return bool(self.enforce_retention().key_ids)
 
     def _open_record(self, record: LedgerRecord) -> OpenedEvent:
         event = record.event
-        key = self._keys.lookup(event.key_id, self._advance_time())
+        key = self._keys.lookup(event.key_id, self._now_us())
         if isinstance(key, ForgetReason):
             return OpenedEvent(record=record, content=Forgotten(key))
         payload = _decrypt(key, record, event.payload_ct, Purpose.EVENT_PAYLOAD)
@@ -302,7 +315,14 @@ class Ledger:
     def _finish_redaction(self, receipt: RedactionReceipt) -> RedactionReceipt:
         if not receipt.key_ids:
             return receipt
-        finished = replace(receipt, residue_cleared=self._checkpoint())
+        try:
+            cleared = self._checkpoint()
+        except LedgerStorageError:
+            # The keys are already destroyed and committed; failing here would tell the caller
+            # that nothing was forgotten. Report the uncleared residue instead.
+            _log.error("ledger.checkpoint_failed")
+            cleared = False
+        finished = replace(receipt, residue_cleared=cleared)
         _log.info(
             "ledger.redaction",
             keys_shredded=len(finished.key_ids),

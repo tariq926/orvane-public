@@ -22,6 +22,7 @@ SCHEMA_VERSION: Final = 1
 _MIN_SQLITE: Final = (3, 37, 0)  # STRICT tables
 _PRIVATE_FILE: Final = 0o600
 _PRIVATE_DIR: Final = 0o700
+_SIDE_FILE_SUFFIXES: Final = ("-wal", "-shm", "-journal")
 _BUSY_TIMEOUT_SECONDS: Final = 5.0
 """How long to wait for another process (for example a backup) to release the database."""
 
@@ -127,38 +128,57 @@ def _prepare_file(path: Path) -> None:
         path.touch(exist_ok=True)
         return
     path.parent.mkdir(mode=_PRIVATE_DIR, parents=True, exist_ok=True)
-    _secure_directory(path.parent)
-    _secure_file(path)
-
-
-def _secure_directory(directory: Path) -> None:
     try:
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as err:
         raise LedgerError("the ledger directory must be a real directory, not a symlink") from err
     try:
-        info = os.fstat(fd)
-        _require_current_user(info)
-        _restrict_mode(fd, info, _PRIVATE_DIR)
+        _secure_directory(dir_fd)
+        _secure_file(dir_fd, path.name)
+        for suffix in _SIDE_FILE_SUFFIXES:
+            _check_side_file(dir_fd, path.name + suffix)
     finally:
-        os.close(fd)
+        os.close(dir_fd)
 
 
-def _secure_file(path: Path) -> None:
+def _secure_directory(dir_fd: int) -> None:
+    info = os.fstat(dir_fd)
+    _require_current_user(info)
+    _restrict_mode(dir_fd, info, _PRIVATE_DIR)
+
+
+def _secure_file(dir_fd: int, name: str) -> None:
     try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, _PRIVATE_FILE)
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, _PRIVATE_FILE, dir_fd=dir_fd)
     except OSError as err:
         raise LedgerError("the ledger file must be a regular file, not a symlink") from err
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise LedgerError("the ledger file must be a regular file")
-        _require_current_user(info)
-        if info.st_nlink != 1:
-            raise LedgerError("the ledger file must not be hard-linked")
+        _require_private_regular_file(info)
         _restrict_mode(fd, info, _PRIVATE_FILE)
     finally:
         os.close(fd)
+
+
+def _check_side_file(dir_fd: int, name: str) -> None:
+    """Refuse SQLite side files that are not the user's own regular files.
+
+    Someone could have planted them before the directory was made private, and SQLite would
+    otherwise use them as they are.
+    """
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    _require_private_regular_file(info)
+
+
+def _require_private_regular_file(info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode):
+        raise LedgerError("ledger files must be regular files")
+    _require_current_user(info)
+    if info.st_nlink != 1:
+        raise LedgerError("ledger files must not be hard-linked")
 
 
 def _require_current_user(info: os.stat_result) -> None:

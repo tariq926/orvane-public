@@ -134,6 +134,17 @@ def test_a_hard_linked_database_is_refused(open_ledger, ledger_path, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="symlinks")
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_a_planted_sqlite_side_file_is_refused(open_ledger, ledger_path, tmp_path, suffix):
+    ledger_path.parent.mkdir(mode=0o700)
+    (tmp_path / "attacker-controlled").touch()
+    ledger_path.with_name(ledger_path.name + suffix).symlink_to(tmp_path / "attacker-controlled")
+
+    with pytest.raises(LedgerError, match="regular files"):
+        open_ledger()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
 def test_a_symlinked_directory_is_refused(open_ledger, ledger_path, tmp_path):
     real = tmp_path / "real-dir"
     real.mkdir()

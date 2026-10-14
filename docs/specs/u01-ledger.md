@@ -47,7 +47,7 @@ CLI commands, async facade for the daemon.
 | `orvane.kernel.shred` | Forgetting a subject and retention enforcement |
 | `orvane.kernel.ledger` | `Ledger` facade: transactions, append, read, verify, forget |
 
-Key decisions (see ADR 0001 and 0002):
+Key decisions (see ADR 0001, 0002 and 0003):
 
 - **Timestamps** are integer microseconds since the Unix epoch, so hashing never depends on float
   formatting.
@@ -56,7 +56,19 @@ Key decisions (see ADR 0001 and 0002):
 - **Key rotation:** a subject key accepts writes for one rotation period (default one day) and is
   shredded when its data-class lifetime ends. An event is therefore retained for between
   `lifetime - rotation` and `lifetime`, never longer.
-- **Expired keys are unreadable immediately**, even before the retention job shreds them.
+- **Expired keys are unreadable immediately**, and a read that notices expiry shreds the key on
+  the spot, so a clock set back later cannot revive the data. Event timestamps record the clock;
+  order comes only from sequence numbers. Keys created under a future clock are never reused
+  (ADR 0003).
+- **The master key is created only for a brand-new Ledger.** An existing Ledger whose keychain
+  entry is missing fails with `MasterKeyMissingError`, and a sealed check value catches a wrong
+  key at open.
+- **Failures leave no half-written state.** A failed commit rolls back; a failed rollback closes
+  the Ledger. Database errors surface as `LedgerStorageError`.
+- **Forgetting reports residue honestly:** receipts say whether the write-ahead log was
+  truncated after shredding, and every open truncates it again.
+- **File safety:** the directory is owned by the user and made 0700; the database and SQLite side
+  files must be the user's own regular, non-hard-linked files. Checks use descriptors, not paths.
 - **Keys and events share one SQLite file**, so shredding keys and appending the `redaction` event
   commit atomically. Subject keys are stored wrapped by the master key, so a leftover disk block
   holding a wrapped key is useless without the keychain.

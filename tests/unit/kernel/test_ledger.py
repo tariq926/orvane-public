@@ -29,6 +29,7 @@ from orvane.kernel.events import (
     NewEvent,
     Revealed,
     SessionId,
+    SubjectId,
     new_event_id,
 )
 from orvane.kernel.hashchain import GENESIS_HASH
@@ -447,32 +448,60 @@ def test_failure_to_begin_a_write_is_a_storage_error(ledger):
         ledger.append(event())
 
 
-def test_a_clock_set_backwards_never_revives_expired_data(ledger, clock):
+def test_observed_expiry_survives_the_clock_being_set_back(open_ledger, clock):
+    ledger = open_ledger()
     record = ledger.append(event(data_class=DataClass.SENSITIVE))
     clock.advance(timedelta(days=8))
     assert ledger.get(record.event.id).content == Forgotten(ForgetReason.EXPIRED)
+    ledger.close()
 
     clock.advance(timedelta(days=-8))
 
-    assert ledger.get(record.event.id).content == Forgotten(ForgetReason.EXPIRED)
+    assert open_ledger().get(record.event.id).content == Forgotten(ForgetReason.SHREDDED)
 
 
-def test_timestamps_never_go_backwards(ledger, clock):
+def test_expiry_observed_while_scanning_is_made_permanent(ledger, clock):
+    ledger.append(event(data_class=DataClass.SENSITIVE))
+    clock.advance(timedelta(days=8))
+
+    types = [o.record.event.type for o in ledger.iter_events()]
+    clock.advance(timedelta(days=-8))
+
+    assert types == ["chat.message", "redaction"]
+    assert isinstance(next(ledger.iter_events()).content, Forgotten)
+
+
+def test_timestamps_record_the_clock_and_order_comes_from_the_sequence(ledger, clock):
     first = ledger.append(event())
     clock.advance(timedelta(hours=-1))
 
     second = ledger.append(event())
 
-    assert second.event.ts_us == first.event.ts_us
+    assert second.seq == first.seq + 1
+    assert second.event.ts_us < first.event.ts_us
+    assert ledger.verify().events_checked == 2
 
 
-def test_the_clock_high_water_mark_survives_reopening(open_ledger, clock):
-    first = open_ledger()
-    later = first.append(event()).event.ts_us
-    first.close()
-    clock.advance(timedelta(hours=-1))
+def test_a_corrected_forward_clock_jump_does_not_freeze_rotation_or_retention(ledger, clock):
+    clock.advance(timedelta(days=365 * 50))
+    future = ledger.append(event(data_class=DataClass.SENSITIVE))
+    clock.advance(timedelta(days=-365 * 50))
 
-    assert open_ledger().append(event()).event.ts_us == later
+    present = ledger.append(event(data_class=DataClass.SENSITIVE))
+    clock.advance(timedelta(days=7))
+
+    assert present.event.key_id != future.event.key_id
+    assert ledger.get(present.event.id).content == Forgotten(ForgetReason.EXPIRED)
+
+
+def test_forgetting_reports_residue_when_the_checkpoint_fails(ledger):
+    ledger.append(event())
+    ledger._db = FailingConnection(ledger._db, {"PRAGMA wal_checkpoint(TRUNCATE)"})
+
+    receipt = ledger.forget_subject(SubjectId("ses_1"), session=SessionId("ses_1"), actor="user")
+
+    assert len(receipt.key_ids) == 1
+    assert not receipt.residue_cleared
 
 
 def test_callers_cannot_write_under_the_kernel_subject(ledger):

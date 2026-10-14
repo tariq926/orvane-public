@@ -36,12 +36,6 @@ def head(db: sqlite3.Connection) -> tuple[int, str]:
     return (0, GENESIS_HASH) if row is None else (row[0], row[1])
 
 
-def latest_ts_us(db: sqlite3.Connection) -> int:
-    """Return the timestamp of the newest record, or 0 for an empty Ledger."""
-    row = db.execute("SELECT ts_us FROM events ORDER BY seq DESC LIMIT 1").fetchone()
-    return 0 if row is None else int(row[0])
-
-
 def insert(db: sqlite3.Connection, record: LedgerRecord) -> None:
     """Append `record` as a new row."""
     event = record.event
