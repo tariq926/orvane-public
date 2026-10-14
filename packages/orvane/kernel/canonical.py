@@ -9,6 +9,7 @@ so floats survive decode and re-encode unchanged.
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 
 from pydantic import JsonValue
 
@@ -27,16 +28,18 @@ def canonical_json(value: object) -> bytes:
         ValueError: For non-finite floats or text that is not valid Unicode (lone surrogates).
         TypeError: For values JSON cannot represent.
     """
-    try:
+    # Each error is raised after its `suppress` block, so it does not chain the original, which
+    # holds the value itself.
+    text: str | None = None
+    with suppress(ValueError):
         text = json.dumps(
             value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
-    except ValueError as err:
-        raise ValueError("JSON numbers must be finite") from err
-    try:
+    if text is None:
+        raise ValueError("JSON numbers must be finite")
+    with suppress(UnicodeEncodeError):
         return text.encode("utf-8")
-    except UnicodeEncodeError as err:
-        raise ValueError("JSON text must be valid UTF-8") from err
+    raise ValueError("JSON text must be valid UTF-8")
 
 
 def decode_json(data: bytes) -> JsonValue:
@@ -45,8 +48,7 @@ def decode_json(data: bytes) -> JsonValue:
     Raises:
         ValueError: If the bytes are not valid UTF-8 JSON.
     """
-    try:
+    with suppress(UnicodeDecodeError, json.JSONDecodeError):
         decoded: JsonValue = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
-        raise ValueError("stored bytes are not valid JSON") from err
-    return decoded
+        return decoded
+    raise ValueError("stored bytes are not valid JSON")

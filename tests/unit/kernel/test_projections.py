@@ -3,6 +3,7 @@ import logging
 from datetime import timedelta
 
 import pytest
+from assertions import assert_unchained
 
 from orvane.kernel.bus import EventBus
 from orvane.kernel.data_classes import DataClass
@@ -508,9 +509,7 @@ async def test_a_failing_projection_clears_every_view(ledger):
 
     assert caught.value.seq == 4
     assert caught.value.projection == "Exploding"
-    assert "secret" not in str(caught.value)
-    assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__
+    assert_unchained(caught.value, "secret")
     assert first.current.texts == second.current.texts == {}
     assert runner.position == 0
 

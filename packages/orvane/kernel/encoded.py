@@ -7,6 +7,7 @@ hash chain encodes it with the same canonical encoder, so it is the same bytes.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Final
 
@@ -52,10 +53,11 @@ def encode_event(event: NewEvent) -> EncodedEvent:
 
 
 def _encode(value: object, part: str, limit: int) -> bytes:
-    try:
+    encoded: bytes | None = None
+    with suppress(ValueError, TypeError):
         encoded = canonical_json(value)
-    except (ValueError, TypeError):
-        raise InvalidEventError(f"event {part} is not canonical JSON") from None
+    if encoded is None:
+        raise InvalidEventError(f"event {part} is not canonical JSON")
     if len(encoded) > limit:
         raise InvalidEventError(f"event {part} exceeds {limit} bytes")
     return encoded

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import secrets
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, Self
@@ -65,11 +66,11 @@ class SecretKey:
         Raises:
             ValueError: If the text is not base64 of exactly 32 bytes.
         """
-        try:
-            material = base64.b64decode(text.encode("ascii"), validate=True)
-        except (binascii.Error, UnicodeEncodeError) as err:
-            raise ValueError("secret key text is not valid base64") from err
-        return cls(material)
+        # Raised after the `suppress` block so that it does not chain the original: a
+        # `UnicodeEncodeError` holds the whole key text.
+        with suppress(binascii.Error, UnicodeEncodeError):
+            return cls(base64.b64decode(text.encode("ascii"), validate=True))
+        raise ValueError("secret key text is not valid base64")
 
     def to_text(self) -> str:
         """Encode the key as base64 for storage in a text-only keychain."""

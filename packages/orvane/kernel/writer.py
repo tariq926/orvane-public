@@ -11,6 +11,7 @@ by definition (ADR 0005).
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Final, Protocol
 
 from pydantic import TypeAdapter, ValidationError
@@ -44,10 +45,12 @@ class EventWriter:
             ValueError: If `actor` is not a valid actor. Refused here rather than at the first
                 append, so a miswired component fails when it is built.
         """
-        try:
-            self._actor: Final = _ACTOR.validate_python(actor, strict=True)
-        except ValidationError:
-            raise ValueError("not a valid actor") from None
+        validated: str | None = None
+        with suppress(ValidationError):
+            validated = _ACTOR.validate_python(actor, strict=True)
+        if validated is None:
+            raise ValueError("not a valid actor")
+        self._actor: Final = validated
         self._sink: Final = sink
 
     @property
