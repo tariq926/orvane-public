@@ -50,10 +50,17 @@ and httpx, our HTTP client, honours proxy environment variables by default.
 - The scheduler (Phase 2) can wrap the backend without changing callers.
 - A cloud backend (Section 15.4) would be a separate, explicitly routed backend with its own ADR;
   this client cannot be pointed off the machine by configuration.
-- **Open risk: port squatting.** Loopback rules out other machines, not other local processes. If
-  Ollama is not running, any local process that binds its port receives every prompt, including
-  Personal and Sensitive ones. The strict parser limits what such a process can do to Orvane, but
-  not what it can read. Verifying the process that owns the socket (or moving to a Unix socket
-  with checked ownership) is a follow-up for the daemon work (U21).
+- **Port squatting is checked by socket owner.** Loopback rules out other machines, not other
+  local users: if Ollama is not running, any local user could bind its port and receive every
+  prompt. Before each call, `RuntimeOwnerGuard` reads the kernel's socket tables
+  (`/proc/net/tcp`, `/proc/net/tcp6`) and requires every socket that could accept the connection
+  (exact address, wildcard, IPv4-mapped) to be owned by the user running Orvane or an account in
+  `backend.trusted_users` (`ollama` for the packaged service). Nothing listening fails as
+  unavailable without connecting; an untrusted owner, or a system without the tables, fails
+  closed with `ModelRuntimeUntrustedError`. While the runtime runs, no other user can take its
+  port (Linux shares `SO_REUSEPORT` only within one user). Residual risks: a process of the same
+  user is not distinguished (it can already read Orvane's memory and files), and a port bound in
+  the moment between the check and the connection is not detected. macOS and Windows need their
+  own lookup before Orvane can talk to a model there.
 - A caller cancelled while a completed call is being recorded may leave a record of an answer it
   never received; replay treats it like any other call.

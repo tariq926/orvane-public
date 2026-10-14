@@ -34,6 +34,7 @@ from orvane.cognition.messages import (
     ToolName,
     ToolSpec,
 )
+from orvane.cognition.runtime_owner import RuntimeGuard
 from orvane.cognition.tiers import OllamaSettings, TierSettings
 from orvane.kernel.canonical import canonical_json
 
@@ -138,9 +139,15 @@ def ollama_http_client(
 class OllamaBackend:
     """Streams chat answers from the local runtime."""
 
-    def __init__(self, http: httpx.AsyncClient) -> None:
-        """Use `http`, built by `ollama_http_client`; the caller owns and closes it."""
+    def __init__(self, http: httpx.AsyncClient, guard: RuntimeGuard) -> None:
+        """Wire the backend.
+
+        Args:
+            http: Built by `ollama_http_client`; the caller owns and closes it.
+            guard: Checked before every call, so no prompt reaches a runtime it refuses.
+        """
         self._http = http
+        self._guard = guard
 
     async def stream(self, body: Mapping[str, JsonValue]) -> AsyncGenerator[StreamChunk, None]:
         """Stream the answer to `body`; the last chunk has a stop reason.
@@ -148,7 +155,9 @@ class OllamaBackend:
         The body is sent as canonical JSON, the same bytes the Ledger records.
 
         Raises:
-            ModelUnavailableError: If the runtime cannot be reached or the connection fails.
+            ModelRuntimeUntrustedError: If the guard refuses the runtime; nothing is sent.
+            ModelUnavailableError: If nothing listens on the runtime's port, it cannot be
+                reached, or the connection fails.
             ModelTimeoutError: If connecting or the next chunk takes too long.
             ModelNotInstalledError: If the runtime answers 404 to the chat endpoint.
             ModelProtocolError: If `body` is not canonical JSON, or for any other status, a
@@ -156,6 +165,7 @@ class OllamaBackend:
                 or a stream that ends before its last chunk.
         """
         content = _encode_body(body)
+        await self._guard.verify()
         failure: ModelError
         try:
             async with self._http.stream(

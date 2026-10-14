@@ -5,11 +5,13 @@ from typing import ClassVar
 
 import httpx
 import pytest
+from fakes import FakeRuntimeGuard
 
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.errors import (
     ModelNotInstalledError,
     ModelProtocolError,
+    ModelRuntimeUntrustedError,
     ModelTimeoutError,
     ModelUnavailableError,
 )
@@ -32,7 +34,9 @@ from orvane.cognition.ollama import (
 from orvane.cognition.tiers import OllamaSettings, TierSettings
 from orvane.kernel.canonical import canonical_json
 
-SETTINGS = OllamaSettings(kind="ollama", base_url="http://127.0.0.1:11434", keep_alive="30m")
+SETTINGS = OllamaSettings(
+    kind="ollama", base_url="http://127.0.0.1:11434", keep_alive="30m", trusted_users=()
+)
 TIER = TierSettings(model="qwen3:4b", temperature=0.3, num_ctx=4096)
 PRIVATE = "hunter2-private-prompt"
 BODY = {"model": "qwen3:4b", "messages": [{"role": "user", "content": PRIVATE}], "stream": True}
@@ -64,7 +68,11 @@ def done(reason: str = "stop", **message) -> bytes:
 
 
 def backend_answering(
-    *chunks: bytes, status: int = 200, seen: list | None = None, headers: dict | None = None
+    *chunks: bytes,
+    status: int = 200,
+    seen: list | None = None,
+    headers: dict | None = None,
+    guard: FakeRuntimeGuard | None = None,
 ):
     async def body():
         for chunk in chunks:
@@ -75,14 +83,19 @@ def backend_answering(
             seen.append(request)
         return httpx.Response(status, content=body(), headers=headers)
 
-    return OllamaBackend(ollama_http_client(SETTINGS, transport=httpx.MockTransport(handler)))
+    return OllamaBackend(
+        ollama_http_client(SETTINGS, transport=httpx.MockTransport(handler)),
+        guard or FakeRuntimeGuard(),
+    )
 
 
 def backend_raising(error: type[httpx.HTTPError]):
     def handler(request: httpx.Request) -> httpx.Response:
         raise error(PRIVATE, request=request)
 
-    return OllamaBackend(ollama_http_client(SETTINGS, transport=httpx.MockTransport(handler)))
+    return OllamaBackend(
+        ollama_http_client(SETTINGS, transport=httpx.MockTransport(handler)), FakeRuntimeGuard()
+    )
 
 
 async def collect(backend: OllamaBackend) -> list[StreamChunk]:
@@ -157,6 +170,23 @@ def test_free_text_bodies_without_tools_omit_those_keys():
         "keep_alive",
         "options",
     }
+
+
+async def test_the_runtime_owner_is_verified_before_every_call():
+    guard = FakeRuntimeGuard()
+    backend = backend_answering(delta("hi"), done(), guard=guard)
+    await collect(backend)
+    await collect(backend)
+    assert guard.checks == 2
+
+
+async def test_nothing_is_sent_to_a_runtime_whose_owner_is_untrusted():
+    seen: list[httpx.Request] = []
+    refusal = ModelRuntimeUntrustedError("the model runtime's port is held by an untrusted user")
+    backend = backend_answering(delta("hi"), done(), seen=seen, guard=FakeRuntimeGuard(refusal))
+    with pytest.raises(ModelRuntimeUntrustedError):
+        await collect(backend)
+    assert seen == []
 
 
 async def test_the_body_is_posted_to_the_chat_endpoint_as_canonical_json():

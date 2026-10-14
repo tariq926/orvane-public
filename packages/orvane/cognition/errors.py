@@ -39,6 +39,10 @@ class ModelTimeoutError(ModelError):
     """The model runtime did not answer in time."""
 
 
+class ModelRuntimeUntrustedError(ModelError):
+    """The model runtime's port is held by an untrusted user, or its owner cannot be verified."""
+
+
 class ModelNotInstalledError(ModelError):
     """The model runtime does not have the tier's model."""
 

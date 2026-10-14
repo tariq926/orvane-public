@@ -168,6 +168,19 @@ class FailingPasswordStore:
         raise self.error
 
 
+@dataclass
+class FakeRuntimeGuard:
+    """Counts runtime owner checks, trusting the runtime unless given a `refusal` to raise."""
+
+    refusal: Exception | None = None
+    checks: int = 0
+
+    async def verify(self) -> None:
+        self.checks += 1
+        if self.refusal is not None:
+            raise self.refusal
+
+
 class RecordingSink:
     """Remembers every event offered to it and answers with one fixed record."""
 

@@ -55,6 +55,7 @@ CONFIG = ModelsConfig.model_validate_json(
                 "kind": "ollama",
                 "base_url": "http://127.0.0.1:11434",
                 "keep_alive": "30m",
+                "trusted_users": [],
             },
             "default_model": "qwen3:4b",
             "tiers": {

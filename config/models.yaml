@@ -4,6 +4,7 @@ backend:
   kind: ollama
   base_url: http://127.0.0.1:11434
   keep_alive: 30m          # keep the model warm; first load takes about 6 s on this CPU
+  trusted_users: [ollama] # who may own the runtime's port besides you (ADR 0006)
 
 default_model: &default huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M
 

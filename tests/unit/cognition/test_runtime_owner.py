@@ -1,0 +1,111 @@
+"""Orvane talks to the model runtime only if a trusted user owns its port."""
+
+import os
+from ipaddress import IPv4Address, IPv6Address
+from pathlib import Path
+
+import pytest
+
+from orvane.cognition.errors import (
+    ModelConfigError,
+    ModelRuntimeUntrustedError,
+    ModelUnavailableError,
+)
+from orvane.cognition.runtime_owner import RuntimeOwnerGuard, runtime_owner_guard
+from orvane.cognition.tiers import OllamaSettings
+
+HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n"
+OLLAMA_UID, INTRUDER_UID = 997, 1001
+ACCOUNTS = {"ollama": OLLAMA_UID}
+LOOPBACK = IPv4Address("127.0.0.1")
+PORT = 11434
+SETTINGS = OllamaSettings(
+    kind="ollama", base_url="http://127.0.0.1:11434", keep_alive="30m", trusted_users=("ollama",)
+)
+
+
+def listener(uid: int, port: int = PORT) -> str:
+    return (
+        f"   0: 0100007F:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000"
+        f" {uid:>5}        0 1 1 0000000000000000 100 0 0 10 0\n"
+    )
+
+
+def tables(tmp_path: Path, *rows: str) -> Path:
+    (tmp_path / "tcp").write_text(HEADER + "".join(rows), encoding="ascii")
+    (tmp_path / "tcp6").write_text(HEADER, encoding="ascii")
+    return tmp_path
+
+
+def guard(proc_net: Path, trusted: frozenset[int] = frozenset({OLLAMA_UID})) -> RuntimeOwnerGuard:
+    return RuntimeOwnerGuard(address=LOOPBACK, port=PORT, trusted_uids=trusted, proc_net=proc_net)
+
+
+async def test_a_runtime_owned_by_a_trusted_user_is_accepted(tmp_path):
+    await guard(tables(tmp_path, listener(OLLAMA_UID))).verify()
+
+
+async def test_a_port_held_by_another_user_is_refused(tmp_path):
+    with pytest.raises(ModelRuntimeUntrustedError, match=rf"untrusted user \(uid {INTRUDER_UID}\)"):
+        await guard(tables(tmp_path, listener(INTRUDER_UID))).verify()
+
+
+async def test_one_untrusted_listener_among_trusted_ones_is_refused(tmp_path):
+    proc_net = tables(tmp_path, listener(OLLAMA_UID))
+    (proc_net / "tcp6").write_text(
+        HEADER + listener(INTRUDER_UID).replace("0100007F", "0" * 32), encoding="ascii"
+    )
+    with pytest.raises(ModelRuntimeUntrustedError):
+        await guard(proc_net).verify()
+
+
+async def test_listeners_on_other_ports_do_not_matter(tmp_path):
+    await guard(tables(tmp_path, listener(OLLAMA_UID), listener(INTRUDER_UID, PORT + 1))).verify()
+
+
+async def test_nothing_listening_is_unavailable_without_connecting(tmp_path):
+    with pytest.raises(ModelUnavailableError, match="nothing is listening"):
+        await guard(tables(tmp_path)).verify()
+
+
+async def test_a_system_without_socket_tables_cannot_verify_and_is_refused(tmp_path):
+    with pytest.raises(ModelRuntimeUntrustedError, match="cannot be verified"):
+        await guard(tmp_path).verify()
+
+
+async def test_the_user_running_orvane_and_the_named_users_are_trusted(tmp_path):
+    proc_net = tables(tmp_path, listener(os.geteuid()))
+    built = runtime_owner_guard(SETTINGS, uid_of=ACCOUNTS.__getitem__, proc_net=proc_net)
+    await built.verify()
+    (proc_net / "tcp").write_text(HEADER + listener(OLLAMA_UID), encoding="ascii")
+    await built.verify()
+    (proc_net / "tcp").write_text(HEADER + listener(INTRUDER_UID), encoding="ascii")
+    with pytest.raises(ModelRuntimeUntrustedError):
+        await built.verify()
+
+
+async def test_the_guard_checks_the_configured_address_and_port(tmp_path):
+    settings = SETTINGS.model_copy(update={"base_url": "http://[::1]:8080"})
+    row = listener(INTRUDER_UID, port=8080).replace("0100007F", "00000000000000000000000001000000")
+    (tmp_path / "tcp").write_text(HEADER, encoding="ascii")
+    (tmp_path / "tcp6").write_text(HEADER + row, encoding="ascii")
+    built = runtime_owner_guard(settings, uid_of=ACCOUNTS.__getitem__, proc_net=tmp_path)
+    with pytest.raises(ModelRuntimeUntrustedError):
+        await built.verify()
+
+
+def test_an_unknown_trusted_user_is_a_configuration_error():
+    def no_such_user(name: str) -> int:
+        raise KeyError(name)
+
+    with pytest.raises(ModelConfigError, match="trusted user ollama does not exist") as caught:
+        runtime_owner_guard(SETTINGS, uid_of=no_such_user)
+    assert caught.value.__context__ is None
+
+
+def test_settings_expose_the_address_and_port_they_connect_to():
+    assert (SETTINGS.address, SETTINGS.port) == (LOOPBACK, PORT)
+    ipv6 = SETTINGS.model_copy(update={"base_url": "http://[::1]:8080"})
+    assert (ipv6.address, ipv6.port) == (IPv6Address("::1"), 8080)
+    default_port = SETTINGS.model_copy(update={"base_url": "http://127.0.0.1"})
+    assert default_port.port == 80

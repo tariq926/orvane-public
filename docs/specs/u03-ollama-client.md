@@ -33,7 +33,9 @@ Orvane reaches local models through one client, by tier, never by model name:
   (`model:<tier>`), with the data class the caller declares. A replay backend serves recorded
   responses for the same requests, so a session can be re-run without a model.
 - Tier settings (model, temperature, context size) and the backend come from `config/models.yaml`,
-  loaded with the strict document loader. The backend URL must be a loopback IP literal.
+  loaded with the strict document loader. The backend URL must be a loopback IP literal, and
+  `backend.trusted_users` names the accounts, besides the user running Orvane, that may own the
+  runtime's listening socket.
 
 ## Contract
 
@@ -54,10 +56,12 @@ Orvane reaches local models through one client, by tier, never by model name:
 |--------|----------------|
 | `orvane.common.clock` (changed) | `MonotonicClock` Protocol and `SystemMonotonicClock` |
 | `orvane.cognition.tiers` | `Tier`, `TierSettings`, `OllamaSettings`, `ModelsConfig`, `load_models_config` |
-| `orvane.cognition.messages` | `Role`, `ChatMessage`, `ToolSpec`, `ToolCall`, `ChatRequest`, `ExtractionRequest`, `ModelResponse`, `StopReason` |
+| `orvane.cognition.messages` | `Role`, `ChatMessage`, `ToolSpec`, `ToolCall`, `ChatRequest`, `UntrustedText`, `ExtractionRequest`, `ModelResponse`, `StopReason` |
 | `orvane.cognition.errors` | `ModelError` hierarchy |
 | `orvane.cognition.backend` | `ModelBackend` Protocol, `ChatBody` wire request, `StreamChunk`, `ReplayBackend` |
 | `orvane.cognition.ollama` | `OllamaBackend`: NDJSON streaming over httpx with bounded lines |
+| `orvane.cognition.runtime_owner` | `RuntimeGuard` Protocol, `RuntimeOwnerGuard`, `runtime_owner_guard` |
+| `orvane.common.listeners` | `listening_uids`: owners of listening sockets from the kernel tables |
 | `orvane.cognition.outputs` | `QuarantineOutput` and the closed, bounded schema check |
 | `orvane.cognition.client` | `ModelClient`: tier routing, taint and quarantine rules, timing, deadline, recording |
 
@@ -80,9 +84,10 @@ Key decisions (ADR 0006):
 1. **Untrusted input:** prompt content may carry untrusted text only through `extract` (TQ),
    whose output is closed, bounded, schema-constrained and validated; `chat` requests have no
    type for untrusted content, and its callers must pass handles (U7). The runtime's own output is untrusted
-   too: it is parsed strictly, size-capped, time-bounded and never executed. Residual risk: a
-   local process squatting on the runtime's port reads prompts (ADR 0006, follow-up in U21).
-2. **New sinks:** HTTP to the loopback model runtime.
+   too: it is parsed strictly, size-capped, time-bounded and never executed. Before every call,
+   the owner of the runtime's port must be the user running Orvane or a trusted account, so
+   another local user cannot squat on it to read prompts (ADR 0006).
+2. **New sinks:** HTTP to the loopback model runtime. Reads of `/proc/net/tcp` and `tcp6`.
 3. **Worst hijacked action:** a manipulated model answer. The client returns data only; acting on
    it requires the planner, policy and capability token path.
 4. **Data leaving the machine:** none (loopback literal, no proxies, no redirects).
@@ -105,6 +110,12 @@ Key decisions (ADR 0006):
   or oversized lines and streams that end
   early map to the right errors without content or context; each streamed byte is scanned for a
   newline exactly once, however the stream is chunked.
+- Runtime owner: the guard runs before every call and nothing is sent if it refuses; exact,
+  wildcard, dual-stack and IPv4-mapped listeners are attributed, other ports, addresses and
+  non-listening sockets ignored; one untrusted listener among trusted ones is refused; nothing
+  listening is unavailable; missing or malformed kernel tables fail closed; the user running
+  Orvane and configured accounts are trusted, unknown accounts fail at startup; a real listening
+  socket is attributed to its owner.
 - Client: deltas stream in order; timing and the deadline use the injected clock; `chat` refuses
   the quarantine tier and records no taint; calls to tools not offered are refused; extraction
   needs a closed `QuarantineOutput`, records the taint of every source it reads, and validates its
