@@ -1,7 +1,7 @@
 """The Ollama backend: exact wire bodies, strict stream parsing, and content-free failures."""
 
 import json
-import time
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -321,21 +321,57 @@ async def test_oversized_lines_are_refused_before_they_end():
     assert "oversized line" in await failure(backend, ModelProtocolError)
 
 
-async def test_line_splitting_is_linear_in_the_stream_size():
-    """A 200 KB line fed one byte at a time: about 0.2 s of CPU when linear, minutes if quadratic.
+class CountingBytes(bytes):
+    """Bytes that tally how many bytes their search methods scan."""
 
-    Work done inside a C call cannot be counted from Python, so CPU time is the observable; the
-    budget leaves a wide margin either way.
+    scanned: ClassVar[list[int]] = []
+
+    def _tally(self) -> None:
+        self.scanned.append(len(self))
+
+    def split(self, *args, **kwargs):
+        self._tally()
+        return [bytes(piece) for piece in super().split(*args, **kwargs)]
+
+    def find(self, *args, **kwargs):
+        self._tally()
+        return super().find(*args, **kwargs)
+
+    def index(self, *args, **kwargs):
+        self._tally()
+        return super().index(*args, **kwargs)
+
+    def partition(self, *args, **kwargs):
+        self._tally()
+        return super().partition(*args, **kwargs)
+
+    def splitlines(self, *args, **kwargs):
+        self._tally()
+        return super().splitlines(*args, **kwargs)
+
+    def count(self, *args, **kwargs):
+        self._tally()
+        return super().count(*args, **kwargs)
+
+
+@pytest.mark.parametrize("chunk_size", [1, 7, 4096])
+async def test_each_streamed_byte_is_scanned_for_a_newline_exactly_once(chunk_size):
+    """Rescanning a growing buffer per chunk is quadratic: a slow-drip denial of service.
+
+    The splitter only ever searches incoming chunks, so counting what their search methods scan
+    proves linearity without timing anything.
     """
+    stream = b"x" * 5_000 + b"\n" + b"y" * 3_000 + b"\n\n" + b"z" * 2_000
+    CountingBytes.scanned.clear()
 
-    async def one_byte_at_a_time():
-        for byte in (b"x" * 200_000) + b"\n":
-            yield bytes([byte])
+    async def chunks():
+        for start in range(0, len(stream), chunk_size):
+            yield CountingBytes(stream[start : start + chunk_size])
 
-    started = time.process_time()
-    lines = [line async for line in _lines(one_byte_at_a_time())]
-    assert lines == [b"x" * 200_000]
-    assert time.process_time() - started < 5
+    lines = [line async for line in _lines(chunks())]
+
+    assert lines == [b"x" * 5_000, b"y" * 3_000, b"z" * 2_000]
+    assert sum(CountingBytes.scanned) == len(stream)
 
 
 async def test_lines_spanning_many_chunks_keep_their_bytes():

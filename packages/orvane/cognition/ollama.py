@@ -201,26 +201,29 @@ def _check_response(response: httpx.Response) -> None:
 async def _lines(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     """Split a byte stream into non-empty lines of at most `MAX_LINE_BYTES`.
 
-    Each byte is scanned for a newline once, so cost is linear in the stream however it is
-    chunked; the buffer never holds more than one partial line plus one chunk.
+    Only incoming chunks are ever searched; the partial line is only appended to and copied out
+    once when it ends. Cost is therefore linear in the stream however it is chunked, so a
+    runtime dripping one byte at a time cannot force quadratic rescanning, and the partial line
+    never exceeds `MAX_LINE_BYTES`.
     """
-    buffer = bytearray()
+    partial = bytearray()
     async for chunk in chunks:
-        scanned = len(buffer)
-        buffer += chunk
-        start = 0
-        while (end := buffer.find(b"\n", scanned)) != -1:
-            if end - start > MAX_LINE_BYTES:
-                raise ModelProtocolError("the model runtime sent an oversized line")
-            line = bytes(buffer[start:end])
-            start = scanned = end + 1
+        *ended, rest = chunk.split(b"\n")
+        for piece in ended:
+            _append_within_limit(partial, piece)
+            line = bytes(partial)
+            partial.clear()
             if line.strip():
                 yield line
-        del buffer[:start]
-        if len(buffer) > MAX_LINE_BYTES:
-            raise ModelProtocolError("the model runtime sent an oversized line")
-    if bytes(buffer).strip():
-        yield bytes(buffer)
+        _append_within_limit(partial, rest)
+    if partial.strip():
+        yield bytes(partial)
+
+
+def _append_within_limit(partial: bytearray, piece: bytes) -> None:
+    if len(partial) + len(piece) > MAX_LINE_BYTES:
+        raise ModelProtocolError("the model runtime sent an oversized line")
+    partial += piece
 
 
 class _WireFunction(BaseModel):
