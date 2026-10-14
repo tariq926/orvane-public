@@ -64,12 +64,14 @@ def closed_schema(output: type[QuarantineOutput]) -> dict[str, JsonValue]:
     validator, which is what decides what `extract` accepts.
 
     Raises:
-        TypeError: If `output` is not a `QuarantineOutput`, or anything it validates is open,
-            unbounded, recursive or hidden behind a custom validator. The message names the
-            field and the rule.
+        TypeError: If `output` is not a `QuarantineOutput`, has unresolved forward references,
+            or anything it validates is open, unbounded, recursive or hidden behind a custom
+            validator. The message names the field and the rule.
     """
     if not (isinstance(output, type) and issubclass(output, QuarantineOutput)):
         raise TypeError("quarantine output models must subclass QuarantineOutput")
+    if not output.__pydantic_complete__ and not output.model_rebuild(raise_errors=False):
+        raise TypeError(f"quarantine output {output.__name__}: has unresolved forward references")
     _check(output.__pydantic_core_schema__, _Walk(output.__name__))
     return output.model_json_schema(mode="validation")
 
@@ -100,6 +102,8 @@ class _Walk:
 
 
 def _check(schema: Mapping[str, Any], walk: _Walk) -> None:
+    if "ref" in schema:
+        walk = walk.entering(schema["ref"])
     kind = schema["type"]
     if kind in _LEAVES:
         return
@@ -125,6 +129,11 @@ def _check_union(schema: Mapping[str, Any], walk: _Walk) -> None:
         _check(choice[0] if isinstance(choice, tuple) else choice, walk)
 
 
+def _check_tagged_union(schema: Mapping[str, Any], walk: _Walk) -> None:
+    for choice in schema["choices"].values():
+        _check(choice, walk)
+
+
 def _check_string(schema: Mapping[str, Any], walk: _Walk) -> None:
     _check_bounded_length(schema, walk, MAX_OUTPUT_TEXT_CHARS, "strings")
 
@@ -140,7 +149,7 @@ def _check_model(schema: Mapping[str, Any], walk: _Walk) -> None:
     config = schema.get("config", {})
     if config.get("extra_fields_behavior") != "forbid":
         raise walk.refuse("models must forbid undeclared fields")
-    _check(schema["schema"], walk.inside_model(config).entering(schema["ref"]))
+    _check(schema["schema"], walk.inside_model(config))
 
 
 def _check_fields(schema: Mapping[str, Any], walk: _Walk) -> None:
@@ -191,6 +200,7 @@ _CHECKS: Final[Mapping[str, Callable[[Mapping[str, Any], _Walk], None]]] = Mappi
         "nullable": _check_wrapped,
         "function-after": _check_wrapped,
         "union": _check_union,
+        "tagged-union": _check_tagged_union,
         "int": _check_integer,
         "float": _check_float,
         "str": _check_string,

@@ -149,6 +149,32 @@ def test_union_members_are_each_checked():
     assert "strings need a max_length" in refused(bool | str)
 
 
+class Approved(QuarantineOutput):
+    kind: Literal["approved"]
+    by: str = Field(max_length=40)
+
+
+class Rejected(QuarantineOutput):
+    kind: Literal["rejected"]
+    reason: str = Field(max_length=200)
+
+
+class Open(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["open"]
+    note: str
+
+
+def test_discriminated_unions_of_closed_models_are_allowed():
+    assert define(Annotated[Approved | Rejected, Field(discriminator="kind")])
+
+
+def test_discriminated_unions_check_every_member():
+    message = refused(Annotated[Approved | Open, Field(discriminator="kind")])
+    assert "Probe.value.note: strings need a max_length" in message
+
+
 @pytest.mark.parametrize(
     "annotation",
     [
@@ -172,6 +198,26 @@ def test_validators_that_replace_type_checks_are_refused(validator):
 
 def test_validators_that_run_after_type_checks_are_allowed():
     assert define(Annotated[str, Field(max_length=5), AfterValidator(str.upper)])
+
+
+def test_model_validators_that_run_after_type_checks_are_allowed():
+    class Window(QuarantineOutput):
+        start: int = Field(ge=0, le=100)
+        end: int = Field(ge=0, le=100)
+
+        @model_validator(mode="after")
+        def _ordered(self) -> Window:
+            if self.end < self.start:
+                raise ValueError("end before start")
+            return self
+
+    class Report(QuarantineOutput):
+        window: Window
+        windows: tuple[Window, ...] = Field(default=(), max_length=2)
+
+    assert closed_schema(Report)
+    with pytest.raises(ValueError, match="end before start"):
+        Window(start=5, end=1)
 
 
 def test_model_validators_that_see_raw_input_are_refused():
@@ -225,6 +271,14 @@ def test_models_completed_later_are_checked_when_used():
     Later.model_rebuild()
     with pytest.raises(TypeError, match=r"Later\.note: strings need a max_length"):
         closed_schema(Later)
+
+
+def test_models_that_never_resolve_are_refused_by_name():
+    class Dangling(QuarantineOutput):
+        part: Nowhere  # noqa: F821 - the name is undefined on purpose
+
+    with pytest.raises(TypeError, match="Dangling: has unresolved forward references"):
+        closed_schema(Dangling)
 
 
 def test_only_quarantine_outputs_have_a_closed_schema():
