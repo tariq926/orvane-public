@@ -70,7 +70,7 @@ async def followed_and_rebuilt(ledger: Ledger, ops):
     bus = EventBus(ledger)
     sessions, texts = View(SessionsProjection), View(Texts)
     runner = ProjectionRunner(ledger, [sessions, texts], page_size=2)
-    follower = asyncio.create_task(runner.follow(bus))
+    follower = runner.start_following(bus)
     counter = [0]
     for op, session in ops:
         await asyncio.to_thread(apply_operation, ledger, op, session, counter)

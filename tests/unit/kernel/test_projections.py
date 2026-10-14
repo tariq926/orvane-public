@@ -252,7 +252,7 @@ async def test_a_rebuild_racing_forgets_restarts_until_they_pause(ledger, caplog
 async def test_waiters_are_released_when_following_stops(ledger):
     bus = EventBus(ledger)
     runner = ProjectionRunner(ledger, [View(TextIndex)])
-    follower = asyncio.create_task(runner.follow(bus))
+    follower = runner.start_following(bus)
     waiter = asyncio.create_task(runner.wait_until_applied(1))
 
     bus.close()
@@ -265,7 +265,7 @@ async def test_waiters_are_released_when_following_stops(ledger):
 async def test_waiters_are_released_when_a_projection_fails(ledger):
     bus = EventBus(ledger)
     runner = ProjectionRunner(ledger, [View(lambda: Exploding(at_seq=1))])
-    follower = asyncio.create_task(runner.follow(bus))
+    follower = runner.start_following(bus)
     waiter = asyncio.create_task(runner.wait_until_applied(1))
 
     await bus.append(event())
@@ -275,6 +275,75 @@ async def test_waiters_are_released_when_a_projection_fails(ledger):
     with pytest.raises(ProjectionFailedError):
         await asyncio.wait_for(follower, TIMEOUT)
     bus.close()
+
+
+async def test_a_failed_standalone_rebuild_does_not_halt_a_running_follow(ledger):
+    armed = [False]
+
+    class FailsWhenArmed(TextIndex):
+        def apply(self, opened: OpenedEvent) -> None:
+            if armed[0]:
+                armed[0] = False
+                raise RuntimeError("transient bug")
+            super().apply(opened)
+
+    ledger.append(event(text="a"))
+    bus = EventBus(ledger)
+    index = View(FailsWhenArmed)
+    runner = ProjectionRunner(ledger, [index])
+    follower = runner.start_following(bus)
+    await asyncio.wait_for(runner.wait_until_applied(1), TIMEOUT)
+
+    armed[0] = True
+    with pytest.raises(ProjectionFailedError):
+        await runner.rebuild()
+    record = await bus.append(event(text="b"))
+
+    await asyncio.wait_for(runner.wait_until_applied(record.seq), TIMEOUT)
+    assert sorted(index.current.texts.values()) == ["a", "b"]
+    bus.close()
+    await asyncio.wait_for(follower, TIMEOUT)
+
+
+async def test_waits_continue_while_any_follower_remains(ledger):
+    first_bus, second_bus = EventBus(ledger), EventBus(ledger)
+    runner = ProjectionRunner(ledger, [View(TextIndex)])
+    first = runner.start_following(first_bus)
+    second = runner.start_following(second_bus)
+    await asyncio.wait_for(runner.wait_until_applied(0), TIMEOUT)
+
+    first_bus.close()
+    await asyncio.wait_for(first, TIMEOUT)
+    record = await second_bus.append(event())
+
+    await asyncio.wait_for(runner.wait_until_applied(record.seq), TIMEOUT)
+    second_bus.close()
+    await asyncio.wait_for(second, TIMEOUT)
+
+
+async def test_waiting_without_a_follower_fails_at_once(ledger):
+    runner = ProjectionRunner(ledger, [View(TextIndex)])
+
+    with pytest.raises(ProjectionsHaltedError):
+        await runner.wait_until_applied(1)
+
+
+async def test_a_forget_by_another_ledger_instance_is_applied_from_its_redaction(open_ledger):
+    ledger = open_ledger()
+    other_process = open_ledger()
+    ledger.append(event(session="ses_1", text="private"))
+    ledger.append(event(session="ses_2", text="kept"))
+    index = View(TextIndex)
+    runner = ProjectionRunner(ledger, [index])
+    await runner.rebuild()
+
+    forget(other_process)
+    ledger.append(event(session="ses_2", text="later"))
+    await runner.catch_up()
+
+    assert sorted(index.current.texts.values()) == ["kept", "later"]
+    assert index.current.applied == 4
+    assert runner.position == 4
 
 
 async def test_waiting_for_an_applied_position_returns_at_once(ledger):
@@ -293,11 +362,16 @@ def test_a_view_belongs_to_one_runner(ledger):
         ProjectionRunner(ledger, [index])
 
 
-def test_a_view_cannot_be_given_twice(ledger):
-    index = View(TextIndex)
+def test_a_view_cannot_be_given_twice_and_a_rejected_runner_claims_nothing(ledger):
+    index, other = View(TextIndex), View(TextIndex)
 
     with pytest.raises(ValueError, match="one runner"):
-        ProjectionRunner(ledger, [index, index])
+        ProjectionRunner(ledger, [index, other, index])
+
+    assert not index.claimed
+    assert not other.claimed
+    ProjectionRunner(ledger, [other])
+    assert other.claimed
 
 
 async def test_readers_see_the_previous_state_until_a_rebuild_completes(ledger):
@@ -408,7 +482,7 @@ async def test_following_the_bus_keeps_projections_current(ledger):
     bus = EventBus(ledger)
     index = View(TextIndex)
     runner = ProjectionRunner(ledger, [index])
-    follower = asyncio.create_task(runner.follow(bus))
+    follower = runner.start_following(bus)
 
     record = await bus.append(event(text="live"))
     await asyncio.wait_for(runner.wait_until_applied(record.seq), TIMEOUT)
@@ -426,7 +500,7 @@ async def test_rebuilding_while_following_never_applies_an_event_twice(ledger):
     bus = EventBus(ledger)
     factory = CountingFactory()
     runner = ProjectionRunner(ledger, [View(factory)])
-    follower = asyncio.create_task(runner.follow(bus))
+    follower = runner.start_following(bus)
 
     for _ in range(3):
         await bus.append(event())

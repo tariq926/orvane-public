@@ -60,25 +60,34 @@ Key decisions:
 - **Projections live in views and are swapped whole.** A rebuild fills fresh instances (from each
   view's factory) and publishes them together, so readers always see complete state at one
   position. One lock serializes rebuild, catch-up and follow, and events at or below the position
-  are skipped, so nothing is applied twice. `follow` uses the bus only as a wake-up signal.
+  are skipped, so nothing is applied twice. Following uses the bus only as a wake-up signal.
 - **Forgetting rebuilds projections from scratch** instead of asking each projection to find and
-  purge derived data. Correct by construction; forgetting is rare. On a redaction every view is
-  cleared first, so forgotten content is unreadable while the rebuild runs, and the rebuild runs
-  through the current head, so a burst of redactions costs one rebuild. If keys are shredded while
-  a rebuild is reading, it clears every view and restarts. Under a continuous stream of forgets the
-  views stay empty (safe) and the rebuild completes once forgets pause; giving up instead would
-  stop `follow` during an ordinary burst of forgets. Catch-up re-reads once if
-  a forget committed during its last read. Projections with external stores (Phase 8 memory) will
-  add targeted purging by source key id.
-- **Waiting never hangs.** `wait_until_applied(seq)` supports read-your-writes. When following
-  ends for any reason, or a projection fails, waiters are released with `ProjectionsHaltedError`.
+  purge derived data. Correct by construction; forgetting is rare. Catch-up compares the Ledger's
+  `forget_generation` with the one its views were read under before doing any I/O, and clears
+  every view at once if it moved, so forgotten content is unreadable from the moment the runner
+  wakes until the rebuild publishes. The remaining window is the bus wake-up after the forget's
+  commit (milliseconds). The rebuild runs through the current head, so a burst of redactions costs
+  one rebuild. If keys are shredded while a rebuild is reading, it clears every view and restarts.
+  Under a continuous stream of forgets the views stay empty (safe) and the rebuild completes once
+  forgets pause; giving up instead would stop following during an ordinary burst of forgets.
+  Each attempt enforces retention first, so keys already due do not trigger restarts through the
+  fill's own reads. A `redaction` read from the Ledger also triggers a rebuild, which covers
+  forgets made by another process (its shredding does not move this process's generation).
+  Projections with external stores (Phase 8 memory) will add targeted purging by source key id.
+- **Waiting for read-your-writes.** `wait_until_applied(seq)` waits while at least one follower is
+  running; `start_following()` registers the follower synchronously, so waiting right after
+  starting is safe. With no follower, or once the last one ends (bus closed, cancelled, or a
+  projection failed), waiters get `ProjectionsHaltedError`. A failed standalone `rebuild()` or
+  `catch_up()` clears the views but does not stop a running follower, which re-applies from the
+  start on its next wake-up. A wait lasts as long as a rebuild takes, which is longer while
+  forgets keep arriving.
 - **A view belongs to one runner**, and readers must not keep `view.current` across an `await`.
 - **Commit listeners have their own lock**, separate from the lock held during database I/O, so
   creating or closing a bus on the event loop never waits for a scan or a write.
 - **`RetentionKeeper` depends on a small Protocol** (`enforce_retention`, `time_until_next_expiry`)
   and uses the Ledger's own clock through it. It waits between `MIN_WAIT` (1 s) and `max_wait`,
   retries after a storage failure, and stops when the Ledger is closed. The daemon (U21) owns
-  starting and supervising `RetentionKeeper.run()` and `ProjectionRunner.follow()`.
+  starting and supervising `RetentionKeeper.run()` and `ProjectionRunner.start_following()`.
 - **Failure clears, never half-applies.** If a projection raises, every view is cleared to empty
   at position 0 and `ProjectionFailedError` (projection name and seq only, original exception not
   chained) is raised. A cancelled or failed rebuild also clears, because the views it was replacing
@@ -111,10 +120,12 @@ Key decisions:
 - Projections: following equals rebuilding and keeps no forgotten text (property-based); readers
   see the previous state until a rebuild completes; a burst of redactions costs one rebuild; a
   forget during a rebuild or a catch-up is not missed; forgotten plaintext is unreadable while
-  the rebuild runs; a rebuild that keeps racing forgets gives up and clears; rebuilding while
-  following never double-applies; a failing projection and a cancelled rebuild clear every view;
-  waiters are released when following stops or a projection fails; expiry reaches projections
-  through the retention keeper, which survives storage failures.
+  the rebuild runs; a rebuild racing forgets clears and restarts until they pause; a forget by
+  another Ledger instance is applied from its redaction; rebuilding while following never
+  double-applies; a failing projection and a cancelled rebuild clear every view; waiters are
+  released when the last follower stops or a projection fails, keep waiting while any follower
+  remains, and are not stopped by a failed standalone rebuild; a view belongs to one runner;
+  expiry reaches projections through the retention keeper, which survives storage failures.
 - Replay: exact replay passes (property-based); a changed request, an extra call and a missing
   call each raise `ReplayDivergenceError` with the index; non-JSON requests diverge; responses are
   copies; a forgotten session cannot be replayed; malformed records do not leak their content.

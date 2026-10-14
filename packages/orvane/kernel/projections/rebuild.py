@@ -49,10 +49,12 @@ class View(Generic[P_co]):
         """The projection as of the runner's position."""
         return self._current
 
+    @property
+    def claimed(self) -> bool:
+        """Whether a runner owns this view. Two owners would apply every event twice."""
+        return self._claimed
+
     def _claim(self) -> None:
-        """Bind this view to one runner; two runners would apply every event twice."""
-        if self._claimed:
-            raise ValueError("a view belongs to exactly one runner")
         self._claimed = True
 
     def _stage(self) -> tuple[Projection, Callable[[], None]]:
@@ -78,7 +80,7 @@ class ProjectionRunner:
         *,
         page_size: int = DEFAULT_PAGE_SIZE,
     ) -> None:
-        """Bind views to a Ledger. Nothing is applied until `rebuild()`, `catch_up()` or `follow()`.
+        """Bind views to a Ledger. Nothing is applied until asked to rebuild, catch up or follow.
 
         Raises:
             ValueError: If `page_size` is not positive, or a view is given twice or already
@@ -86,13 +88,16 @@ class ProjectionRunner:
         """
         if page_size < 1:
             raise ValueError("page_size must be positive")
+        if len({id(view) for view in views}) != len(views) or any(v.claimed for v in views):
+            raise ValueError("a view belongs to exactly one runner")
         for view in views:
             view._claim()
         self._ledger = ledger
         self._views = tuple(views)
         self._page_size = page_size
         self._position = 0
-        self._halted = False
+        self._seen_generation = 0
+        self._followers = 0
         self._lock = asyncio.Lock()
         self._moved = asyncio.Event()
 
@@ -104,15 +109,16 @@ class ProjectionRunner:
     async def wait_until_applied(self, seq: int) -> None:
         """Return once every view reflects the event at `seq`, for read-your-writes.
 
-        Something else must be applying events, usually `follow`; this only waits.
+        It only waits; `follow` does the applying. It can wait as long as a rebuild takes, which
+        is longer while forgets keep arriving.
 
         Raises:
-            ProjectionsHaltedError: If following stopped or a projection failed before `seq` was
-                reached, so the wait could never finish.
+            ProjectionsHaltedError: If no `follow` is running, or the last one stops, before `seq`
+                is reached, because the wait could then never finish.
         """
         while self._position < seq:
-            if self._halted:
-                raise ProjectionsHaltedError(f"projections stopped before seq {seq}")
+            if not self._followers:
+                raise ProjectionsHaltedError(f"nothing is following the ledger to reach seq {seq}")
             await self._moved.wait()
 
     async def rebuild(self) -> None:
@@ -122,7 +128,7 @@ class ProjectionRunner:
             ProjectionFailedError: If a projection raised; every view is then empty.
         """
         async with self._lock:
-            await self._guarded(self._rebuild())
+            await self._clear_on_failure(self._rebuild())
 
     async def catch_up(self) -> None:
         """Apply every event committed since the last one applied.
@@ -131,51 +137,64 @@ class ProjectionRunner:
             ProjectionFailedError: If a projection raised; every view is then empty.
         """
         async with self._lock:
-            await self._guarded(self._catch_up())
+            await self._clear_on_failure(self._catch_up())
 
-    async def follow(self, bus: EventBus) -> None:
-        """Catch up whenever the bus hears of a commit, until the bus is closed.
+    def start_following(self, bus: EventBus) -> asyncio.Task[None]:
+        """Start a task that catches up whenever the bus hears of a commit.
 
-        The bus is only a wake-up signal and the runner reads events itself, so following can be
-        mixed freely with `rebuild()` and `catch_up()`. When following ends for any reason,
+        The follower counts as running from this call, not from when the task is first
+        scheduled, so a `wait_until_applied` issued right after it cannot fail spuriously. The
+        bus is only a wake-up signal and the runner reads events itself, so following can be
+        mixed freely with `rebuild()` and `catch_up()`. When the last follower ends for any reason,
         pending `wait_until_applied` calls are released with `ProjectionsHaltedError`.
 
-        Raises:
-            ProjectionFailedError: If a projection raised; every view is then empty.
+        Returns:
+            The task. It ends when the bus is closed or it is cancelled, and fails with
+            `ProjectionFailedError` if a projection raised (every view is then empty). The caller
+            owns it and must await or supervise it.
         """
-        self._halted = False
-        try:
-            while not bus.closed:
-                await self.catch_up()
-                await bus.wait_beyond(self._position)
-        finally:
-            self._halt()
+        self._followers += 1
+        task = asyncio.get_running_loop().create_task(self._follow(bus))
+        task.add_done_callback(self._follower_done)
+        return task
 
-    async def _guarded(self, operation: Awaitable[None]) -> None:
+    async def _follow(self, bus: EventBus) -> None:
+        while not bus.closed:
+            await self.catch_up()
+            await bus.wait_beyond(self._position)
+
+    def _follower_done(self, _task: asyncio.Task[None]) -> None:
+        self._followers -= 1
+        self._wake()
+
+    async def _clear_on_failure(self, operation: Awaitable[None]) -> None:
         try:
             await operation
         except ProjectionError:
             self._clear()
-            self._halt()
             raise
 
     async def _catch_up(self) -> None:
-        generation = self._ledger.forget_generation
         while True:
+            if self._ledger.forget_generation != self._seen_generation:
+                # Keys were shredded in this process since the views were read: clear them at
+                # once, before any I/O, then rebuild.
+                self._clear()
+                await self._rebuild()
             batch = await self._read(self._position)
             for event in batch:
                 if event.record.seq <= self._position:
                     continue  # Already covered by a rebuild earlier in this batch.
                 if event.record.event.type == REDACTION_EVENT_TYPE:
+                    # Forgotten by another process, which this process's generation cannot see.
                     self._clear()
                     await self._rebuild()
                     continue
                 self._apply(event)
-            if len(batch) < self._page_size:
-                if self._ledger.forget_generation == generation:
-                    return
-                # A forget committed while reading; its redaction is past what was read.
-                generation = self._ledger.forget_generation
+            if len(batch) < self._page_size and (
+                self._ledger.forget_generation == self._seen_generation
+            ):
+                return
 
     def _apply(self, event: OpenedEvent) -> None:
         _apply_all((view.current for view in self._views), event)
@@ -189,9 +208,13 @@ class ProjectionRunner:
         Ledger's forget generation catches that case. The views being replaced may hold the same
         data, so they are cleared before restarting. Under a continuous stream of forgets the
         views therefore stay empty, which is safe, and the rebuild completes once forgets pause.
+
+        Retention is enforced before each attempt, so keys that are already due are shredded
+        up front rather than by the fill's own reads, which would force a restart every time.
         """
         try:
             while True:
+                await asyncio.to_thread(self._ledger.enforce_retention)
                 generation = self._ledger.forget_generation
                 staged = [view._stage() for view in self._views]
                 position = await self._fill([fresh for fresh, _ in staged])
@@ -204,6 +227,7 @@ class ProjectionRunner:
             raise
         for _, publish in staged:
             publish()
+        self._seen_generation = generation
         self._move_to(position)
 
     async def _fill(self, projections: list[Projection]) -> int:
@@ -222,17 +246,12 @@ class ProjectionRunner:
             view._clear()
         self._move_to(0)
 
-    def _halt(self) -> None:
-        """Mark that nothing applies events any more and release `wait_until_applied` callers."""
-        self._halted = True
-        self._wake()
-
     def _move_to(self, position: int) -> None:
         self._position = position
         self._wake()
 
     def _wake(self) -> None:
-        """Wake `wait_until_applied` callers so they re-check the position and halt flag."""
+        """Wake `wait_until_applied` callers so they re-check the position and followers."""
         moved, self._moved = self._moved, asyncio.Event()
         moved.set()
 
