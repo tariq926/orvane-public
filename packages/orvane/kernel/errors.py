@@ -97,7 +97,15 @@ class ReplayDivergenceError(ReplayError):
         self.index = index
 
 
-class ProjectionFailedError(OrvaneError):
+class ProjectionError(OrvaneError):
+    """Base class for projection failures. Every view has been cleared when one is raised."""
+
+
+class ProjectionsHaltedError(ProjectionError):
+    """Nothing is applying events any more, so a wait for a position can never finish."""
+
+
+class ProjectionFailedError(ProjectionError):
     """A projection raised while applying an event; every projection was cleared."""
 
     def __init__(self, seq: int, projection: str) -> None:

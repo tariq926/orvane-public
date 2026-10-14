@@ -235,6 +235,14 @@ async def test_creating_a_bus_does_not_touch_the_database(ledger):
     bus.close()
 
 
+async def test_creating_and_closing_a_bus_never_waits_for_database_work(ledger):
+    with ledger._lock:
+        bus = EventBus(ledger)
+        bus.close()
+
+    assert bus.closed
+
+
 async def test_buffered_events_are_never_delivered_after_being_forgotten(ledger):
     for n in range(3):
         ledger.append(event(payload=f"private-{n}"))

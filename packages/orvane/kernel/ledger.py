@@ -16,14 +16,14 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import ClassVar, Self
 
 from pydantic import JsonValue
 
-from orvane.common.clock import Clock, from_epoch_us, to_epoch_us
+from orvane.common.clock import Clock, to_epoch_us
 from orvane.common.log import get_logger
 from orvane.kernel import shred, store
 from orvane.kernel.canonical import decode_json
@@ -100,6 +100,9 @@ class Ledger:
         if page_size < 1:
             raise ValueError("page_size must be positive")
         self._lock = threading.Lock()
+        # Separate from `_lock`, which is held during database I/O, so registering a listener
+        # from an event loop never waits for a scan or a write.
+        self._listeners_lock = threading.Lock()
         self._listeners: list[CommitListener] = []
         self._forget_generation = 0
         self._clock = clock
@@ -150,28 +153,33 @@ class Ledger:
         """
         return self._forget_generation
 
-    def next_key_expiry(self) -> datetime | None:
-        """Return the earliest expiry time among keys that have not been shredded yet.
+    def time_until_next_expiry(self) -> timedelta | None:
+        """Return how long until the next key that is not yet shredded expires, by this clock.
 
-        Used to schedule `enforce_retention`. `None` means no key will ever expire.
+        Used to schedule `enforce_retention`. Measured with the Ledger's own clock, so a scheduler
+        cannot disagree with the Ledger about what time it is. Zero if a key is already due;
+        `None` if no key will ever expire.
         """
         with self._read() as db:
             expires_us = SubjectKeyStore.next_expiry_us(db)
-        return None if expires_us is None else from_epoch_us(expires_us)
+        if expires_us is None:
+            return None
+        return max(timedelta(0), timedelta(microseconds=expires_us - self._now_us()))
 
     def add_commit_listener(self, listener: CommitListener) -> None:
         """Call `listener(head_seq)` after every commit that appended events.
 
         Listeners run on the committing thread, after the commit and outside the Ledger's lock,
         so they may read the Ledger. They must be quick and must not raise; one that raises is
-        logged and skipped, because the events it would report are already durable.
+        logged and skipped, because the events it would report are already durable. Registering
+        never waits for database work.
         """
-        with self._lock:
+        with self._listeners_lock:
             self._listeners.append(listener)
 
     def remove_commit_listener(self, listener: CommitListener) -> None:
-        """Stop calling `listener`. Removing an unknown listener is a no-op."""
-        with self._lock:
+        """Stop calling `listener`. Removing an unknown listener is a no-op. Never waits for I/O."""
+        with self._listeners_lock:
             if listener in self._listeners:
                 self._listeners.remove(listener)
 
@@ -307,7 +315,8 @@ class Ledger:
                 raise
             if txn.redacted:
                 self._forget_generation += 1
-            listeners = tuple(self._listeners)
+            with self._listeners_lock:
+                listeners = tuple(self._listeners)
         if txn.last_seq is not None:
             _notify(listeners, txn.last_seq)
 

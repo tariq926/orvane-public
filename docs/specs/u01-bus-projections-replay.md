@@ -33,7 +33,7 @@ from* events instead of keeping its own records:
 
 | Module | Responsibility |
 |--------|----------------|
-| `orvane.kernel.ledger` (changed) | `head_seq()`; commit listeners called after each commit, outside the lock; `forget_generation`; `next_key_expiry()` |
+| `orvane.kernel.ledger` (changed) | `head_seq()`; commit listeners called after each commit, outside the lock; `forget_generation`; `time_until_next_expiry()` |
 | `orvane.kernel.bus` | `EventBus`: append from async code, wake waiters; `Subscription`, an async iterator that tails the Ledger |
 | `orvane.kernel.projections.base` | `Projection` protocol: `apply(event)` |
 | `orvane.kernel.projections.rebuild` | `View` (current instance of one projection); `ProjectionRunner`: rebuild, catch up, follow the bus, rebuild on redaction, `wait_until_applied` |
@@ -62,10 +62,23 @@ Key decisions:
   position. One lock serializes rebuild, catch-up and follow, and events at or below the position
   are skipped, so nothing is applied twice. `follow` uses the bus only as a wake-up signal.
 - **Forgetting rebuilds projections from scratch** instead of asking each projection to find and
-  purge derived data. Correct by construction; forgetting is rare. A redaction rebuilds through
-  the current head, so a burst of redactions costs one rebuild. A rebuild repeats if keys were
-  shredded while it was reading. Projections with external stores (Phase 8 memory) will add
-  targeted purging by source key id.
+  purge derived data. Correct by construction; forgetting is rare. On a redaction every view is
+  cleared first, so forgotten content is unreadable while the rebuild runs, and the rebuild runs
+  through the current head, so a burst of redactions costs one rebuild. If keys are shredded while
+  a rebuild is reading, it clears every view and restarts. Under a continuous stream of forgets the
+  views stay empty (safe) and the rebuild completes once forgets pause; giving up instead would
+  stop `follow` during an ordinary burst of forgets. Catch-up re-reads once if
+  a forget committed during its last read. Projections with external stores (Phase 8 memory) will
+  add targeted purging by source key id.
+- **Waiting never hangs.** `wait_until_applied(seq)` supports read-your-writes. When following
+  ends for any reason, or a projection fails, waiters are released with `ProjectionsHaltedError`.
+- **A view belongs to one runner**, and readers must not keep `view.current` across an `await`.
+- **Commit listeners have their own lock**, separate from the lock held during database I/O, so
+  creating or closing a bus on the event loop never waits for a scan or a write.
+- **`RetentionKeeper` depends on a small Protocol** (`enforce_retention`, `time_until_next_expiry`)
+  and uses the Ledger's own clock through it. It waits between `MIN_WAIT` (1 s) and `max_wait`,
+  retries after a storage failure, and stops when the Ledger is closed. The daemon (U21) owns
+  starting and supervising `RetentionKeeper.run()` and `ProjectionRunner.follow()`.
 - **Failure clears, never half-applies.** If a projection raises, every view is cleared to empty
   at position 0 and `ProjectionFailedError` (projection name and seq only, original exception not
   chained) is raised. A cancelled or failed rebuild also clears, because the views it was replacing
@@ -97,9 +110,11 @@ Key decisions:
   are never delivered after being forgotten; a bus whose loop ended stops listening.
 - Projections: following equals rebuilding and keeps no forgotten text (property-based); readers
   see the previous state until a rebuild completes; a burst of redactions costs one rebuild; a
-  forget during a rebuild is not missed; rebuilding while following never double-applies; a
-  failing projection and a cancelled rebuild clear every view; expiry reaches projections through
-  the retention keeper.
+  forget during a rebuild or a catch-up is not missed; forgotten plaintext is unreadable while
+  the rebuild runs; a rebuild that keeps racing forgets gives up and clears; rebuilding while
+  following never double-applies; a failing projection and a cancelled rebuild clear every view;
+  waiters are released when following stops or a projection fails; expiry reaches projections
+  through the retention keeper, which survives storage failures.
 - Replay: exact replay passes (property-based); a changed request, an extra call and a missing
   call each raise `ReplayDivergenceError` with the index; non-JSON requests diverge; responses are
   copies; a forgotten session cannot be replayed; malformed records do not leak their content.

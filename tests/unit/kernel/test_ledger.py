@@ -549,13 +549,31 @@ def test_forget_generation_is_updated_before_commit_listeners_run(ledger):
     assert seen == [1]
 
 
-def test_next_key_expiry_is_the_earliest_lifetime_end(ledger, clock):
-    assert ledger.next_key_expiry() is None
+def test_time_until_next_expiry_follows_the_earliest_key(ledger, clock):
+    assert ledger.time_until_next_expiry() is None
     ledger.append(event(data_class=DataClass.PUBLIC))
-    assert ledger.next_key_expiry() is None
+    assert ledger.time_until_next_expiry() is None
 
-    start = clock.now()
     ledger.append(event(data_class=DataClass.PERSONAL))
     ledger.append(event(session="ses_2", data_class=DataClass.SENSITIVE))
+    clock.advance(timedelta(days=1))
 
-    assert ledger.next_key_expiry() == start + timedelta(days=7)
+    assert ledger.time_until_next_expiry() == timedelta(days=6)
+    clock.advance(timedelta(days=30))
+    assert ledger.time_until_next_expiry() == timedelta(0)
+
+
+def test_listener_registration_never_waits_for_database_work(ledger):
+    def listener(seq: int) -> None:
+        del seq
+
+    def register_and_remove() -> None:
+        ledger.add_commit_listener(listener)
+        ledger.remove_commit_listener(listener)
+
+    with ledger._lock:
+        worker = threading.Thread(target=register_and_remove)
+        worker.start()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()

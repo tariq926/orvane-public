@@ -1,11 +1,12 @@
 import asyncio
+import logging
 from datetime import timedelta
 
 import pytest
 
 from orvane.kernel.bus import EventBus
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.errors import ProjectionFailedError
+from orvane.kernel.errors import ProjectionFailedError, ProjectionsHaltedError
 from orvane.kernel.events import NewEvent, OpenedEvent, Revealed, SessionId, SubjectId
 from orvane.kernel.projections.rebuild import ProjectionRunner, View
 from orvane.kernel.projections.sessions import SessionsProjection, SessionSummary
@@ -178,9 +179,125 @@ async def test_many_redactions_cost_one_rebuild(ledger):
         forget(ledger, f"ses_{n}")
     await runner.catch_up()
 
-    assert len(factory.built) == 3
-    assert factory.built[-1].texts == {}
+    filled = [index for index in factory.built if index.applied]
+    assert len(filled) == 2
+    assert filled[-1].texts == {}
     assert runner.position == 20
+
+
+async def test_forgotten_plaintext_is_unreadable_while_the_rebuild_runs(ledger):
+    for n in range(4):
+        ledger.append(event(session="ses_1", text=f"private-{n}"))
+    factory = SwitchableFactory()
+    index = View(factory)
+    runner = ProjectionRunner(ledger, [index], page_size=1)
+    await runner.rebuild()
+    forget(ledger)
+    started = factory.signal_next_build()
+
+    task = asyncio.create_task(runner.catch_up())
+    await asyncio.wait_for(started.wait(), TIMEOUT)
+
+    assert index.current.texts == {}
+    await asyncio.wait_for(task, TIMEOUT)
+    assert index.current.texts == {}
+
+
+async def test_a_forget_while_catching_up_is_not_missed(ledger):
+    ledger.append(event(session="ses_1", text="private"))
+    forgotten_once = []
+
+    class ForgetsOnNewEvents(TextIndex):
+        def apply(self, event: OpenedEvent) -> None:
+            super().apply(event)
+            if event.record.seq == 2 and not forgotten_once:
+                forgotten_once.append(forget(ledger))
+
+    index = View(ForgetsOnNewEvents)
+    runner = ProjectionRunner(ledger, [index])
+    await runner.rebuild()
+    ledger.append(event(session="ses_1", text="also private"))
+
+    await runner.catch_up()
+
+    assert index.current.texts == {}
+    assert runner.position == 3
+
+
+async def test_a_rebuild_racing_forgets_restarts_until_they_pause(ledger, caplog):
+    ledger.append(event(session="ses_0", text="kept"))
+    for n in range(1, 4):
+        ledger.append(event(session=f"ses_{n}", text=f"private-{n}"))
+    pending_forgets = [f"ses_{n}" for n in range(1, 4)]
+
+    class ForgetsDuringBuilds(TextIndex):
+        def apply(self, opened: OpenedEvent) -> None:
+            super().apply(opened)
+            if opened.record.seq == 4 and pending_forgets:
+                forget(ledger, pending_forgets.pop(0))
+
+    index = View(ForgetsDuringBuilds)
+    runner = ProjectionRunner(ledger, [index], page_size=1)
+
+    with caplog.at_level(logging.INFO, logger="orvane.kernel.projections.rebuild"):
+        await runner.rebuild()
+
+    assert list(index.current.texts.values()) == ["kept"]
+    assert runner.position == 7
+    assert [r.getMessage() for r in caplog.records] == [
+        '{"event": "projection.rebuild_restarted"}'
+    ] * 3
+
+
+async def test_waiters_are_released_when_following_stops(ledger):
+    bus = EventBus(ledger)
+    runner = ProjectionRunner(ledger, [View(TextIndex)])
+    follower = asyncio.create_task(runner.follow(bus))
+    waiter = asyncio.create_task(runner.wait_until_applied(1))
+
+    bus.close()
+    await asyncio.wait_for(follower, TIMEOUT)
+
+    with pytest.raises(ProjectionsHaltedError):
+        await asyncio.wait_for(waiter, TIMEOUT)
+
+
+async def test_waiters_are_released_when_a_projection_fails(ledger):
+    bus = EventBus(ledger)
+    runner = ProjectionRunner(ledger, [View(lambda: Exploding(at_seq=1))])
+    follower = asyncio.create_task(runner.follow(bus))
+    waiter = asyncio.create_task(runner.wait_until_applied(1))
+
+    await bus.append(event())
+
+    with pytest.raises(ProjectionsHaltedError):
+        await asyncio.wait_for(waiter, TIMEOUT)
+    with pytest.raises(ProjectionFailedError):
+        await asyncio.wait_for(follower, TIMEOUT)
+    bus.close()
+
+
+async def test_waiting_for_an_applied_position_returns_at_once(ledger):
+    ledger.append(event())
+    runner = ProjectionRunner(ledger, [View(TextIndex)])
+    await runner.rebuild()
+
+    await asyncio.wait_for(runner.wait_until_applied(1), TIMEOUT)
+
+
+def test_a_view_belongs_to_one_runner(ledger):
+    index = View(TextIndex)
+    ProjectionRunner(ledger, [index])
+
+    with pytest.raises(ValueError, match="one runner"):
+        ProjectionRunner(ledger, [index])
+
+
+def test_a_view_cannot_be_given_twice(ledger):
+    index = View(TextIndex)
+
+    with pytest.raises(ValueError, match="one runner"):
+        ProjectionRunner(ledger, [index, index])
 
 
 async def test_readers_see_the_previous_state_until_a_rebuild_completes(ledger):
@@ -281,7 +398,7 @@ async def test_expiry_reaches_projections_through_the_retention_keeper(ledger, c
     await runner.rebuild()
 
     clock.advance(timedelta(days=7))
-    await RetentionKeeper(ledger, clock).enforce()
+    await RetentionKeeper(ledger).enforce()
     await runner.catch_up()
 
     assert index.current.texts == {}
