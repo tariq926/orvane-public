@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -56,6 +56,9 @@ from orvane.kernel.transaction import MAX_META_BYTES, MAX_PAYLOAD_BYTES, WriteTr
 
 _log = get_logger(__name__)
 
+CommitListener = Callable[[int], None]
+"""Called with the new head sequence number after a commit that appended events."""
+
 
 class Ledger:
     """Append-only event log with per-subject encryption and crypto-shredding.
@@ -96,6 +99,7 @@ class Ledger:
         if page_size < 1:
             raise ValueError("page_size must be positive")
         self._lock = threading.Lock()
+        self._listeners: list[CommitListener] = []
         self._clock = clock
         self._page_size = page_size
         self._db: sqlite3.Connection | None = open_database(path)
@@ -127,6 +131,28 @@ class Ledger:
         """
         with self._write() as txn:
             return txn.append(event)
+
+    def head_seq(self) -> int:
+        """Return the sequence number of the newest event, or 0 for an empty Ledger."""
+        with self._read() as db:
+            seq, _ = store.head(db)
+        return seq
+
+    def add_commit_listener(self, listener: CommitListener) -> None:
+        """Call `listener(head_seq)` after every commit that appended events.
+
+        Listeners run on the committing thread, after the commit and outside the Ledger's lock,
+        so they may read the Ledger. They must be quick and must not raise; one that raises is
+        logged and skipped, because the events it would report are already durable.
+        """
+        with self._lock:
+            self._listeners.append(listener)
+
+    def remove_commit_listener(self, listener: CommitListener) -> None:
+        """Stop calling `listener`. Removing an unknown listener is a no-op."""
+        with self._lock:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
 
     def get(self, event_id: EventId) -> OpenedEvent:
         """Return one event with its content revealed or marked forgotten.
@@ -249,14 +275,18 @@ class Ledger:
                 db.execute("BEGIN IMMEDIATE")
             except sqlite3.Error as err:
                 raise LedgerStorageError("the ledger could not start a write") from err
+            txn = WriteTransaction(db, self._keys, self._now_us())
             try:
-                yield WriteTransaction(db, self._keys, self._now_us())
+                yield txn
                 db.execute("COMMIT")
             except BaseException as err:
                 self._roll_back(db)
                 if isinstance(err, sqlite3.Error):
                     raise LedgerStorageError("a ledger write failed and was rolled back") from err
                 raise
+            listeners = tuple(self._listeners)
+        if txn.last_seq is not None:
+            _notify(listeners, txn.last_seq)
 
     def _roll_back(self, db: sqlite3.Connection) -> None:
         """Undo the open transaction; if even that fails, close rather than continue half-done.
@@ -342,6 +372,16 @@ class Ledger:
         if busy:
             _log.warning("ledger.checkpoint_busy")
         return not busy
+
+
+def _notify(listeners: tuple[CommitListener, ...], head_seq: int) -> None:
+    for listener in listeners:
+        try:
+            listener(head_seq)
+        except Exception as err:  # noqa: BLE001
+            # The commit is already durable. Raising would report a successful append as failed,
+            # so a broken listener is logged (by type only, never message text) and skipped.
+            _log.error("ledger.commit_listener_failed", error=type(err).__name__)
 
 
 def _decrypt(key: SecretKey, record: LedgerRecord, sealed: bytes, purpose: Purpose) -> JsonValue:

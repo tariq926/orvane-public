@@ -75,6 +75,24 @@ class MasterKeyMismatchError(LedgerError):
     """The master key is valid but is not the one this Ledger was created with."""
 
 
+class ReplayUnavailableError(LedgerError):
+    """A session cannot be replayed: its model calls were forgotten or are malformed."""
+
+
+class ReplayDivergenceError(LedgerError):
+    """A replayed run asked the model something other than what was recorded."""
+
+    def __init__(self, index: int, reason: str) -> None:
+        """Record where the run diverged.
+
+        Args:
+            index: Zero-based position of the model call that diverged.
+            reason: Which kind of divergence, never the request content.
+        """
+        super().__init__(f"replay diverged at model call {index}: {reason}")
+        self.index = index
+
+
 class ChainBreak(StrEnum):
     """The ways a hash chain can fail verification."""
 

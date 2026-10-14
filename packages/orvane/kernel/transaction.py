@@ -49,6 +49,12 @@ class WriteTransaction:
         self._db = db
         self._keys = keys
         self._now_us = now_us
+        self._last_seq: int | None = None
+
+    @property
+    def last_seq(self) -> int | None:
+        """Sequence number of the last event appended in this transaction, if any."""
+        return self._last_seq
 
     @property
     def keys(self) -> SubjectKeyStore:
@@ -112,6 +118,7 @@ class WriteTransaction:
         seq, prev_hash = store.head(self._db)
         record = link(seq + 1, sealed, prev_hash)
         store.insert(self._db, record)
+        self._last_seq = record.seq
         return record
 
 
