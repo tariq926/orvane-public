@@ -13,7 +13,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Event bus, projections with rebuild, replay (U1)
 - [x] Event type registry, data classes, risk tiers, reversibility classes (U19)
 - [x] Ollama client by tier, streaming, timing (U3)
-- [ ] Reflex layer: volume, mute, open app, stop, undo, time (U2)
+- [x] Reflex layer: volume, mute, open app, stop, undo, time (U2); acting on intents arrives with tools
 - [ ] Tool registry and manifests; five tools with undo
 - [ ] Policy engine v1 and basic capability tokens (U8)
 - [ ] Modes skeleton (U13)
