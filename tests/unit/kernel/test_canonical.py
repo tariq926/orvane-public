@@ -46,6 +46,13 @@ def test_encoding_errors_do_not_carry_the_value(value):
     assert_unchained(caught.value, PRIVATE)
 
 
+def test_circular_values_are_rejected_for_what_they_are():
+    value: list[object] = []
+    value.append(value)
+    with pytest.raises(ValueError, match="must not contain themselves"):
+        canonical_json(value)
+
+
 def test_non_json_types_are_rejected():
     with pytest.raises(TypeError):
         canonical_json({"when": object()})

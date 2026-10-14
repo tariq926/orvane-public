@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from assertions import assert_unchained
 
+from orvane.common import listeners
 from orvane.common.listeners import ListenerLookupError, listening_uids
 
 HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n"
@@ -64,8 +65,9 @@ def test_an_exact_listener_is_found(proc_net):
         ([row(ANY_IPV4, PORT, 997)], []),
         ([], [row(ANY_IPV6, PORT, 997)]),
         ([], [row("::ffff:127.0.0.1", PORT, 997)]),
+        ([], [row("::ffff:0.0.0.0", PORT, 997)]),
     ],
-    ids=["ipv4-wildcard", "dual-stack-wildcard", "ipv4-mapped"],
+    ids=["ipv4-wildcard", "dual-stack-wildcard", "ipv4-mapped", "ipv4-mapped-wildcard"],
 )
 def test_listeners_that_accept_ipv4_loopback_connections_are_found(proc_net, tcp, tcp6):
     assert listening_uids(LOOPBACK, PORT, proc_net=proc_net(tcp=tcp, tcp6=tcp6)) == {997}
@@ -89,14 +91,41 @@ def test_sockets_that_would_not_accept_the_connection_are_ignored(proc_net, tcp,
 def test_ipv6_loopback_is_accepted_only_by_ipv6_listeners(proc_net):
     path = proc_net(
         tcp=[row(ANY_IPV4, PORT, 1001), row("127.0.0.1", PORT, 1002)],
-        tcp6=[row("::1", PORT, 997), row(ANY_IPV6, PORT, 998), row("::2", PORT, 1003)],
+        tcp6=[
+            row("::1", PORT, 997),
+            row(ANY_IPV6, PORT, 998),
+            row("::2", PORT, 1003),
+            row("::ffff:0.0.0.0", PORT, 1004),
+        ],
     )
     assert listening_uids(IPv6Address("::1"), PORT, proc_net=path) == {997, 998}
 
 
-def test_every_listener_that_could_accept_the_connection_is_reported(proc_net):
-    path = proc_net(tcp=[row("127.0.0.1", PORT, 997)], tcp6=[row(ANY_IPV6, PORT, 1001)])
+@pytest.mark.parametrize(
+    "ipv4",
+    [row("127.0.0.1", PORT, 997), row(ANY_IPV4, PORT, 997)],
+    ids=["exact", "wildcard"],
+)
+def test_an_ipv6_only_wildcard_beside_an_ipv4_listener_cannot_take_the_connection(proc_net, ipv4):
+    """Linux refuses a dual-stack `[::]` bind while an IPv4 socket holds the port, so a `[::]`
+    listener beside one is IPv6-only: counting it would let any user block every call."""
+    path = proc_net(tcp=[ipv4], tcp6=[row(ANY_IPV6, PORT, 1001)])
+    assert listening_uids(LOOPBACK, PORT, proc_net=path) == {997}
+
+
+def test_an_ipv4_mapped_listener_also_rules_out_a_dual_stack_wildcard(proc_net):
+    path = proc_net(tcp=[], tcp6=[row("::ffff:127.0.0.1", PORT, 997), row(ANY_IPV6, PORT, 1001)])
+    assert listening_uids(LOOPBACK, PORT, proc_net=path) == {997}
+
+
+def test_every_ipv4_listener_that_could_accept_the_connection_is_reported(proc_net):
+    path = proc_net(tcp=[row("127.0.0.1", PORT, 997), row(ANY_IPV4, PORT, 1001)], tcp6=[])
     assert listening_uids(LOOPBACK, PORT, proc_net=path) == {997, 1001}
+
+
+def test_an_ipv4_mapped_target_is_looked_up_as_ipv4(proc_net):
+    path = proc_net(tcp=[row("127.0.0.1", PORT, 997)], tcp6=[])
+    assert listening_uids(IPv6Address("::ffff:127.0.0.1"), PORT, proc_net=path) == {997}
 
 
 def test_a_kernel_without_ipv6_has_no_ipv6_table(proc_net):
@@ -108,6 +137,26 @@ def test_without_the_ipv4_table_ownership_cannot_be_determined(proc_net):
     with pytest.raises(ListenerLookupError, match="cannot be read") as caught:
         listening_uids(LOOPBACK, PORT, proc_net=proc_net(tcp6=[]))
     assert_unchained(caught.value)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads files whatever their mode")
+def test_an_unreadable_ipv6_table_is_refused_rather_than_skipped(proc_net):
+    path = proc_net(tcp=[row("127.0.0.1", PORT, 997)], tcp6=[])
+    (path / "tcp6").chmod(0)
+    with pytest.raises(ListenerLookupError, match="tcp6 cannot be read") as caught:
+        listening_uids(LOOPBACK, PORT, proc_net=path)
+    assert_unchained(caught.value)
+
+
+def test_big_endian_hosts_print_addresses_in_network_order(proc_net, monkeypatch):
+    monkeypatch.setattr(listeners.sys, "byteorder", "big")
+    big_endian = [
+        f"   0: 7F000001:{PORT:04X} 00000000:0000 0A 0:0 0:0 0 997\n",
+        f"   1: {'0' * 31}1:{PORT:04X} {'0' * 32}:0000 0A 0:0 0:0 0 998\n",
+    ]
+    path = proc_net(tcp=big_endian[:1], tcp6=big_endian[1:])
+    assert listening_uids(LOOPBACK, PORT, proc_net=path) == {997}
+    assert listening_uids(IPv6Address("::1"), PORT, proc_net=path) == {998}
 
 
 @pytest.mark.parametrize(

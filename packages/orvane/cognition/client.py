@@ -32,9 +32,11 @@ from orvane.cognition.errors import (
     ModelTimeoutError,
 )
 from orvane.cognition.messages import (
+    ChatMessage,
     ChatRequest,
     ExtractionRequest,
     ModelResponse,
+    Role,
     StopReason,
     ToolCall,
 )
@@ -44,7 +46,7 @@ from orvane.cognition.tiers import DisabledTier, ModelsConfig, Tier
 from orvane.common.clock import MonotonicClock
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.event_types import MODEL_CALL_EVENT_TYPE, ModelCall
-from orvane.kernel.events import EventDraft, EventId, SessionId
+from orvane.kernel.events import EventDraft, EventId, SessionId, TaintLabel
 from orvane.kernel.writer import EventWriter
 
 MAX_RESPONSE_CHARS: Final = 1 << 20
@@ -205,7 +207,7 @@ class ModelClient:
         body = chat_body(
             self._config.backend,
             self._config.settings(Tier.QUARANTINE),
-            ChatRequest(messages=request.messages(), max_tokens=request.max_tokens),
+            ChatRequest(messages=_quarantine_messages(request), max_tokens=request.max_tokens),
             response_format=schema,
         )
         stream = self._run(Tier.QUARANTINE, body, context, offered=frozenset(), taint=request.taint)
@@ -225,7 +227,7 @@ class ModelClient:
         context: CallContext,
         offered: frozenset[str],
         *,
-        taint: frozenset[str],
+        taint: frozenset[TaintLabel],
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream, check and time one call, then record it and yield its completion.
 
@@ -279,7 +281,7 @@ class ModelClient:
         body: dict[str, JsonValue],
         response: ModelResponse,
         context: CallContext,
-        taint: frozenset[str],
+        taint: frozenset[TaintLabel],
     ) -> None:
         call = ModelCall(request=body, response=response.model_dump(mode="json"))
         draft = EventDraft(
@@ -291,6 +293,15 @@ class ModelClient:
             taint=taint,
         )
         await self._writers[tier].append(draft)
+
+
+def _quarantine_messages(request: ExtractionRequest) -> tuple[ChatMessage, ...]:
+    """Build the quarantine tier's conversation: the only place untrusted text is unwrapped."""
+    instructions = ChatMessage(role=Role.SYSTEM, content=request.instructions)
+    parts = (
+        ChatMessage(role=Role.USER, content=part.text_for_quarantine()) for part in request.content
+    )
+    return (instructions, *parts)
 
 
 async def _completion(events: AsyncGenerator[StreamEvent, None]) -> Completion:

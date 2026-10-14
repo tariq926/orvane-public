@@ -14,6 +14,7 @@ cannot be determined, which callers must treat as untrusted.
 from __future__ import annotations
 
 import re
+import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address
@@ -43,7 +44,6 @@ class ListenerLookupError(OrvaneError):
 class _Socket:
     address: IPv4Address | IPv6Address
     port: int
-    listening: bool
     uid: int
 
 
@@ -52,12 +52,15 @@ def listening_uids(
 ) -> frozenset[int]:
     """Return the users owning every TCP socket that could accept a connection to `address:port`.
 
-    A socket qualifies if it listens on `port` at `address` itself, at a wildcard of a family
-    that accepts it, or at the IPv4-mapped form of an IPv4 `address`. An IPv6 wildcard is
-    counted for IPv4 too, since it may be dual-stack; reporting a socket that would not accept
-    the connection can only make a caller stricter.
+    IPv4-mapped addresses, on either side, are treated as the IPv4 addresses they map. For an
+    IPv6 `address`, sockets bound to it or to the IPv6 wildcard qualify. For an IPv4 `address`,
+    sockets bound to it or to the IPv4 wildcard qualify; an IPv6 wildcard qualifies only if no
+    such socket exists. Linux refuses a dual-stack IPv6 wildcard while an IPv4 socket holds the
+    port, so beside one it is IPv6-only and cannot take the connection; counting it would let any
+    user block every connection by binding one.
 
-    Blocking file I/O: async callers should run it in a worker thread.
+    Blocking file I/O: async callers should run it in a worker thread. The kernel prints the
+    tables while sockets come and go, so the result is a best-effort snapshot.
 
     Args:
         address: The address Orvane connects to.
@@ -68,29 +71,43 @@ def listening_uids(
         The owners' user ids; empty if nothing is listening.
 
     Raises:
-        ListenerLookupError: If the IPv4 table cannot be read (not Linux, or no `/proc`), or a
-            table is malformed. A missing IPv6 table means the kernel has no IPv6.
+        ListenerLookupError: If a table cannot be read or is malformed. A missing IPv6 table
+            means the kernel has no IPv6; a missing IPv4 table means this is not Linux, or
+            `/proc` is not mounted.
     """
-    uids = {
-        socket.uid
+    target = _unmapped(address)
+    listeners = [
+        socket
         for name in ("tcp", "tcp6")
-        for socket in _sockets(proc_net / name, required=name == "tcp")
-        if socket.listening and socket.port == port and _accepts(socket.address, address)
-    }
-    return frozenset(uids)
+        for socket in _listeners(proc_net / name, port, required=name == "tcp")
+    ]
+    if isinstance(target, IPv6Address):
+        return _owners(listeners, IPv6Address, target)
+    return _owners(listeners, IPv4Address, target) or _owners(listeners, IPv6Address, None)
 
 
-def _accepts(bound: IPv4Address | IPv6Address, target: IPv4Address | IPv6Address) -> bool:
-    if bound == target:
-        return True
-    if isinstance(bound, IPv6Address):
-        return bound.is_unspecified or (
-            bound.ipv4_mapped is not None and bound.ipv4_mapped == target
-        )
-    return bound.is_unspecified and isinstance(target, IPv4Address)
+def _owners(
+    listeners: list[_Socket],
+    family: type[IPv4Address] | type[IPv6Address],
+    target: IPv4Address | IPv6Address | None,
+) -> frozenset[int]:
+    """Owners of the `family` listeners bound to `target` or to the family's wildcard."""
+    return frozenset(
+        socket.uid
+        for socket in listeners
+        if isinstance(socket.address, family)
+        and (socket.address.is_unspecified or socket.address == target)
+    )
 
 
-def _sockets(table: Path, *, required: bool) -> list[_Socket]:
+def _unmapped(address: IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+def _listeners(table: Path, port: int, *, required: bool) -> list[_Socket]:
+    """Return the sockets in `table` listening on `port`, with mapped addresses unmapped."""
     text: str | None = None
     with suppress(OSError, UnicodeDecodeError):
         text = table.read_text(encoding="ascii")
@@ -98,23 +115,27 @@ def _sockets(table: Path, *, required: bool) -> list[_Socket]:
         if not required and not table.exists():
             return []
         raise ListenerLookupError(f"the kernel socket table {table.name} cannot be read")
-    return [_parse(line, table.name) for line in text.splitlines()[1:] if line.strip()]
+    sockets = (_parse(line, table.name) for line in text.splitlines()[1:] if line.strip())
+    return [socket for socket in sockets if socket is not None and socket.port == port]
 
 
-def _parse(line: str, table: str) -> _Socket:
+def _parse(line: str, table: str) -> _Socket | None:
+    """Parse one row; `None` if the socket is not listening."""
     match = _ROW.fullmatch(line)
     if match is None:
         raise ListenerLookupError(f"the kernel socket table {table} is malformed")
+    if int(match["state"], 16) != _LISTEN:
+        return None
     return _Socket(
-        address=_decode_address(match["address"]),
+        address=_unmapped(_decode_address(match["address"])),
         port=int(match["port"], 16),
-        listening=int(match["state"], 16) == _LISTEN,
         uid=int(match["uid"]),
     )
 
 
 def _decode_address(text: str) -> IPv4Address | IPv6Address:
-    """Decode an address printed as 32-bit words, each in host (little-endian) byte order."""
+    """Decode an address the kernel prints as 32-bit words, each in host byte order."""
     raw = bytes.fromhex(text)
-    packed = b"".join(raw[i : i + 4][::-1] for i in range(0, len(raw), 4))
-    return IPv4Address(packed) if len(packed) == _IPV4_BYTES else IPv6Address(packed)
+    if sys.byteorder == "little":
+        raw = b"".join(raw[i : i + 4][::-1] for i in range(0, len(raw), 4))
+    return IPv4Address(raw) if len(raw) == _IPV4_BYTES else IPv6Address(raw)

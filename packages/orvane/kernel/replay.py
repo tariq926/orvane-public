@@ -13,7 +13,7 @@ from contextlib import suppress
 from copy import deepcopy
 from typing import Final, Self
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter
 
 from orvane.kernel.canonical import canonical_json
 from orvane.kernel.data_classes import DataClass
@@ -128,6 +128,6 @@ def _canonical(request: JsonValue, index: int) -> bytes:
     Strict validation rejects what JSON cannot represent, such as non-string keys, which
     `canonical_json` would otherwise coerce into a false match.
     """
-    with suppress(ValidationError, ValueError):
+    with suppress(ValueError):
         return canonical_json(_JSON.validate_python(request, strict=True))
     raise ReplayDivergenceError(index, "request is not canonical JSON")

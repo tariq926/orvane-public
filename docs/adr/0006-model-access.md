@@ -52,15 +52,23 @@ and httpx, our HTTP client, honours proxy environment variables by default.
   this client cannot be pointed off the machine by configuration.
 - **Port squatting is checked by socket owner.** Loopback rules out other machines, not other
   local users: if Ollama is not running, any local user could bind its port and receive every
-  prompt. Before each call, `RuntimeOwnerGuard` reads the kernel's socket tables
+  prompt. The HTTP client's transport runs `RuntimeOwnerGuard` before every request, so no code
+  path reaches the runtime unchecked. The guard reads the kernel's socket tables
   (`/proc/net/tcp`, `/proc/net/tcp6`) and requires every socket that could accept the connection
-  (exact address, wildcard, IPv4-mapped) to be owned by the user running Orvane or an account in
-  `backend.trusted_users` (`ollama` for the packaged service). Nothing listening fails as
-  unavailable without connecting; an untrusted owner, or a system without the tables, fails
-  closed with `ModelRuntimeUntrustedError`. While the runtime runs, no other user can take its
-  port (Linux shares `SO_REUSEPORT` only within one user). Residual risks: a process of the same
-  user is not distinguished (it can already read Orvane's memory and files), and a port bound in
-  the moment between the check and the connection is not detected. macOS and Windows need their
-  own lookup before Orvane can talk to a model there.
+  to be owned by the user running Orvane or an account in `backend.trusted_users` (`ollama` for
+  the packaged service; remove it if you run `ollama serve` yourself). IPv4-mapped addresses
+  count as IPv4. An IPv6 wildcard counts for an IPv4 runtime only when no IPv4 socket holds the
+  port: Linux refuses a dual-stack wildcard beside one, so it would be IPv6-only, and counting it
+  would let any user block every call. Nothing listening fails as unavailable without
+  connecting; an untrusted owner, or a system without the tables, fails closed with
+  `ModelRuntimeUntrustedError` and a log event. `root` is trusted only if listed, because
+  root-owned forwarders such as `docker-proxy` relay to whatever another user started, and the
+  overflow uid (65534, every unmapped user in a user namespace) can never be trusted.
+- **Residual risks of the owner check.** Other processes of the user running Orvane are not
+  distinguished (they can already read its memory and files). A port bound in the moment between
+  the check and the connection is not detected; while the runtime runs, no other user can bind
+  the address it holds. The kernel prints its tables while sockets come and go, so a heavily
+  churned table can omit a row. macOS and Windows need their own lookup; until then Orvane
+  refuses to talk to a model there.
 - A caller cancelled while a completed call is being recorded may leave a record of an answer it
   never received; replay treats it like any other call.

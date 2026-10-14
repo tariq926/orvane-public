@@ -110,12 +110,17 @@ Key decisions (ADR 0006):
   or oversized lines and streams that end
   early map to the right errors without content or context; each streamed byte is scanned for a
   newline exactly once, however the stream is chunked.
-- Runtime owner: the guard runs before every call and nothing is sent if it refuses; exact,
-  wildcard, dual-stack and IPv4-mapped listeners are attributed, other ports, addresses and
-  non-listening sockets ignored; one untrusted listener among trusted ones is refused; nothing
-  listening is unavailable; missing or malformed kernel tables fail closed; the user running
-  Orvane and configured accounts are trusted, unknown accounts fail at startup; a real listening
-  socket is attributed to its owner.
+- Runtime owner: every request through the HTTP client is guarded and nothing is sent if the
+  guard refuses; exact, wildcard, dual-stack, IPv4-mapped and mapped-wildcard listeners are
+  attributed, other ports, addresses and non-listening sockets ignored; an IPv6-only wildcard
+  beside an IPv4 listener cannot block calls; one untrusted IPv4 listener among trusted ones is
+  refused; nothing listening is unavailable; missing, unreadable or malformed kernel tables fail
+  closed; big-endian tables decode; the user running Orvane and configured accounts are trusted,
+  root only if listed, unknown accounts and the overflow user fail at startup; refusals are
+  logged; a real listening socket is attributed to its owner.
+- Untrusted content: `UntrustedText` is not text, fits no message, request, tool or response
+  field, never shows its content in `repr` or errors, and is unwrapped only in the client's
+  quarantine prompt builder (structural test).
 - Client: deltas stream in order; timing and the deadline use the injected clock; `chat` refuses
   the quarantine tier and records no taint; calls to tools not offered are refused; extraction
   needs a closed `QuarantineOutput`, records the taint of every source it reads, and validates its

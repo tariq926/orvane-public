@@ -16,7 +16,7 @@ from typing import Final, Literal, NoReturn
 import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from orvane.cognition.backend import StreamChunk
+from orvane.cognition.backend import RuntimeGuard, StreamChunk
 from orvane.cognition.errors import (
     ModelError,
     ModelNotInstalledError,
@@ -34,7 +34,6 @@ from orvane.cognition.messages import (
     ToolName,
     ToolSpec,
 )
-from orvane.cognition.runtime_owner import RuntimeGuard
 from orvane.cognition.tiers import OllamaSettings, TierSettings
 from orvane.kernel.canonical import canonical_json
 
@@ -117,13 +116,16 @@ def _wire_tool(tool: ToolSpec) -> dict[str, JsonValue]:
 def ollama_http_client(
     settings: OllamaSettings,
     *,
+    guard: RuntimeGuard,
     timeout: httpx.Timeout = DEFAULT_TIMEOUT,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> httpx.AsyncClient:
-    """Build the HTTP client for the runtime: no proxies from the environment, no redirects.
+    """Build the guarded HTTP client for the runtime: no proxies from the environment, no redirects.
 
     Args:
         settings: Runtime settings; the URL is already known to be loopback.
+        guard: Verified before every request the client sends, so nothing reaches a runtime it
+            refuses, whichever code sends it.
         timeout: Connection, per-chunk read, write and pool timeouts.
         transport: Replaces the network, for tests.
     """
@@ -132,22 +134,31 @@ def ollama_http_client(
         timeout=timeout,
         trust_env=False,
         follow_redirects=False,
-        transport=transport,
+        transport=_GuardedTransport(transport or httpx.AsyncHTTPTransport(trust_env=False), guard),
     )
+
+
+class _GuardedTransport(httpx.AsyncBaseTransport):
+    """Verifies the runtime guard before handing each request to the network."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, guard: RuntimeGuard) -> None:
+        self._inner = inner
+        self._guard = guard
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await self._guard.verify()
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
 
 
 class OllamaBackend:
     """Streams chat answers from the local runtime."""
 
-    def __init__(self, http: httpx.AsyncClient, guard: RuntimeGuard) -> None:
-        """Wire the backend.
-
-        Args:
-            http: Built by `ollama_http_client`; the caller owns and closes it.
-            guard: Checked before every call, so no prompt reaches a runtime it refuses.
-        """
+    def __init__(self, http: httpx.AsyncClient) -> None:
+        """Use `http`, built by `ollama_http_client`; the caller owns and closes it."""
         self._http = http
-        self._guard = guard
 
     async def stream(self, body: Mapping[str, JsonValue]) -> AsyncGenerator[StreamChunk, None]:
         """Stream the answer to `body`; the last chunk has a stop reason.
@@ -165,7 +176,6 @@ class OllamaBackend:
                 or a stream that ends before its last chunk.
         """
         content = _encode_body(body)
-        await self._guard.verify()
         failure: ModelError
         try:
             async with self._http.stream(
@@ -226,8 +236,9 @@ async def _lines(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
             if line.strip():
                 yield line
         _append_within_limit(partial, rest)
-    if partial.strip():
-        yield bytes(partial)
+    line = bytes(partial)
+    if line.strip():
+        yield line
 
 
 def _append_within_limit(partial: bytearray, piece: bytes) -> None:

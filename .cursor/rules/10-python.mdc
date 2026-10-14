@@ -24,12 +24,14 @@ alwaysApply: false
 
 ## Errors
 - Raise specific exceptions from `packages/orvane/common/errors.py` (for example `PolicyDeniedError`, `VerificationFailedError`, `CapabilityExpiredError`; ruff N818 requires the `Error` suffix). Never `except Exception: pass`.
-- Catch exceptions only where you can handle them meaningfully; add context when re-raising (`raise X(...) from err`).
+- Catch exceptions only where you can handle them meaningfully; add context when re-raising (`raise X(...) from err`) if the original carries no content.
+- If the original may quote content (pydantic `ValidationError`, `UnicodeError`, `JSONDecodeError`, parser errors, errors from third-party callbacks), raise the new error after the `except` or `suppress` block so it chains nothing: `raise ... from None` still leaves the original reachable through `__context__`. Test with `assert_unchained` from `tests/assertions.py`.
 - Error messages must never include secrets or untrusted text verbatim.
 
 ## Logging
 - Use the structured logger from `packages/orvane/common/log.py`. Never `print`.
 - Log events, not prose: `log.info("action.verified", tool=tool, rung=rung)`.
+- Never render tracebacks with frame locals (rich or structlog `show_locals`, Sentry local variables, `pytest --showlocals` in CI): frames hold keys, prompts and untrusted text.
 
 ## Style
 - Ruff handles formatting and linting; do not fight it.

@@ -34,6 +34,14 @@ class StreamChunk:
     stop_reason: StopReason | None = None
 
 
+class RuntimeGuard(Protocol):
+    """Decides, before each request, whether the model runtime may receive a prompt."""
+
+    async def verify(self) -> None:
+        """Return if the runtime may receive a prompt; raise a `ModelError` otherwise."""
+        ...
+
+
 class ModelBackend(Protocol):
     """Something that answers chat bodies."""
 

@@ -1,17 +1,24 @@
 """Orvane talks to the model runtime only if a trusted user owns its port."""
 
 import os
+import pwd
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 
 import pytest
+from assertions import assert_unchained
 
 from orvane.cognition.errors import (
     ModelConfigError,
     ModelRuntimeUntrustedError,
     ModelUnavailableError,
 )
-from orvane.cognition.runtime_owner import RuntimeOwnerGuard, runtime_owner_guard
+from orvane.cognition.runtime_owner import (
+    OVERFLOW_UID,
+    RuntimeOwnerGuard,
+    runtime_owner_guard,
+    system_uid,
+)
 from orvane.cognition.tiers import OllamaSettings
 
 HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n"
@@ -24,9 +31,9 @@ SETTINGS = OllamaSettings(
 )
 
 
-def listener(uid: int, port: int = PORT) -> str:
+def listener(uid: int, port: int = PORT, address: str = "0100007F") -> str:
     return (
-        f"   0: 0100007F:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000"
+        f"   0: {address}:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000"
         f" {uid:>5}        0 1 1 0000000000000000 100 0 0 10 0\n"
     )
 
@@ -51,12 +58,15 @@ async def test_a_port_held_by_another_user_is_refused(tmp_path):
 
 
 async def test_one_untrusted_listener_among_trusted_ones_is_refused(tmp_path):
-    proc_net = tables(tmp_path, listener(OLLAMA_UID))
-    (proc_net / "tcp6").write_text(
-        HEADER + listener(INTRUDER_UID).replace("0100007F", "0" * 32), encoding="ascii"
-    )
+    proc_net = tables(tmp_path, listener(OLLAMA_UID), listener(INTRUDER_UID, address="00000000"))
     with pytest.raises(ModelRuntimeUntrustedError):
         await guard(proc_net).verify()
+
+
+async def test_an_ipv6_only_squatter_cannot_block_calls_to_an_ipv4_runtime(tmp_path):
+    proc_net = tables(tmp_path, listener(OLLAMA_UID))
+    (proc_net / "tcp6").write_text(HEADER + listener(INTRUDER_UID, address="0" * 32))
+    await guard(proc_net).verify()
 
 
 async def test_listeners_on_other_ports_do_not_matter(tmp_path):
@@ -100,7 +110,37 @@ def test_an_unknown_trusted_user_is_a_configuration_error():
 
     with pytest.raises(ModelConfigError, match="trusted user ollama does not exist") as caught:
         runtime_owner_guard(SETTINGS, uid_of=no_such_user)
-    assert caught.value.__context__ is None
+    assert_unchained(caught.value)
+
+
+def test_the_overflow_user_cannot_be_trusted():
+    with pytest.raises(ModelConfigError, match="overflow user") as caught:
+        runtime_owner_guard(SETTINGS, uid_of=lambda name: OVERFLOW_UID)
+    assert_unchained(caught.value)
+
+
+async def test_root_is_not_trusted_unless_listed(tmp_path):
+    proc_net = tables(tmp_path, listener(0))
+    with pytest.raises(ModelRuntimeUntrustedError, match=r"uid 0\)"):
+        await runtime_owner_guard(SETTINGS, uid_of=ACCOUNTS.__getitem__, proc_net=proc_net).verify()
+    listed = SETTINGS.model_copy(update={"trusted_users": ("ollama", "root")})
+    accounts = {**ACCOUNTS, "root": 0}.__getitem__
+    await runtime_owner_guard(listed, uid_of=accounts, proc_net=proc_net).verify()
+
+
+async def test_refusals_are_logged_without_content(tmp_path, caplog):
+    with pytest.raises(ModelRuntimeUntrustedError):
+        await guard(tables(tmp_path, listener(INTRUDER_UID))).verify()
+    (record,) = [r for r in caplog.records if "model.runtime_refused" in r.getMessage()]
+    assert "untrusted_owner" in record.getMessage()
+    assert str(INTRUDER_UID) in record.getMessage()
+
+
+def test_the_system_lookup_resolves_real_accounts():
+    current = pwd.getpwuid(os.geteuid()).pw_name
+    assert system_uid(current) == os.geteuid()
+    with pytest.raises(KeyError):
+        system_uid("no-such-account-orvane")
 
 
 def test_settings_expose_the_address_and_port_they_connect_to():

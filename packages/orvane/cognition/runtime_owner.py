@@ -1,24 +1,26 @@
 """Talk to the model runtime only if a trusted user owns its port (ADR 0006).
 
 Prompts carry Personal and Sensitive data. If the runtime is not running, any local user can bind
-its loopback port and receive them. Before every call, the guard reads who owns every socket that
-could accept the connection and refuses unless each is the user running Orvane or a configured
-system account such as `ollama`.
+its loopback port and receive them. Before every request, the guard reads who owns every socket
+that could accept the connection and refuses unless each is the user running Orvane or a
+configured system account such as `ollama`.
 
-A process that binds the port between the check and the connection is not detected; the window is
-one call setup long, and while the runtime runs no other user can bind its port at all.
+Residual risks, recorded in ADR 0006: a port bound between the check and the connection is not
+detected (while the runtime runs, no other user can bind the address it holds); the kernel tables
+are a best-effort snapshot; and other processes of the user running Orvane are trusted, since they
+can already read its memory and files.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-import pwd
+import sys
 from collections.abc import Callable
 from contextlib import suppress
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Final
 
 from orvane.cognition.errors import (
     ModelConfigError,
@@ -27,22 +29,28 @@ from orvane.cognition.errors import (
 )
 from orvane.cognition.tiers import OllamaSettings
 from orvane.common.listeners import PROC_NET, ListenerLookupError, listening_uids
+from orvane.common.log import get_logger
 
+if sys.platform != "win32":
+    import pwd
 
-class RuntimeGuard(Protocol):
-    """Decides, before each call, whether the runtime may receive a prompt."""
+OVERFLOW_UID: Final = 65534
+"""The kernel's default `overflowuid`: inside a user namespace it stands for every unmapped user,
+so trusting it would trust them all."""
 
-    async def verify(self) -> None:
-        """Return if the runtime may receive a prompt; raise a `ModelError` otherwise."""
-        ...
+_UNVERIFIABLE: Final = "the model runtime's owner cannot be verified on this system"
+
+_log = get_logger(__name__)
 
 
 def system_uid(name: str) -> int:
     """Return the user id of the system account `name`.
 
     Raises:
-        KeyError: If there is no such account.
+        KeyError: If there is no such account, or the system has no POSIX accounts.
     """
+    if sys.platform == "win32":
+        raise KeyError(name)
     return pwd.getpwnam(name).pw_uid
 
 
@@ -83,13 +91,15 @@ class RuntimeOwnerGuard:
                 listening_uids, self._address, self._port, proc_net=self._proc_net
             )
         except ListenerLookupError as err:
-            raise ModelRuntimeUntrustedError(
-                "the model runtime's owner cannot be verified on this system"
-            ) from err
+            _log.warning("model.runtime_refused", reason="owner_unverifiable", port=self._port)
+            raise ModelRuntimeUntrustedError(_UNVERIFIABLE) from err
         if not owners:
             raise ModelUnavailableError("nothing is listening on the model runtime's port")
         untrusted = sorted(owners - self._trusted)
         if untrusted:
+            _log.warning(
+                "model.runtime_refused", reason="untrusted_owner", port=self._port, uid=untrusted[0]
+            )
             raise ModelRuntimeUntrustedError(
                 f"the model runtime's port is held by an untrusted user (uid {untrusted[0]})"
             )
@@ -104,6 +114,8 @@ def runtime_owner_guard(
     """Build the guard for `settings`, trusting the user running Orvane and `trusted_users`.
 
     Account names are resolved once, here, so a typo fails at startup rather than at every call.
+    `root` is trusted only if listed: root-owned listeners include forwarders such as
+    `docker-proxy`, which relay to whatever another user started.
 
     Args:
         settings: The runtime's address and trusted accounts.
@@ -111,8 +123,11 @@ def runtime_owner_guard(
         proc_net: Directory of the kernel's socket tables; replaced in tests.
 
     Raises:
-        ModelConfigError: If a trusted account does not exist.
+        ModelConfigError: If a trusted account does not exist or is the overflow user.
+        ModelRuntimeUntrustedError: If the system has no POSIX users to verify owners against.
     """
+    if sys.platform == "win32":
+        raise ModelRuntimeUntrustedError(_UNVERIFIABLE)
     trusted = {os.geteuid()}
     for name in settings.trusted_users:
         uid: int | None = None
@@ -120,6 +135,10 @@ def runtime_owner_guard(
             uid = uid_of(name)
         if uid is None:
             raise ModelConfigError(f"the trusted user {name} does not exist")
+        if uid == OVERFLOW_UID:
+            raise ModelConfigError(
+                f"the trusted user {name} is the overflow user, who stands for all unmapped users"
+            )
         trusted.add(uid)
     return RuntimeOwnerGuard(
         address=settings.address,

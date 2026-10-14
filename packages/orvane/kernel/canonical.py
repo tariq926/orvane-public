@@ -25,7 +25,8 @@ def canonical_json(value: object) -> bytes:
         Compact, key-sorted UTF-8 JSON.
 
     Raises:
-        ValueError: For non-finite floats or text that is not valid Unicode (lone surrogates).
+        ValueError: For non-finite floats, circular references or text that is not valid Unicode
+            (lone surrogates).
         TypeError: For values JSON cannot represent.
     """
     # Each error is raised after its `suppress` block, so it does not chain the original, which
@@ -36,7 +37,7 @@ def canonical_json(value: object) -> bytes:
             value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
     if text is None:
-        raise ValueError("JSON numbers must be finite")
+        raise ValueError("JSON numbers must be finite and values must not contain themselves")
     with suppress(UnicodeEncodeError):
         return text.encode("utf-8")
     raise ValueError("JSON text must be valid UTF-8")
