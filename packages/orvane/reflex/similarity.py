@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, final
 
@@ -42,10 +42,14 @@ COUNT_CHARS_PER_UNIT: Final = 4
 @final
 @dataclass(frozen=True, slots=True)
 class CharacterCounts:
-    """How often each character occurs in a text, for `edit_distance_lower_bound`."""
+    """How often each character occurs in a text, for `edit_distance_lower_bound`.
+
+    Hashed by length alone (equal counts imply equal length), since the read-only mapping is not
+    hashable.
+    """
 
     length: int
-    counts: Mapping[str, int]
+    counts: Mapping[str, int] = field(hash=False)
 
     @classmethod
     def of(cls, text: str, budget: WorkBudget | None = None) -> CharacterCounts:

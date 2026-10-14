@@ -118,6 +118,8 @@ def test_counting_characters_is_charged_only_when_a_budget_is_given() -> None:
     counted = CharacterCounts.of("terminal app", budget)
     assert LARGE - budget.left == COUNT_UNITS + len("terminal app") // COUNT_CHARS_PER_UNIT
     assert counted == CharacterCounts.of("terminal app")
+    assert counted != CharacterCounts.of("terminal apx")  # same length, other counts
+    assert hash(counted) == hash(CharacterCounts.of("terminal app"))
     assert counted.length == 12
     assert counted.counts["a"] == 2
 
