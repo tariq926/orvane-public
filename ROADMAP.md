@@ -12,7 +12,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Ledger: hash chain, per-subject encryption, crypto-shredding, retention [62 base] (U1)
 - [x] Event bus, projections with rebuild, replay (U1)
 - [x] Event type registry, data classes, risk tiers, reversibility classes (U19)
-- [ ] Ollama client by tier, streaming, timing (U3)
+- [x] Ollama client by tier, streaming, timing (U3)
 - [ ] Reflex layer: volume, mute, open app, stop, undo, time (U2)
 - [ ] Tool registry and manifests; five tools with undo
 - [ ] Policy engine v1 and basic capability tokens (U8)

@@ -35,3 +35,16 @@
   actor, so attribution is fixed by wiring (ADR 0005). `EventSpec` is generic over its metadata
   model, declares `meta` explicitly and offers `parse_meta`. Adds the `pyyaml` dependency (MIT).
   Spec `docs/specs/u19-follow-ups.md`.
+- U3 model client (`orvane.cognition`): code asks for a tier (`router`, `reasoner`, `deep`,
+  `quarantine`, `vision`), never a model; tiers and the backend come from `config/models.yaml`,
+  whose URL must be a loopback IP literal. `ModelClient.chat` streams text deltas then a recorded
+  completion with time to first token and total time from an injected monotonic clock, under an
+  overall deadline; answers may only call tools the request offered. Untrusted content is read
+  only by `extract`, which must declare its taint and returns a `QuarantineOutput` whose
+  validator is checked to be closed and bounded; `chat` refuses tainted calls. The Ollama backend
+  sends canonical JSON over an httpx client with no proxies or redirects, refuses compressed
+  responses, splits lines in linear time and parses them strictly. Every completed call is
+  recorded as `model.call` by the tier's writer, with its taint, and replays through
+  `ReplayBackend`. Errors name the tier and never carry content or chained exceptions. Adds the
+  `httpx` dependency (BSD-3-Clause) and raises the pydantic floor to 2.12. Spec
+  `docs/specs/u03-ollama-client.md`; ADR 0006.
