@@ -2,11 +2,19 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from orvane.common.clock import SystemClock, from_epoch_us, to_epoch_us
+from orvane.common.clock import SystemClock, SystemMonotonicClock, from_epoch_us, to_epoch_us
 
 
 def test_system_clock_returns_aware_utc_time():
     assert SystemClock().now().tzinfo is UTC
+
+
+def test_system_monotonic_clock_never_goes_backwards():
+    clock = SystemMonotonicClock()
+    readings = [clock.monotonic_ns() for _ in range(100)]
+
+    assert readings == sorted(readings)
+    assert all(isinstance(reading, int) for reading in readings)
 
 
 def test_epoch_microseconds_round_trip_exactly():

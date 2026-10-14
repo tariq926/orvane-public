@@ -8,6 +8,7 @@ stable under hashing, unlike floats.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Final, Protocol
 
@@ -29,6 +30,22 @@ class SystemClock:
     def now(self) -> datetime:
         """Return the current UTC time."""
         return datetime.now(UTC)
+
+
+class MonotonicClock(Protocol):
+    """Source of elapsed time for measuring durations; unaffected when the wall clock is set."""
+
+    def monotonic_ns(self) -> int:
+        """Return a reading in nanoseconds; only differences between readings are meaningful."""
+        ...
+
+
+class SystemMonotonicClock:
+    """The operating system's monotonic clock."""
+
+    def monotonic_ns(self) -> int:
+        """Return the current monotonic reading in nanoseconds."""
+        return time.monotonic_ns()
 
 
 def to_epoch_us(moment: datetime) -> int:

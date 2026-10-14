@@ -1,48 +1,14 @@
 import pytest
+from fakes import RecordingSink
 from pydantic import ValidationError
 
 from orvane.kernel.bus import EventBus
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import (
     EventDraft,
-    EventId,
-    KeyId,
-    LedgerRecord,
     NewEvent,
-    SealedEvent,
-    SessionId,
 )
 from orvane.kernel.writer import EventSink, EventWriter
-
-
-class RecordingSink:
-    """Remembers every event offered to it and answers with one fixed record."""
-
-    def __init__(self) -> None:
-        self.events: list[NewEvent] = []
-        self.record = LedgerRecord(
-            seq=1,
-            event=SealedEvent(
-                id=EventId("evt_" + "1" * 32),
-                ts_us=0,
-                session=SessionId("ses_1"),
-                actor="user",
-                type="chat.message",
-                data_class=DataClass.PERSONAL,
-                key_id=KeyId("key_" + "1" * 32),
-                payload_ct=b"",
-                undo_ct=None,
-                meta={},
-                caused_by=None,
-                taint=(),
-            ),
-            prev_hash="0" * 64,
-            hash="1" * 64,
-        )
-
-    async def append(self, event: NewEvent) -> LedgerRecord:
-        self.events.append(event)
-        return self.record
 
 
 def draft(**overrides: object) -> EventDraft:

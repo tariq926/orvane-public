@@ -7,8 +7,9 @@ license = { text = "Apache-2.0" }
 dependencies = [
   "cryptography>=43",  # Apache-2.0 OR BSD-3-Clause: Ledger AEAD (ADR 0002)
   "keyring>=25",       # MIT: OS keychain for the Ledger master key (ADR 0002)
-  "pydantic>=2.6",
+  "pydantic>=2.12",
   "pyyaml>=6.0.1",     # MIT: strict loading of configuration and manifests (orvane.common.documents)
+  "httpx>=0.27",       # BSD-3-Clause: async HTTP to the local model runtime (orvane.cognition, ADR 0006)
 ]
 
 [project.optional-dependencies]

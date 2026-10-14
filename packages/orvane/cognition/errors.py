@@ -1,0 +1,37 @@
+"""Failures of model access. Messages name the tier and the failure, never prompt or answer text."""
+
+from __future__ import annotations
+
+from orvane.common.errors import OrvaneError
+
+
+class ModelError(OrvaneError):
+    """Base class for model access failures."""
+
+
+class ModelConfigError(ModelError):
+    """The model configuration is unreadable or invalid."""
+
+
+class TierDisabledError(ModelError):
+    """The requested tier has no model configured."""
+
+
+class ModelUnavailableError(ModelError):
+    """The model runtime cannot be reached, or the connection failed mid-response."""
+
+
+class ModelTimeoutError(ModelError):
+    """The model runtime did not answer in time."""
+
+
+class ModelNotInstalledError(ModelError):
+    """The model runtime does not have the tier's model."""
+
+
+class ModelProtocolError(ModelError):
+    """The model runtime answered outside its protocol, or beyond Orvane's size limits."""
+
+
+class ModelOutputError(ModelError):
+    """A quarantine answer does not match the requested output model."""

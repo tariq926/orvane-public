@@ -16,6 +16,14 @@ from pydantic import ConfigDict, JsonValue, RootModel, StringConstraints
 from orvane.kernel.crypto import SecretKey
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.errors import MasterKeyMissingError
+from orvane.kernel.events import (
+    EventId,
+    KeyId,
+    LedgerRecord,
+    NewEvent,
+    SealedEvent,
+    SessionId,
+)
 from orvane.kernel.registry import EventRegistry, EventSpec
 
 EPOCH_2026 = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
@@ -63,6 +71,18 @@ class FakeClock:
 
     def advance(self, delta: timedelta) -> None:
         self.current += delta
+
+
+@dataclass
+class FakeMonotonicClock:
+    """A monotonic clock that advances by `step_ns` on every reading, so durations are exact."""
+
+    step_ns: int = 1_000_000
+    reading: int = 0
+
+    def monotonic_ns(self) -> int:
+        self.reading += self.step_ns
+        return self.reading
 
 
 @dataclass
@@ -146,3 +166,33 @@ class FailingPasswordStore:
 
     def set_password(self, service_name: str, username: str, password: str, /) -> None:
         raise self.error
+
+
+class RecordingSink:
+    """Remembers every event offered to it and answers with one fixed record."""
+
+    def __init__(self) -> None:
+        self.events: list[NewEvent] = []
+        self.record = LedgerRecord(
+            seq=1,
+            event=SealedEvent(
+                id=EventId("evt_" + "1" * 32),
+                ts_us=0,
+                session=SessionId("ses_1"),
+                actor="user",
+                type="chat.message",
+                data_class=DataClass.PERSONAL,
+                key_id=KeyId("key_" + "1" * 32),
+                payload_ct=b"",
+                undo_ct=None,
+                meta={},
+                caused_by=None,
+                taint=(),
+            ),
+            prev_hash="0" * 64,
+            hash="1" * 64,
+        )
+
+    async def append(self, event: NewEvent) -> LedgerRecord:
+        self.events.append(event)
+        return self.record
