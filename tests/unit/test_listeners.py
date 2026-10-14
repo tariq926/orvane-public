@@ -149,7 +149,7 @@ def test_an_unreadable_ipv6_table_is_refused_rather_than_skipped(proc_net):
 
 
 def test_big_endian_hosts_print_addresses_in_network_order(proc_net, monkeypatch):
-    monkeypatch.setattr(listeners.sys, "byteorder", "big")
+    monkeypatch.setattr(listeners, "_HOST_BYTE_ORDER", "big")
     big_endian = [
         f"   0: 7F000001:{PORT:04X} 00000000:0000 0A 0:0 0:0 0 997\n",
         f"   1: {'0' * 31}1:{PORT:04X} {'0' * 32}:0000 0A 0:0 0:0 0 998\n",

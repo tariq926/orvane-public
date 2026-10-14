@@ -113,29 +113,38 @@ def _wire_tool(tool: ToolSpec) -> dict[str, JsonValue]:
     }
 
 
-def ollama_http_client(
-    settings: OllamaSettings,
-    *,
-    guard: RuntimeGuard,
-    timeout: httpx.Timeout = DEFAULT_TIMEOUT,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> httpx.AsyncClient:
-    """Build the guarded HTTP client for the runtime: no proxies from the environment, no redirects.
+class OllamaHttpClient(httpx.AsyncClient):
+    """The runtime's HTTP client: guarded, with no proxies from the environment and no redirects.
 
-    Args:
-        settings: Runtime settings; the URL is already known to be loopback.
-        guard: Verified before every request the client sends, so nothing reaches a runtime it
-            refuses, whichever code sends it.
-        timeout: Connection, per-chunk read, write and pool timeouts.
-        transport: Replaces the network, for tests.
+    It is its own type, required by `OllamaBackend`, and cannot be built without a guard, so no
+    request reaches the runtime unchecked.
     """
-    return httpx.AsyncClient(
-        base_url=settings.base_url,
-        timeout=timeout,
-        trust_env=False,
-        follow_redirects=False,
-        transport=_GuardedTransport(transport or httpx.AsyncHTTPTransport(trust_env=False), guard),
-    )
+
+    def __init__(
+        self,
+        settings: OllamaSettings,
+        *,
+        guard: RuntimeGuard,
+        timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """Build the client.
+
+        Args:
+            settings: Runtime settings; the URL is already known to be loopback.
+            guard: Verified before every request the client sends, so nothing reaches a runtime
+                it refuses, whichever code sends it.
+            timeout: Connection, per-chunk read, write and pool timeouts.
+            transport: Replaces the network, for tests; it is guarded all the same.
+        """
+        network = transport or httpx.AsyncHTTPTransport(trust_env=False)
+        super().__init__(
+            base_url=settings.base_url,
+            timeout=timeout,
+            trust_env=False,
+            follow_redirects=False,
+            transport=_GuardedTransport(network, guard),
+        )
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):
@@ -156,8 +165,14 @@ class _GuardedTransport(httpx.AsyncBaseTransport):
 class OllamaBackend:
     """Streams chat answers from the local runtime."""
 
-    def __init__(self, http: httpx.AsyncClient) -> None:
-        """Use `http`, built by `ollama_http_client`; the caller owns and closes it."""
+    def __init__(self, http: OllamaHttpClient) -> None:
+        """Use `http`; the caller owns and closes it.
+
+        Raises:
+            TypeError: If `http` is any other client, which would not be guarded.
+        """
+        if not isinstance(http, OllamaHttpClient):
+            raise TypeError("the Ollama backend needs an OllamaHttpClient, which is guarded")
         self._http = http
 
     async def stream(self, body: Mapping[str, JsonValue]) -> AsyncGenerator[StreamChunk, None]:

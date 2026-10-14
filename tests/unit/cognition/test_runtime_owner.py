@@ -1,7 +1,6 @@
 """Orvane talks to the model runtime only if a trusted user owns its port."""
 
 import os
-import pwd
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 
@@ -14,7 +13,7 @@ from orvane.cognition.errors import (
     ModelUnavailableError,
 )
 from orvane.cognition.runtime_owner import (
-    OVERFLOW_UID,
+    DEFAULT_OVERFLOW_UID,
     RuntimeOwnerGuard,
     runtime_owner_guard,
     system_uid,
@@ -113,9 +112,17 @@ def test_an_unknown_trusted_user_is_a_configuration_error():
     assert_unchained(caught.value)
 
 
-def test_the_overflow_user_cannot_be_trusted():
+@pytest.mark.parametrize(
+    ("published", "overflow_uid"),
+    [("70000\n", 70000), (None, DEFAULT_OVERFLOW_UID), ("garbage", DEFAULT_OVERFLOW_UID)],
+    ids=["published", "missing", "malformed"],
+)
+def test_the_overflow_user_cannot_be_trusted(tmp_path, published, overflow_uid):
+    path = tmp_path / "overflowuid"
+    if published is not None:
+        path.write_text(published, encoding="ascii")
     with pytest.raises(ModelConfigError, match="overflow user") as caught:
-        runtime_owner_guard(SETTINGS, uid_of=lambda name: OVERFLOW_UID)
+        runtime_owner_guard(SETTINGS, uid_of=lambda name: overflow_uid, overflow_uid_file=path)
     assert_unchained(caught.value)
 
 
@@ -137,7 +144,11 @@ async def test_refusals_are_logged_without_content(tmp_path, caplog):
 
 
 def test_the_system_lookup_resolves_real_accounts():
-    current = pwd.getpwuid(os.geteuid()).pw_name
+    pwd = pytest.importorskip("pwd")
+    try:
+        current = pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        pytest.skip("this user has no account entry")
     assert system_uid(current) == os.geteuid()
     with pytest.raises(KeyError):
         system_uid("no-such-account-orvane")

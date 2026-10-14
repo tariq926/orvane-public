@@ -30,6 +30,9 @@ _LISTEN: Final = 0x0A
 
 _IPV4_BYTES: Final = 4
 
+_HOST_BYTE_ORDER: Final = sys.byteorder
+"""The kernel prints each 32-bit word of an address in host byte order."""
+
 _ROW: Final = re.compile(
     r"\s*\d+:\s+(?P<address>[0-9A-F]{8}|[0-9A-F]{32}):(?P<port>[0-9A-F]{4})"
     r"\s+\S+\s+(?P<state>[0-9A-F]{2})\s+\S+\s+\S+\s+\S+\s+(?P<uid>\d+)(?:\s.*)?"
@@ -136,6 +139,6 @@ def _parse(line: str, table: str) -> _Socket | None:
 def _decode_address(text: str) -> IPv4Address | IPv6Address:
     """Decode an address the kernel prints as 32-bit words, each in host byte order."""
     raw = bytes.fromhex(text)
-    if sys.byteorder == "little":
+    if _HOST_BYTE_ORDER == "little":
         raw = b"".join(raw[i : i + 4][::-1] for i in range(0, len(raw), 4))
     return IPv4Address(raw) if len(raw) == _IPV4_BYTES else IPv6Address(raw)

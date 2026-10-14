@@ -28,9 +28,9 @@ from orvane.cognition.ollama import (
     CHAT_PATH,
     MAX_LINE_BYTES,
     OllamaBackend,
+    OllamaHttpClient,
     _lines,
     chat_body,
-    ollama_http_client,
 )
 from orvane.cognition.tiers import OllamaSettings, TierSettings
 from orvane.kernel.canonical import canonical_json
@@ -86,7 +86,7 @@ def backend_answering(
 
     transport = httpx.MockTransport(handler)
     guard = guard or FakeRuntimeGuard()
-    return OllamaBackend(ollama_http_client(SETTINGS, guard=guard, transport=transport))
+    return OllamaBackend(OllamaHttpClient(SETTINGS, guard=guard, transport=transport))
 
 
 def backend_raising(error: type[httpx.HTTPError]):
@@ -94,9 +94,7 @@ def backend_raising(error: type[httpx.HTTPError]):
         raise error(PRIVATE, request=request)
 
     transport = httpx.MockTransport(handler)
-    return OllamaBackend(
-        ollama_http_client(SETTINGS, guard=FakeRuntimeGuard(), transport=transport)
-    )
+    return OllamaBackend(OllamaHttpClient(SETTINGS, guard=FakeRuntimeGuard(), transport=transport))
 
 
 async def collect(backend: OllamaBackend) -> list[StreamChunk]:
@@ -190,12 +188,18 @@ async def test_every_request_through_the_http_client_is_guarded():
         return httpx.Response(200)
 
     guard = FakeRuntimeGuard(refusal)
-    client = ollama_http_client(SETTINGS, guard=guard, transport=httpx.MockTransport(handler))
+    client = OllamaHttpClient(SETTINGS, guard=guard, transport=httpx.MockTransport(handler))
     async with client:
         with pytest.raises(ModelRuntimeUntrustedError) as caught:
             await client.get("/api/tags")
     assert seen == []
     assert_unchained(caught.value)
+
+
+async def test_the_backend_refuses_an_unguarded_client():
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:11434") as unguarded:
+        with pytest.raises(TypeError, match="guarded"):
+            OllamaBackend(unguarded)
 
 
 async def test_nothing_is_sent_to_a_runtime_whose_owner_is_untrusted():
@@ -230,7 +234,7 @@ async def test_bodies_that_are_not_canonical_json_are_never_sent(bad):
 def test_the_http_client_ignores_proxy_settings_and_redirects(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://203.0.113.9:3128")
     monkeypatch.setenv("ALL_PROXY", "http://203.0.113.9:3128")
-    client = ollama_http_client(SETTINGS, guard=FakeRuntimeGuard())
+    client = OllamaHttpClient(SETTINGS, guard=FakeRuntimeGuard())
     assert client.trust_env is False
     assert client.follow_redirects is False
     assert client.base_url == httpx.URL("http://127.0.0.1:11434")

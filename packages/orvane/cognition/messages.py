@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Final, final
+from typing import Annotated, Final, NoReturn, final
 
 from pydantic import (
     AfterValidator,
@@ -203,7 +203,9 @@ class UntrustedText:
     declares. Errors never quote the content.
     """
 
-    __slots__ = ("_source", "_text")
+    __slots__ = ("_untrusted_source", "_untrusted_text")
+    _untrusted_source: str
+    _untrusted_text: str
 
     def __init__(self, *, source: str, text: str) -> None:
         """Wrap `text` from `source`.
@@ -225,36 +227,53 @@ class UntrustedText:
             )
         if _SURROGATE.search(text) is not None:
             raise ValueError("untrusted text must be valid Unicode")
-        self._source: Final = source
-        self._text: Final = text
+        object.__setattr__(self, "_untrusted_source", source)
+        object.__setattr__(self, "_untrusted_text", text)
 
     @property
     def source(self) -> str:
         """Where the text came from."""
-        return self._source
+        return self._untrusted_source
 
     @property
     def taint(self) -> TaintLabel:
         """The Ledger taint label of this content."""
-        return f"untrusted:{self._source}"
+        return f"untrusted:{self._untrusted_source}"
 
     def text_for_quarantine(self) -> str:
         """Return the content, for the quarantine tier's prompt only."""
-        return self._text
+        return self._untrusted_text
 
     def __eq__(self, other: object) -> bool:
         """Equal if from the same source with the same text."""
         if not isinstance(other, UntrustedText):
             return NotImplemented
-        return (self._source, self._text) == (other._source, other._text)
+        return (self._untrusted_source, self._untrusted_text) == (
+            other._untrusted_source,
+            other._untrusted_text,
+        )
 
     def __hash__(self) -> int:
         """Hash consistently with `__eq__`."""
-        return hash((self._source, self._text))
+        return hash((self._untrusted_source, self._untrusted_text))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Refuse changes: content is fixed, and validated, when it is wrapped."""
+        raise AttributeError("untrusted text cannot be changed")
+
+    def __delattr__(self, name: str) -> None:
+        """Refuse changes: content is fixed when it is wrapped."""
+        raise AttributeError("untrusted text cannot be changed")
+
+    def __reduce__(self) -> NoReturn:
+        """Refuse serialisation, which would expose the content."""
+        raise TypeError("untrusted text cannot be serialised")
 
     def __repr__(self) -> str:
         """Show the source and length, never the text."""
-        return f"UntrustedText(source={self._source!r}, chars={len(self._text)})"
+        return (
+            f"UntrustedText(source={self._untrusted_source!r}, chars={len(self._untrusted_text)})"
+        )
 
 
 @dataclass(frozen=True, slots=True)

@@ -34,9 +34,12 @@ from orvane.common.log import get_logger
 if sys.platform != "win32":
     import pwd
 
-OVERFLOW_UID: Final = 65534
-"""The kernel's default `overflowuid`: inside a user namespace it stands for every unmapped user,
-so trusting it would trust them all."""
+OVERFLOW_UID_FILE: Final = Path("/proc/sys/kernel/overflowuid")
+"""Where Linux publishes the overflow uid, which inside a user namespace stands for every
+unmapped user, so trusting it would trust them all."""
+
+DEFAULT_OVERFLOW_UID: Final = 65534
+"""The kernel's default overflow uid, assumed where the file cannot be read."""
 
 _UNVERIFIABLE: Final = "the model runtime's owner cannot be verified on this system"
 
@@ -110,6 +113,7 @@ def runtime_owner_guard(
     *,
     uid_of: Callable[[str], int] = system_uid,
     proc_net: Path = PROC_NET,
+    overflow_uid_file: Path = OVERFLOW_UID_FILE,
 ) -> RuntimeOwnerGuard:
     """Build the guard for `settings`, trusting the user running Orvane and `trusted_users`.
 
@@ -121,6 +125,7 @@ def runtime_owner_guard(
         settings: The runtime's address and trusted accounts.
         uid_of: Resolves an account name to its user id; replaced in tests.
         proc_net: Directory of the kernel's socket tables; replaced in tests.
+        overflow_uid_file: Where the kernel publishes the overflow uid; replaced in tests.
 
     Raises:
         ModelConfigError: If a trusted account does not exist or is the overflow user.
@@ -129,13 +134,14 @@ def runtime_owner_guard(
     if sys.platform == "win32":
         raise ModelRuntimeUntrustedError(_UNVERIFIABLE)
     trusted = {os.geteuid()}
+    overflow_uid = _overflow_uid(overflow_uid_file)
     for name in settings.trusted_users:
         uid: int | None = None
         with suppress(KeyError):
             uid = uid_of(name)
         if uid is None:
             raise ModelConfigError(f"the trusted user {name} does not exist")
-        if uid == OVERFLOW_UID:
+        if uid == overflow_uid:
             raise ModelConfigError(
                 f"the trusted user {name} is the overflow user, who stands for all unmapped users"
             )
@@ -146,3 +152,10 @@ def runtime_owner_guard(
         trusted_uids=frozenset(trusted),
         proc_net=proc_net,
     )
+
+
+def _overflow_uid(path: Path) -> int:
+    text: str | None = None
+    with suppress(OSError, UnicodeDecodeError):
+        text = path.read_text(encoding="ascii").strip()
+    return int(text) if text is not None and text.isdigit() else DEFAULT_OVERFLOW_UID

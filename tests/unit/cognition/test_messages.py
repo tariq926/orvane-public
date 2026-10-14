@@ -1,5 +1,6 @@
 """Conversations have a closed shape: four roles, tool fields where they belong, bounded answers."""
 
+import copy
 import dataclasses
 
 import pytest
@@ -119,6 +120,18 @@ def test_untrusted_content_is_not_text():
     assert not hasattr(WEB_PAGE, "text")
     assert PRIVATE not in repr(UntrustedText(source="web", text=PRIVATE))
     assert PRIVATE not in str(UntrustedText(source="web", text=PRIVATE))
+
+
+def test_untrusted_content_cannot_be_changed_or_serialised():
+    part = UntrustedText(source="web", text=PRIVATE)
+    for name in ("_untrusted_text", "_untrusted_source", "anything"):
+        with pytest.raises(AttributeError, match="cannot be changed"):
+            setattr(part, name, "rewritten")
+        with pytest.raises(AttributeError, match="cannot be changed"):
+            delattr(part, name)
+    with pytest.raises(TypeError, match="cannot be serialised"):
+        copy.copy(part)
+    assert part.text_for_quarantine() == PRIVATE
 
 
 def test_untrusted_content_is_a_value():

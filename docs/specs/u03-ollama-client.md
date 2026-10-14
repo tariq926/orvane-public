@@ -58,9 +58,9 @@ Orvane reaches local models through one client, by tier, never by model name:
 | `orvane.cognition.tiers` | `Tier`, `TierSettings`, `OllamaSettings`, `ModelsConfig`, `load_models_config` |
 | `orvane.cognition.messages` | `Role`, `ChatMessage`, `ToolSpec`, `ToolCall`, `ChatRequest`, `UntrustedText`, `ExtractionRequest`, `ModelResponse`, `StopReason` |
 | `orvane.cognition.errors` | `ModelError` hierarchy |
-| `orvane.cognition.backend` | `ModelBackend` Protocol, `ChatBody` wire request, `StreamChunk`, `ReplayBackend` |
-| `orvane.cognition.ollama` | `OllamaBackend`: NDJSON streaming over httpx with bounded lines |
-| `orvane.cognition.runtime_owner` | `RuntimeGuard` Protocol, `RuntimeOwnerGuard`, `runtime_owner_guard` |
+| `orvane.cognition.backend` | `ModelBackend` and `RuntimeGuard` Protocols, `ChatBody` wire request, `StreamChunk`, `ReplayBackend` |
+| `orvane.cognition.ollama` | `OllamaHttpClient` (guarded) and `OllamaBackend`: NDJSON streaming over httpx with bounded lines |
+| `orvane.cognition.runtime_owner` | `RuntimeOwnerGuard`, `runtime_owner_guard`, `system_uid` |
 | `orvane.common.listeners` | `listening_uids`: owners of listening sockets from the kernel tables |
 | `orvane.cognition.outputs` | `QuarantineOutput` and the closed, bounded schema check |
 | `orvane.cognition.client` | `ModelClient`: tier routing, taint and quarantine rules, timing, deadline, recording |
