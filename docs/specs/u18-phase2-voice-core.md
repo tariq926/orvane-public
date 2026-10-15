@@ -54,6 +54,8 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
     that happened and undo still works. An abandoned turn sends nothing more and stops
     synthesizing. Only the current turn's ticket may speak, so a turn from an earlier
     connection can never talk into a later one.
+  - Model replies stream into TTS: each sentence is spoken as soon as its end punctuation
+    arrives (`SentenceBuffer`), while later sentences may still be generating.
   - While the user speaks, the turn's audio so far is transcribed again every 0.3 s and sent
     as `transcript_partial` when the text changes (`orvane.voice.live_transcript`). After the
     turn, `transcript_final` carries the transcript (empty for a silent turn) and each sentence
@@ -225,7 +227,6 @@ progress, partials stopping with the turn, and no reply text for a cancelled rep
 
 ## Follow-ups
 
-- Stream model text into sentences as it is generated, instead of waiting for the whole reply.
 - Audio process: capture and playback, Silero VAD (ONNX), endpointing and barge-in.
 - A streaming recognizer, replacing re-transcription for live transcripts.
 - Portal GlobalShortcuts for system-wide hold-to-talk (terminal Space/Esc ships in ADR 0016);

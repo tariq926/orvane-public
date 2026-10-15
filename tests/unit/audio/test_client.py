@@ -520,3 +520,39 @@ async def test_stop_key_sends_stop_heard_and_silences_the_speaker() -> None:
         serving.cancel()
         await asyncio.wait({serving})
         await rig.aclose()
+
+
+async def test_after_a_reply_ambient_speech_can_start_the_next_turn_for_a_while() -> None:
+    """The follow-up window allows VAD turns without the talk key after a reply."""
+    from orvane_audio.client import FOLLOW_UP_S
+
+    keys = QueueShortcuts()
+    detector = FakeDetector()
+    microphone, speaker, display = FakeMicrophone(), FakeSpeaker(), FakeDisplay()
+    client = AudioClient(detector, config=CONFIG, display=display, mode=MicMode.PTT, shortcuts=keys)
+    rig = Rig(microphone, speaker, detector, display, client)
+    daemon, serving = await rig.connect()
+    try:
+        keys.push(ShortcutEvent(ShortcutKind.PTT_DOWN))
+        microphone.feed(frame(SPEECH, tag=1), frame(SPEECH, tag=2))
+        assert await daemon.receive() == SpeechStarted(turn=1)
+        await daemon.receive_turn_audio(2)
+        keys.push(ShortcutEvent(ShortcutKind.PTT_UP))
+        assert isinstance(await daemon.receive(), SpeechEnded)
+
+        await daemon.send(ReplyEnded(turn=1))
+        assert await daemon.receive() == PlaybackFinished(turn=1)
+
+        microphone.feed(
+            frame(SPEECH, tag=10),
+            frame(SPEECH, tag=11),
+            frame(QUIET, tag=12),
+            frame(QUIET, tag=13),
+        )
+        assert await daemon.receive() == SpeechStarted(turn=2)
+        assert FOLLOW_UP_S >= 1
+    finally:
+        keys.close()
+        serving.cancel()
+        await asyncio.wait({serving})
+        await rig.aclose()

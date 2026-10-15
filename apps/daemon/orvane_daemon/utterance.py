@@ -8,6 +8,7 @@ authorizing tier 2 and 3 actions (AGENTS.md invariant 8).
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
@@ -20,8 +21,9 @@ from orvane.glassbox.errors import ConfirmationRequiredError
 from orvane.reflex.intent_tools import invocation_for
 from orvane.reflex.matcher import Unmatched
 from orvane.voice.latency import Stage, StageMarker
+from orvane.voice.sentences import split_sentences
 from orvane_daemon.composition import DaemonServices
-from orvane_daemon.planner import PlannerDeps, plan_utterance
+from orvane_daemon.planner import PlannerDeps, PlannerResult, stream_plan_utterance
 
 TIME_REPLY_FORMAT: Final = "It is %H:%M on %A, %B %d, %Y."
 
@@ -78,17 +80,49 @@ async def handle_utterance(
     Returns:
         What happened. Refusals and failures are outcomes, not exceptions.
     """
+    outcome: UtteranceOutcome | None = None
+    async for item in stream_utterance(services, text, principal=principal, marker=marker):
+        if isinstance(item, str):
+            continue
+        outcome = item
+    return outcome if outcome is not None else NoMatch(reason="empty")
+
+
+async def stream_utterance(
+    services: DaemonServices,
+    text: str,
+    *,
+    principal: str,
+    marker: StageMarker | None = None,
+) -> AsyncIterator[str | UtteranceOutcome]:
+    """Carry out one utterance, yielding reply sentences as they become speakable.
+
+    Reflex and tool outcomes yield a single final `UtteranceOutcome` (no prior sentences).
+    Model text replies yield each sentence as soon as it is complete, then a final `Replied`.
+    Action completions yield `Acted` after the tool runs (any speculative sentences already
+    yielded from text deltas stay as spoken).
+    """
     services.gateway.session = services.session
     match = services.reflex.match(text)
     _mark(marker, Stage.ROUTED)
     if isinstance(match, Unmatched):
-        return await _plan(services, text, principal, marker, reason=match.reason.value)
+        async for item in _stream_plan(
+            services, text, principal, marker, reason=match.reason.value
+        ):
+            yield item
+        return
     if match.intent.kind == "time.tell":
-        return Replied(datetime.now(tz=UTC).astimezone().strftime(TIME_REPLY_FORMAT))
+        replied = Replied(datetime.now(tz=UTC).astimezone().strftime(TIME_REPLY_FORMAT))
+        for sentence in split_sentences(replied.text):
+            yield sentence
+        yield replied
+        return
     invocation = invocation_for(match.intent)
     if invocation is None:
-        return await _plan(services, text, principal, marker, reason="no_tool")
-    return await _act(services, invocation, principal)
+        async for item in _stream_plan(services, text, principal, marker, reason="no_tool"):
+            yield item
+        return
+    yield await _act(services, invocation, principal)
 
 
 def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
@@ -114,17 +148,18 @@ async def _act(
     return Acted(tool=outcome.manifest.id, result=outcome.result)
 
 
-async def _plan(
+async def _stream_plan(
     services: DaemonServices,
     text: str,
     principal: str,
     marker: StageMarker | None,
     *,
     reason: str,
-) -> UtteranceOutcome:
+) -> AsyncIterator[str | UtteranceOutcome]:
     client = services.model_client
     if client is None:
-        return NoMatch(reason)
+        yield NoMatch(reason)
+        return
     deps = PlannerDeps(
         client=client,
         gateway=services.gateway,
@@ -134,9 +169,16 @@ async def _plan(
         marker=marker,
     )
     try:
-        planned = await plan_utterance(deps, text)
+        async for item in stream_plan_utterance(deps, text):
+            if isinstance(item, str):
+                yield item
+                continue
+            yield _outcome_from_plan(item, reason=reason)
     except OrvaneError as err:
-        return _denied(err)
+        yield _denied(err)
+
+
+def _outcome_from_plan(planned: PlannerResult, *, reason: str) -> UtteranceOutcome:
     if planned.kind == "action" and planned.outcome is not None:
         return Acted(tool=planned.outcome.manifest.id, result=planned.outcome.result)
     if planned.kind == "reply" and planned.text:

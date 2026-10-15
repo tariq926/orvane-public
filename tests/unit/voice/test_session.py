@@ -96,7 +96,7 @@ class _Engines:
             raise _EngineError("transcription failed")
         return self.transcript
 
-    async def respond(self, transcript: str, marker: StageMarker) -> str:
+    async def stream(self, transcript: str, marker: StageMarker):
         self.asked.append(transcript)
         marker.mark(Stage.ROUTED)
         if self.responder_gate is not None:
@@ -104,7 +104,10 @@ class _Engines:
         if self.responder_error:
             raise _EngineError("planner failed")
         self.responded.append(transcript)
-        return self.reply
+        from orvane.voice.sentences import split_sentences
+
+        for sentence in split_sentences(self.reply):
+            yield sentence
 
     async def synthesize(self, sentence: str) -> bytes:
         if self.tts_gate_on is not None and self.tts_gate_on[0] == sentence:

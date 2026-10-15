@@ -59,3 +59,18 @@ def test_pieces_are_bounded_non_blank_and_keep_every_visible_character(text: str
 
     assert all(piece.strip() and len(piece) <= MAX_SPOKEN_CHARS for piece in pieces)
     assert "".join("".join(pieces).split()) == "".join(text.split())
+
+
+def test_a_sentence_buffer_yields_each_sentence_as_soon_as_it_ends() -> None:
+    from orvane.voice.sentences import SentenceBuffer
+
+    buffer = SentenceBuffer()
+    assert buffer.push("Done. I made") == ("Done.",)
+    assert buffer.push(" the folder. Want") == ("I made the folder.",)
+    assert buffer.flush() == ("Want",)
+
+
+def test_a_sentence_buffer_flush_of_nothing_is_empty() -> None:
+    from orvane.voice.sentences import SentenceBuffer
+
+    assert SentenceBuffer().flush() == ()

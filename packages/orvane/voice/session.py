@@ -58,7 +58,6 @@ from orvane.voice.protocol import (
     decode_from_audio,
     encode_frame,
 )
-from orvane.voice.sentences import split_sentences
 from orvane.voice.state import Effect, Transition, VoiceInput, VoiceState, step
 from orvane.voice.transport import read_frame, write_frame
 
@@ -285,24 +284,22 @@ class VoiceSession:
                 return TurnOutcome.ABANDONED
             text = display_text(transcript)
             await self._send_text(writer, TranscriptFinal(turn=ticket.turn, text=text))
-            reply = ""
             if transcript.strip():
-                reply = await self._engines.responder.respond(transcript, timer)
-            for sentence in split_sentences(reply):
-                if self._live is not ticket:
-                    return TurnOutcome.ABANDONED
-                speech = await self._engines.tts.synthesize(sentence)
-                for index, chunk in enumerate(_chunks(ticket.turn, speech)):
+                async for sentence in self._engines.responder.stream(transcript, timer):
                     if self._live is not ticket:
                         return TurnOutcome.ABANDONED
-                    if index == 0:
-                        text = display_text(sentence)
-                        await self._send_text(writer, ReplyText(turn=ticket.turn, text=text))
-                    await write_frame(writer, encode_frame(chunk))
-                    if not spoken:
-                        spoken = True
-                        timer.mark(Stage.FIRST_AUDIO)
-                        await self._apply(VoiceInput.FIRST_SENTENCE, writer)
+                    speech = await self._engines.tts.synthesize(sentence)
+                    for index, chunk in enumerate(_chunks(ticket.turn, speech)):
+                        if self._live is not ticket:
+                            return TurnOutcome.ABANDONED
+                        if index == 0:
+                            text = display_text(sentence)
+                            await self._send_text(writer, ReplyText(turn=ticket.turn, text=text))
+                        await write_frame(writer, encode_frame(chunk))
+                        if not spoken:
+                            spoken = True
+                            timer.mark(Stage.FIRST_AUDIO)
+                            await self._apply(VoiceInput.FIRST_SENTENCE, writer)
         except ConnectionClosedError:
             return TurnOutcome.ABANDONED
         except OrvaneError as err:

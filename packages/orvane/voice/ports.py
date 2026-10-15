@@ -8,6 +8,7 @@ of a dropped connection. Messages must not quote the speech or text they were gi
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -34,12 +35,16 @@ class TextToSpeech(Protocol):
 class TurnResponder(Protocol):
     """Handles a transcript exactly as typed text: reflex, planner, policy, action, Ledger."""
 
-    async def respond(self, transcript: str, marker: StageMarker) -> str:
-        """Return the reply to speak, or an empty string to stay silent.
+    def stream(self, transcript: str, marker: StageMarker) -> AsyncIterator[str]:
+        """Yield speakable sentences in order, as soon as each is ready.
 
         Args:
             transcript: The user's words; a non-blank utterance, never an authorization.
             marker: Receives the `ROUTED` and `FIRST_MODEL_TEXT` stages as they happen.
+
+        Yields:
+            Non-blank sentences. An empty stream means stay silent. Implementations may
+            yield the first sentence while the model is still generating later ones.
         """
         ...
 

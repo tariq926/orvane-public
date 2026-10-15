@@ -16,17 +16,19 @@ and dropped too.
 
 By default the microphone is push-to-talk (ADR 0016): turns start on the talk key, not on
 ambient voice activity. While a reply is playing, voice activity can still barge in. The stop
-key cuts playback and tells the daemon to cancel the reply and any actions.
+key cuts playback and tells the daemon to cancel the reply and any actions. After a
+reply finishes, ambient speech may start the next turn for 30 seconds (follow-up window).
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Protocol, final
+from typing import Final, Protocol, final
 
 from orvane.voice.errors import ConnectionClosedError
 from orvane.voice.protocol import (
@@ -50,6 +52,9 @@ from orvane.voice.transport import read_frame, write_frame
 from orvane_audio.endpoint import EndpointConfig, Endpointer, TurnEnded, TurnStarted
 from orvane_audio.shortcuts import MicMode, ShortcutEvent, ShortcutKind, ShortcutSource
 from orvane_audio.vad import SpeechDetector
+
+FOLLOW_UP_S: Final = 30.0
+"""Seconds of open listening after a reply, without needing the talk key (ADR 0016)."""
 
 
 class Microphone(Protocol):
@@ -220,6 +225,8 @@ class _Connection:
         """The turn whose reply is owed, from its end until that reply has played or is cut."""
         self._ptt_held = False
         """Talk key is down (portal) or toggled on (terminal)."""
+        self._follow_up_until: float | None = None
+        """Monotonic deadline while ambient speech may start a turn after a reply."""
         self._finishing: set[asyncio.Task[None]] = set()
         self._outbox = asyncio.Lock()
 
@@ -256,6 +263,16 @@ class _Connection:
             case ShortcutKind.STOP:
                 await self._stop()
 
+    def _in_follow_up(self) -> bool:
+        """Whether ambient speech may activate a turn without the talk key."""
+        return self._follow_up_until is not None and time.monotonic() < self._follow_up_until
+
+    def _arm_follow_up(self) -> None:
+        self._follow_up_until = time.monotonic() + FOLLOW_UP_S
+
+    def _clear_follow_up(self) -> None:
+        self._follow_up_until = None
+
     async def _stop(self) -> None:
         """Cut playback and tell the daemon; recognised without any model (ADR 0016)."""
         self._speaker.cancel()
@@ -267,6 +284,7 @@ class _Connection:
         )
         self._turn = None
         self._reply_turn = None
+        self._clear_follow_up()
         self._endpointer.reset()
         await self._send(StopHeard(turn=turn))
 
@@ -283,8 +301,9 @@ class _Connection:
             self._preroll.append(frame)
             if not isinstance(event, TurnStarted):
                 continue
-            # Push-to-talk: ambient speech starts a turn only to barge in over a reply.
-            if self._mode is MicMode.PTT and not playing:
+            # Push-to-talk: ambient speech starts a turn only to barge in, or in the
+            # follow-up window after a reply (blueprint feature 13).
+            if self._mode is MicMode.PTT and not playing and not self._in_follow_up():
                 continue
             await self._start_turn()
 
@@ -302,6 +321,7 @@ class _Connection:
             raise
 
     async def _start_turn(self) -> None:
+        self._clear_follow_up()
         turn = self._next_turn()
         self._turn = turn
         start: AudioEvent
@@ -349,6 +369,7 @@ class _Connection:
         """Report the reply played: now if nothing is queued, else once the queue drains."""
         if not self._speaker.playing:
             self._reply_turn = None
+            self._arm_follow_up()
             await self._send(PlaybackFinished(turn=turn))
             return
         task = asyncio.create_task(self._finish_when_drained(turn))
@@ -361,6 +382,7 @@ class _Connection:
         if self._reply_turn != turn:
             return
         self._reply_turn = None
+        self._arm_follow_up()
         with suppress(ConnectionClosedError):
             await self._send(PlaybackFinished(turn=turn))
 

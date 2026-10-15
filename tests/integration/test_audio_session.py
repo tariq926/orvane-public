@@ -58,8 +58,9 @@ class _Engines:
         self.heard.append(pcm)
         return "what time is it"
 
-    async def respond(self, _transcript: str, _marker: StageMarker) -> str:
-        return "First sentence. Second sentence."
+    async def stream(self, _transcript: str, _marker: StageMarker):
+        yield "First sentence."
+        yield "Second sentence."
 
     async def synthesize(self, sentence: str) -> bytes:
         return FIRST if sentence.startswith("First") else SECOND

@@ -49,6 +49,7 @@ talk over a reply to interrupt it. Ctrl-C (or closing the terminal) stops either
 cleanly.
 
 Always-on listening (old behaviour): `ORVANE_MIC_MODE=open orvane-audio`.
+After a reply, you have about 30 seconds to speak again without pressing Space.
 
 Headphones are not needed: `orvane-audio` loads PipeWire's echo canceller while it runs, so
 the reply coming out of the speakers does not interrupt itself, and unloads it on exit

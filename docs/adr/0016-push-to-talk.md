@@ -28,6 +28,9 @@ fallback must toggle rather than hold.
 - **Terminal fallback now.** When `orvane-audio`'s stdin is a TTY: Space (or Enter) toggles
   talk; Esc stops. Works only while that terminal is focused. If neither a TTY nor (later) the
   portal is available and mode is PTT, the process falls back to open mic with a warning.
+- **Follow-up window.** After a reply has played, ambient voice activity may start the
+  next turn for 30 seconds without the talk key (blueprint feature 13), then PTT
+  resumes. Stop clears the window.
 - **Portal GlobalShortcuts next.** Preferred binding: hold Space to talk, Escape to stop,
   via `org.freedesktop.portal.GlobalShortcuts` (Activated / Deactivated). Deferred from this
   change because the BindShortcuts request/session dance needs a careful D-Bus client and a

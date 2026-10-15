@@ -8,7 +8,7 @@ here confirms anything, so a spoken request for a tier 2 or 3 action is refused 
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, final
@@ -20,6 +20,7 @@ from orvane.voice.errors import TransportError, VoiceUnavailableError
 from orvane.voice.latency import StageMarker
 from orvane.voice.ledger import LedgerTurnRecorder
 from orvane.voice.ports import SpeechToText, TextToSpeech
+from orvane.voice.sentences import split_sentences
 from orvane.voice.session import VoiceEngines, VoiceSession
 from orvane.voice.transport import VoiceSocketServer, voice_directory
 from orvane_daemon.composition import DaemonServices
@@ -29,7 +30,7 @@ from orvane_daemon.utterance import (
     NoMatch,
     Replied,
     UtteranceOutcome,
-    handle_utterance,
+    stream_utterance,
 )
 
 VOICE_PRINCIPAL: Final = "user:voice"
@@ -61,20 +62,37 @@ class DaemonTurnResponder:
         """Bind to the daemon's services; the session is read per turn, so it can change."""
         self._services = services
 
-    async def respond(self, transcript: str, marker: StageMarker) -> str:
-        """Carry out `transcript` and return what to say about it.
+    async def stream(self, transcript: str, marker: StageMarker) -> AsyncIterator[str]:
+        """Carry out `transcript` and yield sentences as soon as each is ready."""
+        async for sentence in stream_spoken(self._services, transcript, marker):
+            yield sentence
 
-        Args:
-            transcript: What the user said.
-            marker: Receives the routing and first-model-text stages.
 
-        Returns:
-            Words to speak; refusals and failures are spoken, not raised.
-        """
-        outcome = await handle_utterance(
-            self._services, transcript, principal=VOICE_PRINCIPAL, marker=marker
-        )
-        return spoken_reply(outcome)
+async def stream_spoken(
+    services: DaemonServices, transcript: str, marker: StageMarker
+) -> AsyncIterator[str]:
+    """Yield words to speak for `transcript`, sentence by sentence.
+
+    Model text is streamed: each sentence is yielded when its end punctuation arrives so
+    synthesis can start before the model finishes. Tool and reflex outcomes yield their
+    spoken form once, after the action or match completes.
+    """
+    spoken_from_model = False
+    async for item in stream_utterance(
+        services, transcript, principal=VOICE_PRINCIPAL, marker=marker
+    ):
+        if isinstance(item, str):
+            spoken_from_model = True
+            yield item
+            continue
+        match item:
+            case Replied(text=text) if not spoken_from_model:
+                for sentence in split_sentences(text):
+                    yield sentence
+            case Acted() | Denied() | NoMatch() | Replied():
+                if not spoken_from_model:
+                    for sentence in split_sentences(spoken_reply(item)):
+                        yield sentence
 
 
 def spoken_reply(outcome: UtteranceOutcome) -> str:
