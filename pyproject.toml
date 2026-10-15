@@ -14,6 +14,7 @@ dependencies = [
   "numpy>=2,<3",                # BSD-3-Clause: PCM to model tensors in the audio process (ADR 0014)
   "onnxruntime>=1.20,<2",       # MIT: runs the pinned Silero voice activity model (ADR 0014); typed in typings/
   "sounddevice>=0.5,<0.6",      # MIT: microphone and speaker via the system PortAudio (ADR 0014); typed in typings/
+  "jeepney>=0.9,<1",            # MIT: xdg-desktop-portal GlobalShortcuts D-Bus client (ADR 0016); typed in typings/
 ]
 
 [project.scripts]
@@ -86,6 +87,7 @@ convention = "google"
 "apps/cli/**" = ["T201", "PLC0415"]
 "packages/orvane/action/adapters.py" = ["S603", "S607"]
 "apps/daemon/orvane_daemon/auth.py" = ["S105"]
+"typings/**" = ["A002", "N801", "N802", "D"]
 
 [tool.mypy]
 python_version = "3.11"

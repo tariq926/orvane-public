@@ -227,8 +227,7 @@ progress, partials stopping with the turn, and no reply text for a cancelled rep
 
 ## Follow-ups
 
-- Audio process: capture and playback, Silero VAD (ONNX), endpointing and barge-in.
 - A streaming recognizer, replacing re-transcription for live transcripts.
-- Portal GlobalShortcuts for system-wide hold-to-talk (terminal Space/Esc ships in ADR 0016);
-  echo cancellation without PipeWire; the follow-up window; voice macros; dictate anywhere;
-  and the model scheduler.
+- Semantic turn detector (beyond Silero VAD + endpoint silence).
+- Echo cancellation without PipeWire; voice macros; dictate anywhere; model scheduler.
+- Phase 2b: Rust audio engine.

@@ -42,14 +42,16 @@ orvane-daemon                       # terminal 1: wait about 5 s for voice to lo
 orvane-audio                        # terminal 2: the microphone opens once connected
 ```
 
-Push-to-talk is the default (ADR 0016): in the `orvane-audio` terminal press **Space** to
-start talking, **Space** again when you are done, and **Esc** to stop Orvane mid-reply.
-The terminal shows what you are saying (`you: …`) and the reply (`orvane: …`). You can also
-talk over a reply to interrupt it. Ctrl-C (or closing the terminal) stops either process
-cleanly.
+Push-to-talk is the default (ADR 0016). On desktops with xdg-desktop-portal GlobalShortcuts,
+**hold Space** to talk and press **Esc** to stop (works while another window is focused; the
+first run may ask permission). Otherwise, in the `orvane-audio` terminal, **Space** toggles
+talk and **Esc** stops. The terminal shows what you are saying (`you: …`) and the reply
+(`orvane: …`). You can also talk over a reply to interrupt it. Ctrl-C (or closing the
+terminal) stops either process cleanly.
 
-Always-on listening (old behaviour): `ORVANE_MIC_MODE=open orvane-audio`.
-After a reply, you have about 30 seconds to speak again without pressing Space.
+Force terminal keys: `ORVANE_SHORTCUTS=terminal orvane-audio`. Always-on listening:
+`ORVANE_MIC_MODE=open orvane-audio`. After a reply, you have about 30 seconds to speak again
+without the talk key.
 
 Headphones are not needed: `orvane-audio` loads PipeWire's echo canceller while it runs, so
 the reply coming out of the speakers does not interrupt itself, and unloads it on exit

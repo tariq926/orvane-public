@@ -1,11 +1,9 @@
 """Push-to-talk and stop keys for the audio process (ADR 0016).
 
-Phase 2's default is push-to-talk: a turn starts only while the talk key is toggled on.
-The stop key cancels speech and actions without a model. This module reads keys from the
-audio process's terminal (Space toggles talk, Esc stops). xdg-desktop-portal GlobalShortcuts
-(hold-to-talk system-wide) is the preferred binding on Linux desktops that support it and is
-wired in a follow-up; until then, run `orvane-audio` in a focused terminal or set
-`ORVANE_MIC_MODE=open` for always-on voice activity.
+Phase 2's default is push-to-talk: a turn starts only while the talk key is held
+(portal GlobalShortcuts) or toggled on (terminal fallback). The stop key cancels
+speech and actions without a model. Preference: `ORVANE_SHORTCUTS=auto|portal|terminal`
+(default auto tries the portal, then a focused terminal's Space/Esc).
 """
 
 from __future__ import annotations
@@ -31,7 +29,7 @@ class MicMode(StrEnum):
     """How the microphone starts and ends turns."""
 
     PTT = "ptt"
-    """Only while the talk key is toggled on (or held, once the portal is wired)."""
+    """Only while the talk key is held (portal) or toggled on (terminal)."""
     OPEN = "open"
     """Voice activity starts turns whenever the process is connected (ambient-sensitive)."""
 
@@ -69,13 +67,49 @@ def mic_mode(environ: dict[str, str] | None = None) -> MicMode:
         return MicMode.PTT
 
 
+def shortcut_preference(environ: dict[str, str] | None = None) -> str:
+    """Return `portal`, `terminal`, or `auto` from `ORVANE_SHORTCUTS`."""
+    raw = (environ if environ is not None else os.environ).get("ORVANE_SHORTCUTS", "auto")
+    if raw in {"auto", "portal", "terminal"}:
+        return raw
+    _log.warning("audio.shortcuts_preference_unknown", value=raw, using="auto")
+    return "auto"
+
+
 @asynccontextmanager
-async def open_shortcuts(*, stdin: TextIO | None = None) -> AsyncIterator[ShortcutSource | None]:
-    """Open terminal shortcuts when `stdin` is a TTY; otherwise None.
+async def open_shortcuts(
+    *,
+    stdin: TextIO | None = None,
+    environ: dict[str, str] | None = None,
+) -> AsyncIterator[ShortcutSource | None]:
+    """Open portal GlobalShortcuts when possible, else terminal Space/Esc.
 
     Args:
-        stdin: Where keys are read; defaults to `sys.stdin`.
+        stdin: Where terminal keys are read; defaults to `sys.stdin`.
+        environ: Environment for `ORVANE_SHORTCUTS`; defaults to `os.environ`.
     """
+    env = environ if environ is not None else dict(os.environ)
+    preference = shortcut_preference(env)
+    if preference in {"auto", "portal"}:
+        from orvane_audio.portal_shortcuts import try_open_portal  # noqa: PLC0415
+
+        portal = await try_open_portal()
+        if portal is not None:
+            try:
+                yield portal
+            finally:
+                await portal.aclose()
+            return
+        if preference == "portal":
+            _log.warning(
+                "audio.no_shortcuts",
+                advice=(
+                    "portal binding failed; set ORVANE_SHORTCUTS=terminal or ORVANE_MIC_MODE=open"
+                ),
+            )
+            yield None
+            return
+
     stream = sys.stdin if stdin is None else stdin
     if stream.isatty():
         terminal = TerminalShortcuts(stream)

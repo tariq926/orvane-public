@@ -1,6 +1,6 @@
 # 0016: Push-to-talk and the stop key
 
-**Status:** accepted (portal binding deferred)  
+**Status:** accepted  
 **Date:** 2026-10-16
 
 ## Context
@@ -25,21 +25,24 @@ fallback must toggle rather than hold.
   detection is not required for PTT turns.
 - **Stop key** cancels local playback immediately and sends `StopHeard`; the daemon already
   maps that to `STOP` (cancel speech, reply and actions, close mic). No model is involved.
-- **Terminal fallback now.** When `orvane-audio`'s stdin is a TTY: Space (or Enter) toggles
-  talk; Esc stops. Works only while that terminal is focused. If neither a TTY nor (later) the
-  portal is available and mode is PTT, the process falls back to open mic with a warning.
+- **Portal GlobalShortcuts first.** On Linux desktops that expose
+  `org.freedesktop.portal.GlobalShortcuts`, the audio process creates a session and binds
+  hold-Space (talk) and Escape (stop). Activated / Deactivated drive the client. The first
+  run may show a portal permission dialog; until accepted, binding fails and the process
+  falls back. Override with `ORVANE_SHORTCUTS=portal|terminal|auto` (default `auto`).
+- **Terminal fallback.** When the portal is unavailable (or `ORVANE_SHORTCUTS=terminal`) and
+  stdin is a TTY: Space (or Enter) toggles talk; Esc stops. Works only while that terminal is
+  focused. If neither source is available and mode is PTT, the process falls back to open mic
+  with a warning.
 - **Follow-up window.** After a reply has played, ambient voice activity may start the
   next turn for 30 seconds without the talk key (blueprint feature 13), then PTT
   resumes. Stop clears the window.
-- **Portal GlobalShortcuts next.** Preferred binding: hold Space to talk, Escape to stop,
-  via `org.freedesktop.portal.GlobalShortcuts` (Activated / Deactivated). Deferred from this
-  change because the BindShortcuts request/session dance needs a careful D-Bus client and a
-  first-run dialog; the terminal path unblocks Phase 2 dogfood without grabbing the keyboard.
 
 ## Consequences
 
 - Room noise no longer owns the conversation when PTT is active and keys are available.
-- The user must press Space in the `orvane-audio` terminal to talk until the portal is wired;
-  that is awkward when the HUD or another window is focused — the portal follow-up fixes it.
-- Open-mic mode remains for the follow-up window (ADR to come) and for environments without
-  shortcuts.
+- Hold-to-talk works while the HUD or another window is focused, once the portal binding is
+  accepted; terminals still toggle when the portal is missing.
+- Open-mic mode remains for the follow-up window and for environments without shortcuts.
+- jeepney is a direct dependency of the audio process for the D-Bus portal client (MIT; already
+  pulled in transitively via keyring).

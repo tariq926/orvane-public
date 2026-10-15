@@ -15,3 +15,7 @@ class AudioConfigError(AudioError):
 
 class AudioDeviceError(AudioError):
     """The microphone or speaker could not be opened, or stopped working."""
+
+
+class PortalShortcutsError(AudioError):
+    """xdg-desktop-portal GlobalShortcuts could not be opened or bound."""
