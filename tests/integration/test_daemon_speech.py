@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 import pytest
+from fakes import FakeMonotonicClock
+from fakes.daemon import OpenDaemon
 from fakes.model_files import (
     ONNX_BYTES,
     TEXT_BYTES,
@@ -21,7 +25,14 @@ from orvane.models.store import MODELS_DIRNAME, VerifiedModel
 from orvane.voice.errors import SpeechEngineError
 from orvane.voice.speech_to_text import MOONSHINE_MODEL_ID, OfflineSpeechToText
 from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess
-from orvane_daemon.speech import SpeechLoaders, Synthesizer, open_speech_engines
+from orvane.voice.transport import SOCKET_NAME
+from orvane_daemon.speech import (
+    SpeechLoaders,
+    Synthesizer,
+    open_speech_engines,
+    serve_voice,
+)
+from orvane_daemon.voice import VOICE_DIRECTORY_NAME
 
 _MODELS = {
     MOONSHINE_MODEL_ID: {
@@ -44,14 +55,19 @@ class _Recognizer:
 
 
 class _Synthesizer:
-    def __init__(self, *, fail_to_start: bool = False) -> None:
+    def __init__(self, *, fail_to_start: bool = False, hang_on_start: bool = False) -> None:
         self.fail_to_start = fail_to_start
+        self.hang_on_start = hang_on_start
+        self.starting = asyncio.Event()
         self.started = False
         self.closed = False
 
     async def start(self) -> None:
+        self.starting.set()
         if self.fail_to_start:
             raise SpeechEngineError("the worker failed to start")
+        if self.hang_on_start:
+            await asyncio.Event().wait()
         self.started = True
 
     async def synthesize(self, sentence: str) -> bytes:
@@ -201,3 +217,99 @@ def test_the_default_synthesizer_is_the_piper_worker(tmp_path: Path) -> None:
     voice = verified_stand_in(tmp_path, _MODELS[PIPER_VOICE_MODEL_ID], PIPER_VOICE_MODEL_ID)
 
     assert isinstance(SpeechLoaders().synthesizer(voice), PiperProcess)
+
+
+async def test_a_cancelled_start_still_closes_the_worker(tmp_path: Path) -> None:
+    config_dir, data_dir = _install(tmp_path)
+    synthesizer = _Synthesizer(hang_on_start=True)
+
+    async def open_and_hold() -> None:
+        loaders = _Loaders(synthesizer).as_loaders()
+        async with open_speech_engines(config_dir, data_dir, loaders=loaders):
+            pass
+
+    opening = asyncio.create_task(open_and_hold())
+    await synthesizer.starting.wait()
+    opening.cancel()
+    await asyncio.wait({opening})
+
+    assert opening.cancelled()
+    assert synthesizer.closed
+
+
+# Serving voice beside the API
+
+
+async def _socket_appears(runtime_dir: Path) -> bool:
+    socket = runtime_dir / VOICE_DIRECTORY_NAME / SOCKET_NAME
+    for _ in range(500):
+        if await asyncio.to_thread(socket.exists):
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+async def test_voice_serves_until_cancelled_then_closes_everything(
+    tmp_path: Path, open_daemon: OpenDaemon, runtime_dir: Path
+) -> None:
+    config_dir, data_dir = _install(tmp_path)
+    synthesizer = _Synthesizer()
+    open_engines = partial(
+        open_speech_engines, config_dir, data_dir, loaders=_Loaders(synthesizer).as_loaders()
+    )
+    serving = asyncio.create_task(
+        serve_voice(
+            open_daemon().services,
+            open_engines,
+            environ={"XDG_RUNTIME_DIR": str(runtime_dir)},
+            clock=FakeMonotonicClock(),
+        )
+    )
+
+    assert await _socket_appears(runtime_dir)
+    assert not serving.done()
+    serving.cancel()
+    await asyncio.wait({serving})
+
+    assert serving.cancelled()
+    assert synthesizer.closed
+
+
+async def test_voice_without_models_returns_and_leaves_the_daemon_alone(
+    tmp_path: Path, open_daemon: OpenDaemon, runtime_dir: Path
+) -> None:
+    config_dir, data_dir = _install(tmp_path, model_ids=())
+    loaders = _Loaders(_Synthesizer())
+
+    async with asyncio.timeout(5):
+        await serve_voice(
+            open_daemon().services,
+            partial(open_speech_engines, config_dir, data_dir, loaders=loaders.as_loaders()),
+            environ={"XDG_RUNTIME_DIR": str(runtime_dir)},
+            clock=FakeMonotonicClock(),
+        )
+
+    assert loaders.loaded == []
+
+
+async def test_voice_without_a_runtime_dir_returns_and_closes_the_engines(
+    tmp_path: Path, open_daemon: OpenDaemon
+) -> None:
+    config_dir, data_dir = _install(tmp_path)
+    synthesizer = _Synthesizer()
+
+    async with asyncio.timeout(5):
+        await serve_voice(
+            open_daemon().services,
+            partial(
+                open_speech_engines,
+                config_dir,
+                data_dir,
+                loaders=_Loaders(synthesizer).as_loaders(),
+            ),
+            environ={},
+            clock=FakeMonotonicClock(),
+        )
+
+    assert synthesizer.started
+    assert synthesizer.closed

@@ -225,6 +225,19 @@ async def test_a_cancelled_sentence_kills_the_worker(spawner: _Spawner) -> None:
     assert spawner.all_exited
 
 
+async def test_cancelling_a_start_kills_the_worker(spawner: _Spawner) -> None:
+    worker = _worker("silent", spawner)
+    starting = asyncio.create_task(worker.start())
+    await asyncio.sleep(0.2)
+
+    starting.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    assert spawner.processes
+    assert spawner.all_exited
+
+
 async def test_failures_never_quote_the_sentence(
     spawner: _Spawner, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -5,24 +5,27 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Final
 
 import keyring
 
 from orvane.common.clock import SystemMonotonicClock
+from orvane.common.log import get_logger
 from orvane.common.loopback import LoopbackServer
 from orvane.kernel.bus import EventBus
 from orvane.kernel.keychain import KeyringMasterKeySource, MasterKeySource
 from orvane_daemon.api import DaemonApi
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import ServiceDeps, build_services
-from orvane_daemon.speech import open_speech_engines
+from orvane_daemon.speech import open_speech_engines, serve_voice
 from orvane_daemon.stack import default_data_dir, new_session_id, open_ledger
-from orvane_daemon.voice import start_voice
 
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
+
+_log = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,21 +57,31 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
     host = os.environ.get("ORVANE_DAEMON_HOST", DEFAULT_HOST)
     port = int(os.environ.get("ORVANE_DAEMON_PORT", str(DEFAULT_PORT)))
     server = LoopbackServer(host, port, api)
+    voice = asyncio.create_task(
+        serve_voice(
+            services,
+            partial(open_speech_engines, paths.config_dir, paths.data_dir),
+            environ=os.environ,
+            clock=SystemMonotonicClock(),
+        ),
+        name="voice",
+    )
+    voice.add_done_callback(_report_voice_failure)
     try:
-        async with open_speech_engines(paths.config_dir, paths.data_dir) as speech:
-            voice = await start_voice(
-                services, speech, environ=os.environ, clock=SystemMonotonicClock()
-            )
-            try:
-                await server.serve_forever()
-            finally:
-                if voice is not None:
-                    await voice.aclose()
+        await server.serve_forever()
     finally:
+        voice.cancel()
+        await asyncio.wait({voice})
         if http is not None:
             await http.aclose()
         bus.close()
         ledger.close()
+
+
+def _report_voice_failure(task: asyncio.Task[None]) -> None:
+    """Voice failing unexpectedly leaves the daemon running; say so when it happens."""
+    if not task.cancelled() and (err := task.exception()) is not None:
+        _log.error("voice.failed", reason=type(err).__name__)
 
 
 def main() -> None:

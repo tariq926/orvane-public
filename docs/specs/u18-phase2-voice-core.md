@@ -69,7 +69,9 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
     against the model manifest (ADR 0011), loads the recognizer (ADR 0012) and starts the
     Piper worker (ADR 0013), and closes the worker on shutdown. A missing model (the fresh
     install) is logged at info, a model that fails verification or will not load at warning;
-    either way the daemon runs without voice.
+    either way the daemon runs without voice. `serve_voice` does this in a background task
+    beside the API, so the API serves at once while models verify and load (about 5 seconds),
+    and shutdown at any point, even mid-load, stops the Piper worker.
   - `start_voice` starts the socket in `$XDG_RUNTIME_DIR/orvane` when speech engines are
     supplied. Without engines, without an absolute runtime directory (there is no `/tmp`
     fallback), or when the socket path is unsafe, voice stays off and `voice.disabled` is
@@ -79,6 +81,9 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
 
 - A transcript is the user's own utterance and takes the same path as typed text: planner,
   policy, capability token, action, verify, Ledger. Voice is never an authorization factor.
+- "Undo" counts as confirming its compensating action only below tier 3. A tier 3
+  compensation needs the same explicit confirmation as any tier 3 action, so a spoken undo
+  can never run one; a refused undo stays on the stack until it is confirmed on screen.
 - Only processes of the same user can reach the voice socket; nothing listens on the network.
 
 ## Proof
@@ -119,7 +124,8 @@ speech engines:
   socket path, which it leaves untouched.
 
 `tests/integration/test_daemon_speech.py`: engines open only from verified models and close on
-exit; a fresh install, a missing voice, a tampered model, an unreadable manifest, a recognizer
+exit, including when cancelled mid-start; voice serves until cancelled and returns early,
+closing what it opened, without models or a runtime directory; a fresh install, a missing voice, a tampered model, an unreadable manifest, a recognizer
 that will not load and a worker that will not start each leave voice off, and nothing
 unverified reaches a loader.
 

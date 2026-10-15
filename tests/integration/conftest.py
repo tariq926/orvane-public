@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -25,3 +27,11 @@ def open_daemon(tmp_path: Path) -> Iterator[OpenDaemon]:
     yield open_one
     for daemon in opened:
         daemon.close()
+
+
+@pytest.fixture
+def runtime_dir() -> Iterator[Path]:
+    """A private runtime directory short enough for a Unix socket path."""
+    parent = Path(tempfile.mkdtemp(prefix="ov-"))
+    yield parent
+    shutil.rmtree(parent)

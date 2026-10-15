@@ -9,12 +9,13 @@ install, at warning.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
 from orvane.models.errors import ModelMissingError, ModelSupplyError
 from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
@@ -27,7 +28,8 @@ from orvane.voice.speech_to_text import (
     Recognizer,
 )
 from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess, worker_command
-from orvane_daemon.voice import SpeechEngines
+from orvane_daemon.composition import DaemonServices
+from orvane_daemon.voice import SpeechEngines, start_voice
 
 _log = get_logger(__name__)
 
@@ -75,25 +77,49 @@ async def open_speech_engines(
         loaders: Turn verified models into engines.
     """
     chosen = loaders or SpeechLoaders()
-    synthesizer: Synthesizer | None = None
-    engines: SpeechEngines | None = None
-    try:
-        store = await asyncio.to_thread(_store, config_dir, data_dir)
-        recognizer = await asyncio.to_thread(_recognizer, store, chosen)
-        synthesizer = chosen.synthesizer(
-            await asyncio.to_thread(store.verify, PIPER_VOICE_MODEL_ID)
-        )
-        await synthesizer.start()
-        engines = SpeechEngines(stt=OfflineSpeechToText(recognizer), tts=synthesizer)
-    except ModelMissingError as err:
-        _log.info("voice.disabled", reason=type(err).__name__)
-    except (ModelSupplyError, SpeechEngineError) as err:
-        _log.warning("voice.disabled", reason=type(err).__name__)
-    try:
+    async with AsyncExitStack() as cleanup:
+        engines: SpeechEngines | None = None
+        try:
+            store = await asyncio.to_thread(_store, config_dir, data_dir)
+            recognizer = await asyncio.to_thread(_recognizer, store, chosen)
+            synthesizer = chosen.synthesizer(
+                await asyncio.to_thread(store.verify, PIPER_VOICE_MODEL_ID)
+            )
+            cleanup.push_async_callback(synthesizer.aclose)
+            await synthesizer.start()
+            engines = SpeechEngines(stt=OfflineSpeechToText(recognizer), tts=synthesizer)
+        except ModelMissingError as err:
+            _log.info("voice.disabled", reason=type(err).__name__)
+        except (ModelSupplyError, SpeechEngineError) as err:
+            _log.warning("voice.disabled", reason=type(err).__name__)
         yield engines
-    finally:
-        if synthesizer is not None:
-            await synthesizer.aclose()
+
+
+OpenEngines = Callable[[], AbstractAsyncContextManager[SpeechEngines | None]]
+"""Opens the speech engines for as long as voice runs, as `open_speech_engines` does."""
+
+
+async def serve_voice(
+    services: DaemonServices,
+    open_engines: OpenEngines,
+    *,
+    environ: Mapping[str, str],
+    clock: MonotonicClock,
+) -> None:
+    """Open the speech engines and serve voice until cancelled.
+
+    The daemon runs this beside its API, so the API never waits seconds for models to verify
+    and load. When voice cannot run, it returns early with the reason logged and everything it
+    opened closed.
+    """
+    async with open_engines() as speech:
+        voice = await start_voice(services, speech, environ=environ, clock=clock)
+        if voice is None:
+            return
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await voice.aclose()
 
 
 def _store(config_dir: Path, data_dir: Path) -> ModelStore:

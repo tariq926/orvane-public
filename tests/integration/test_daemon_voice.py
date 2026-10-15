@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
-import tempfile
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 import pytest
@@ -68,14 +66,6 @@ class _Speech:
 
     def engines(self) -> SpeechEngines:
         return SpeechEngines(stt=self, tts=self)
-
-
-@pytest.fixture
-def runtime_dir() -> Iterator[Path]:
-    """A private runtime directory short enough for a Unix socket path."""
-    parent = Path(tempfile.mkdtemp(prefix="ov-"))
-    yield parent
-    shutil.rmtree(parent)
 
 
 StartVoice = Callable[[DaemonServices, _Speech], Awaitable[VoiceFrontEnd]]

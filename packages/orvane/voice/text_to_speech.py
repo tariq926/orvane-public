@@ -160,6 +160,10 @@ class PiperProcess:
                 failure = "not ready"
         except (OSError, TimeoutError, ProtocolError) as err:
             failure = type(err).__name__
+        except asyncio.CancelledError:
+            if process is not None:
+                await _terminate(process)
+            raise
         if failure is not None or process is None:
             if process is not None:
                 await _terminate(process)
