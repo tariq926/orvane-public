@@ -14,6 +14,7 @@ from orvane.voice.protocol import (
     HEADER_BYTES,
     MAX_AUDIO_BODY_BYTES,
     MAX_CONTROL_BODY_BYTES,
+    MAX_TEXT_CHARS,
     MAX_TURN,
     AudioChunk,
     BargeIn,
@@ -22,9 +23,12 @@ from orvane.voice.protocol import (
     FrameKind,
     PlaybackFinished,
     ReplyEnded,
+    ReplyText,
     SpeechEnded,
     SpeechStarted,
     StopHeard,
+    TranscriptFinal,
+    TranscriptPartial,
     decode_from_audio,
     decode_from_daemon,
     encode_frame,
@@ -66,12 +70,62 @@ def test_messages_from_the_audio_process_round_trip(
 
 @pytest.mark.parametrize(
     "message",
-    [CancelSpeech(turn=1), ReplyEnded(turn=1), AudioChunk(turn=1, pcm=b"\x01\x02" * 100)],
+    [
+        CancelSpeech(turn=1),
+        ReplyEnded(turn=1),
+        TranscriptPartial(turn=1, text="make a fol"),
+        TranscriptFinal(turn=1, text="make a folder called notes"),
+        TranscriptFinal(turn=1, text=""),
+        ReplyText(turn=1, text="Done. Ça marche \u2014 \U0001f4c1"),
+        AudioChunk(turn=1, pcm=b"\x01\x02" * 100),
+    ],
 )
 def test_messages_from_the_daemon_round_trip(
-    message: CancelSpeech | ReplyEnded | AudioChunk,
+    message: CancelSpeech
+    | ReplyEnded
+    | TranscriptPartial
+    | TranscriptFinal
+    | ReplyText
+    | AudioChunk,
 ) -> None:
     assert decode_from_daemon(*_split(encode_frame(message))) == message
+
+
+_TEXT_MESSAGES = (TranscriptPartial, TranscriptFinal, ReplyText)
+
+
+@pytest.mark.parametrize("message_type", _TEXT_MESSAGES)
+@pytest.mark.parametrize("character", ["\x00", '"', "\\", "\U0001f4c1", "\u2028"])
+def test_the_longest_text_fits_a_control_frame_however_it_escapes(
+    message_type: type[TranscriptPartial | TranscriptFinal | ReplyText], character: str
+) -> None:
+    message = message_type(turn=MAX_TURN, text=character * MAX_TEXT_CHARS)
+
+    header, _body = _split(encode_frame(message))
+
+    assert header.length <= MAX_CONTROL_BODY_BYTES
+    assert decode_from_daemon(*_split(encode_frame(message))) == message
+
+
+@pytest.mark.parametrize("message_type", _TEXT_MESSAGES)
+def test_text_longer_than_the_limit_is_refused(
+    message_type: type[TranscriptPartial | TranscriptFinal | ReplyText],
+) -> None:
+    long_text = "a" * (MAX_TEXT_CHARS + 1)
+    with pytest.raises(ProtocolError):
+        decode_from_daemon(
+            *_control(
+                {"v": 1, "turn": 1, "type": message_type(turn=1, text="").type, "text": long_text}
+            )
+        )
+
+
+@pytest.mark.parametrize("message_type", _TEXT_MESSAGES)
+def test_display_text_is_not_accepted_from_the_audio_process(
+    message_type: type[TranscriptPartial | TranscriptFinal | ReplyText],
+) -> None:
+    with pytest.raises(ProtocolError):
+        decode_from_audio(*_split(encode_frame(message_type(turn=1, text="hi"))))
 
 
 def test_control_frames_carry_the_protocol_version_as_json() -> None:

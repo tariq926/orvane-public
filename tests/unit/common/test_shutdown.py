@@ -13,14 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from orvane.common.shutdown import run_until_signalled
+from orvane.common.shutdown import SHUTDOWN_SIGNALS, run_until_signalled
 
 PACKAGES = str(Path(__file__).resolve().parents[3] / "packages")
 WAIT_S = 10.0
 
 _PROGRAM = """
 import asyncio, signal, sys
-from orvane.common.shutdown import run_until_signalled
+from orvane.common.shutdown import SHUTDOWN_SIGNALS, run_until_signalled
 
 if "ignore-int" in sys.argv:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -61,7 +61,7 @@ async def _finish(process: asyncio.subprocess.Process) -> str:
     return output.decode()
 
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 async def test_a_shutdown_signal_runs_cleanup_and_exits_cleanly(signum: signal.Signals) -> None:
     process = await _start()
 
@@ -127,7 +127,7 @@ def test_a_main_cancelled_without_a_signal_is_not_reported_as_stopped() -> None:
 
 
 def test_handlers_are_removed_afterwards() -> None:
-    before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    before = {sig: signal.getsignal(sig) for sig in SHUTDOWN_SIGNALS}
 
     async def main() -> None:
         return None

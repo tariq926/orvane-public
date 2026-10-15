@@ -11,7 +11,14 @@ from hypothesis import strategies as st
 
 from orvane.voice.protocol import MAX_ENDPOINT_US
 from orvane.voice.session import MAX_TURN_AUDIO_BYTES
-from orvane_audio.endpoint import EndpointConfig, Endpointer, TurnEnded, TurnStarted
+from orvane_audio.endpoint import (
+    ECHO_CANCELLED,
+    EndpointConfig,
+    Endpointer,
+    TurnEnded,
+    TurnStarted,
+    endpoint_config,
+)
 from orvane_audio.errors import AudioConfigError
 from orvane_audio.vad import FRAME_BYTES, FRAME_US
 
@@ -189,3 +196,38 @@ def test_inconsistent_settings_are_refused(changes: dict[str, Any], message: str
 
 def test_the_defaults_are_valid_and_barge_in_needs_about_300_ms() -> None:
     assert 250_000 <= CONFIG.barge_in_frames * FRAME_US <= 350_000
+
+
+# With echo cancellation
+
+
+def test_the_settings_follow_whether_echo_is_cancelled() -> None:
+    assert endpoint_config(echo_cancelled=True) is ECHO_CANCELLED
+    assert endpoint_config(echo_cancelled=False) == EndpointConfig()
+
+
+def test_with_echo_cancelled_a_barge_in_is_easier_but_still_above_a_start() -> None:
+    assert ECHO_CANCELLED.barge_in_threshold < CONFIG.barge_in_threshold
+    assert ECHO_CANCELLED.barge_in_frames < CONFIG.barge_in_frames
+    assert ECHO_CANCELLED.barge_in_threshold > ECHO_CANCELLED.start_threshold
+    assert ECHO_CANCELLED.barge_in_frames > ECHO_CANCELLED.start_frames
+
+
+def test_with_echo_cancelled_moderate_speech_over_a_reply_barges_in() -> None:
+    endpointer = Endpointer(ECHO_CANCELLED)
+    moderate = 0.7
+    assert moderate < CONFIG.barge_in_threshold
+
+    events = _feed(endpointer, [moderate] * ECHO_CANCELLED.barge_in_frames, playing=True)
+
+    assert events[-1] == TurnStarted()
+
+
+def test_with_echo_cancelled_residual_echo_below_the_bar_does_not_barge_in() -> None:
+    endpointer = Endpointer(ECHO_CANCELLED)
+    residue = 0.55
+    assert ECHO_CANCELLED.start_threshold < residue < ECHO_CANCELLED.barge_in_threshold
+
+    events = _feed(endpointer, [residue] * 100, playing=True)
+
+    assert events == [None] * 100

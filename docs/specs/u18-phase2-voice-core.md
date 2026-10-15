@@ -1,7 +1,7 @@
 # U18 Phase 2: Voice core (protocol, socket, state machine, latency waterfall)
 
 **Phase:** P2 Voice · **Upgrades:** U18 (subset) · **Blueprint:** sections 5.2, 9.1, 9.3 ·
-**ADRs:** [0009](../adr/0009-voice-socket.md), [0010](../adr/0010-voice-turn-events.md), [0011](../adr/0011-model-supply-chain.md), [0012](../adr/0012-speech-to-text-engine.md), [0013](../adr/0013-text-to-speech-worker.md), [0014](../adr/0014-audio-process.md)
+**ADRs:** [0009](../adr/0009-voice-socket.md), [0010](../adr/0010-voice-turn-events.md), [0011](../adr/0011-model-supply-chain.md), [0012](../adr/0012-speech-to-text-engine.md), [0013](../adr/0013-text-to-speech-worker.md), [0014](../adr/0014-audio-process.md), [0015](../adr/0015-live-transcripts.md)
 
 ## Behavior
 
@@ -18,7 +18,9 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
   `type`; `AUDIO` bodies are an 8-byte turn then s16le mono 16 kHz PCM, at most one second.
   - The audio process sends `speech_started`, `speech_ended`, `barge_in`, `stop_heard`,
     `playback_finished` and microphone audio.
-  - The daemon sends `cancel_speech`, `reply_ended` and speech audio.
+  - The daemon sends `cancel_speech`, `reply_ended` and speech audio, and for display
+    `transcript_partial`, `transcript_final` and `reply_text` (at most 500 characters, ADR
+    0015).
   - Each decoder accepts only its peer's vocabulary. Unknown fields or types, other versions,
     coerced values, odd sample counts and out-of-range lengths are refused with `ProtocolError`
     (lengths from the header, before the body is read). Refusals never quote the frame.
@@ -52,6 +54,11 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
     that happened and undo still works. An abandoned turn sends nothing more and stops
     synthesizing. Only the current turn's ticket may speak, so a turn from an earlier
     connection can never talk into a later one.
+  - While the user speaks, the turn's audio so far is transcribed again every 0.3 s and sent
+    as `transcript_partial` when the text changes (`orvane.voice.live_transcript`). After the
+    turn, `transcript_final` carries the transcript (empty for a silent turn) and each sentence
+    is sent as `reply_text` just before its audio. Transcriptions are serialized; display text
+    is never logged.
   - Every turn that reached the end of speech produces a `TurnRecord` (turn, outcome, waterfall)
     with outcome `spoken`, `silent`, `abandoned` or `failed`. Engine failures (`OrvaneError`)
     end the turn as `failed` without dropping the connection; logs name only the error type.
@@ -85,17 +92,24 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
   - `orvane_audio.endpoint.Endpointer` turns probabilities into turns with hysteresis: a turn
     starts after 3 frames at 0.5 or above and ends after 480 ms below 0.35, and is cut at 30
     seconds. While a reply is audible a start needs 0.8 for about 300 ms (a barge-in), so the
-    reply leaking into the microphone does not interrupt itself.
+    reply leaking into the microphone does not interrupt itself; with echo cancellation, 0.6
+    for 160 ms.
   - `orvane_audio.client.AudioClient` serves one connection: it sends a turn's audio, with
     the 384 ms before the start (pre-roll), and nothing outside turns. A turn that starts
     while a reply is owed cuts playback locally first, then sends `barge_in`; reply audio for
     any other turn is dropped as stale. `playback_finished` is sent once a finished reply has
-    actually played. Turn numbers never repeat, even across reconnects.
+    actually played. Turn numbers never repeat, even across reconnects. Display text for the
+    current turns goes to a `Display`; text about other turns is dropped.
+  - `orvane_audio.display`: `TerminalDisplay` rewrites the `you:` line in place on a terminal
+    (final lines only otherwise) after removing every control and format character;
+    `ConsoleWriter` writes from its own thread through a bounded queue, so a stuck terminal
+    never blocks audio.
   - `orvane_audio.devices`: PortAudio streams via sounddevice, imported only when a device
     opens. Callbacks only copy bytes; capture drops the oldest frames if the loop falls
     behind and treats two seconds of silence from the device as a failure.
-  - `orvane_audio.echo_cancel.find_route` prefers PipeWire's echo-cancel source and sink
-    (found with `pactl`, opened through the "pulse" device); without both it uses the
+  - `orvane_audio.echo_cancel.echo_cancel_route` uses existing PipeWire echo-cancel nodes,
+    or loads `module-echo-cancel` under Orvane's node names and unloads exactly that module on
+    exit (opened through the "pulse" device); without `pactl` or the module it uses the
     defaults and logs advice to use headphones.
   - `orvane_audio.main` verifies the model and reconnects to the daemon with a backoff from 1
     to 10 seconds. The microphone and speaker are opened for each connection and closed when
@@ -114,6 +128,8 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
 - The microphone is open only while the audio process is connected to the daemon, and its
   audio leaves the process only inside a detected turn, and only to the daemon; nothing is
   written to disk or logged. Logs carry counts and error types only.
+- Transcripts and replies shown in the terminal are stripped of control and format characters,
+  so untrusted text (a quoted web page, an email) cannot inject terminal escape sequences.
 
 ## Proof
 
@@ -180,23 +196,35 @@ The audio process (`tests/unit/audio/`, `tests/integration/test_audio_session.py
 - Client, over real socket pairs: pre-roll, nothing sent outside turns, replies played and
   reported once heard, silent replies, stale audio dropped, barge-in over playback and while
   thinking, ordinary speech not interrupting playback, `cancel_speech`, disconnects, malformed
-  frames, microphone failure, and turn numbers across reconnects.
+  frames, microphone failure, turn numbers across reconnects, and display text shown for the
+  current turns only.
+- Display: escape, OSC, C1, bidirectional and zero-width characters removed (with a Hypothesis
+  property), width fitting with wide and combining characters, in-place rewriting, reply
+  labels, non-terminal output, and the writer thread's ordering, overflow, failure and stuck
+  terminal.
 - Devices, driven from another thread like PortAudio: frame cutting, overflow, stalls, silence
   padding, the race between draining and new audio, cancel, the queue limit, release on exit,
   stream settings, and a missing PortAudio library or failing device.
-- Echo cancel: both node naming schemes, monitors ignored, and the default route whenever a node
-  or `pactl` is missing (a real subprocess that fails, hangs or cannot run). Reconnects:
+- Echo cancel: existing nodes used and left alone (both naming schemes, monitors ignored,
+  Orvane's own pair preferred), the module loaded when a node is missing and unloaded on exit
+  even when the body fails, the default route when loading fails or yields no nodes, a failed
+  unload logged, and `pactl` as a real subprocess that fails, hangs or cannot run. Reconnects:
   backoff, reset after a served connection, devices opened only once connected and closed
   after each connection, an untrusted daemon never served, and the process's own failures
   ending it. Stopping mid-detection waits for the model call before the detector is reset.
 - Against the real `VoiceSession` and socket: a spoken turn is heard with its pre-roll,
-  answered, played and closed (`listening`, `thinking`, `speaking`, `idle`), and talking over
-  the reply interrupts it and starts the next turn.
+  answered, played and closed (`listening`, `thinking`, `speaking`, `idle`) with its transcript
+  and reply shown, and talking over the reply interrupts it and starts the next turn.
+
+Live transcripts (`tests/unit/voice/test_live_transcript.py`, `test_session.py`): changes only,
+blank text skipped, new-audio gating, failures logged by type and closed connections quiet;
+in the session, partials while speaking, the final transcription waiting for a partial in
+progress, partials stopping with the turn, and no reply text for a cancelled reply.
 
 ## Follow-ups
 
 - Stream model text into sentences as it is generated, instead of waiting for the whole reply.
 - Audio process: capture and playback, Silero VAD (ONNX), endpointing and barge-in.
-- Streaming speech to text, so transcription overlaps the user still speaking.
-- Push-to-talk through the portal GlobalShortcuts API, barge-in with echo cancellation, the
+- A streaming recognizer, replacing re-transcription for live transcripts.
+- Push-to-talk through the portal GlobalShortcuts API, echo cancellation without PipeWire, the
   follow-up window, voice macros, dictate anywhere, and the model scheduler.

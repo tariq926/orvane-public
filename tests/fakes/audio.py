@@ -1,4 +1,4 @@
-"""Fakes for the audio process: a scripted microphone, a detector and a speaker."""
+"""Fakes for the audio process: a scripted microphone, a detector, a speaker and a display."""
 
 from __future__ import annotations
 
@@ -104,3 +104,19 @@ class FakeSpeaker:
 
     async def drained(self) -> None:
         await self._idle.wait()
+
+
+class FakeDisplay:
+    """Records what would be shown, as (kind, text) pairs."""
+
+    def __init__(self) -> None:
+        self.shown: list[tuple[str, str]] = []
+
+    def partial(self, text: str) -> None:
+        self.shown.append(("partial", text))
+
+    def final(self, text: str) -> None:
+        self.shown.append(("final", text))
+
+    def reply(self, text: str) -> None:
+        self.shown.append(("reply", text))

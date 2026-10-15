@@ -5,17 +5,21 @@ long as it runs: when the daemon is not up yet, restarts or drops the connection
 with a capped backoff. The microphone and speaker are open only while connected, so nothing is
 captured when there is no daemon to hear it. Failures of its own (no model, no device, a
 failing detector) end it with a nonzero status instead.
+
+While it runs it keeps PipeWire's echo canceller in place, so replies played through the
+speakers do not interrupt themselves, and shows the conversation as text in its terminal.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Final, NoReturn, TextIO
 
 from orvane.common.log import get_logger
 from orvane.common.shutdown import run_until_signalled
@@ -32,8 +36,9 @@ from orvane.voice.errors import (
 from orvane.voice.transport import close_connection, connect_to_daemon, voice_directory
 from orvane_audio.client import AudioClient, AudioDevices
 from orvane_audio.devices import SoundDeviceMicrophone, SoundDevicePlayer
-from orvane_audio.echo_cancel import find_route
-from orvane_audio.endpoint import EndpointConfig
+from orvane_audio.display import ConsoleWriter, TerminalDisplay
+from orvane_audio.echo_cancel import echo_cancel_route
+from orvane_audio.endpoint import endpoint_config
 from orvane_audio.vad import SILERO_MODEL_ID, SileroVad
 from orvane_daemon.stack import default_data_dir
 
@@ -97,7 +102,13 @@ async def _connect_and_serve(
     return True
 
 
-async def run(*, config_dir: Path, data_dir: Path, environ: MutableMapping[str, str]) -> NoReturn:
+async def run(
+    *,
+    config_dir: Path,
+    data_dir: Path,
+    environ: MutableMapping[str, str],
+    console: TextIO,
+) -> NoReturn:
     """Load the detector, open the devices and serve the daemon until stopped.
 
     Args:
@@ -105,6 +116,7 @@ async def run(*, config_dir: Path, data_dir: Path, environ: MutableMapping[str, 
         data_dir: Holds the model store, under `models/`.
         environ: The process environment: read for the runtime directory, and given the
             echo-cancel routing variables before any audio device is opened.
+        console: Where the conversation is shown as text.
 
     Raises:
         VoiceError: The model, the devices or the detector failed.
@@ -112,18 +124,29 @@ async def run(*, config_dir: Path, data_dir: Path, environ: MutableMapping[str, 
     """
     directory = voice_directory(environ)
     detector = await asyncio.to_thread(_load_detector, config_dir, data_dir)
-    route = await find_route()
-    environ.update(route.environment)
+    async with echo_cancel_route() as route:
+        environ.update(route.environment)
 
-    @asynccontextmanager
-    async def open_devices() -> AsyncIterator[AudioDevices]:
-        async with (
-            SoundDeviceMicrophone(device=route.device) as microphone,
-            SoundDevicePlayer(device=route.device) as speaker,
-        ):
-            yield AudioDevices(microphone, speaker)
+        @asynccontextmanager
+        async def open_devices() -> AsyncIterator[AudioDevices]:
+            async with (
+                SoundDeviceMicrophone(device=route.device) as microphone,
+                SoundDevicePlayer(device=route.device) as speaker,
+            ):
+                yield AudioDevices(microphone, speaker)
 
-    await serve_forever(AudioClient(detector, config=EndpointConfig()), directory, open_devices)
+        with ConsoleWriter(console) as writer:
+            display = TerminalDisplay(writer.write, live=console.isatty(), width=_columns)
+            client = AudioClient(
+                detector,
+                config=endpoint_config(echo_cancelled=route.echo_cancelled),
+                display=display,
+            )
+            await serve_forever(client, directory, open_devices)
+
+
+def _columns() -> int:
+    return shutil.get_terminal_size().columns
 
 
 def _load_detector(config_dir: Path, data_dir: Path) -> SileroVad:
@@ -136,7 +159,12 @@ def main() -> None:
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
     try:
         run_until_signalled(
-            run(config_dir=config_dir, data_dir=default_data_dir(), environ=os.environ)
+            run(
+                config_dir=config_dir,
+                data_dir=default_data_dir(),
+                environ=os.environ,
+                console=sys.stdout,
+            )
         )
     except (VoiceError, ModelSupplyError) as err:
         _log.error("audio.failed", reason=type(err).__name__)

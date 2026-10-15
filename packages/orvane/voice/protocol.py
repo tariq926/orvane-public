@@ -4,6 +4,8 @@ The audio process captures and plays sound, detects voice activity (its only mod
 Silero detector, ADR 0014), and cuts playback on barge-in or "stop". Transcription and
 synthesis happen behind the daemon. So the microphone's audio travels to the daemon, and
 synthesized speech travels back, as raw PCM; everything else is a small JSON control message.
+The daemon also sends text for the audio process to show: the live and final transcript of the
+user's turn and each reply sentence (ADR 0015).
 
 A frame is a 5-byte header (a 4-byte big-endian body length, then one `FrameKind` byte)
 followed by the body:
@@ -43,12 +45,14 @@ _TURN_BYTES: Final = 8
 
 MAX_TURN: Final = 2**63 - 1
 MAX_CONTROL_BODY_BYTES: Final = 4 * 1024
-"""Control messages are a few dozen bytes; anything near this limit is not a real peer."""
+"""Control messages are at most a few hundred characters of display text; nothing near this."""
 MAX_AUDIO_BODY_BYTES: Final = _TURN_BYTES + BYTES_PER_SECOND
 """One second of audio per frame, far more than the 20 ms chunks a real peer sends."""
 MAX_PCM_BYTES: Final = MAX_AUDIO_BODY_BYTES - _TURN_BYTES
 MAX_ENDPOINT_US: Final = 10_000_000
 """Endpoint detection waits well under a second; ten is generous for a slow machine."""
+MAX_TEXT_CHARS: Final = 500
+"""Longest display text in one control message; with JSON escaping it stays under the limit."""
 
 _STRICT: Final = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -160,13 +164,37 @@ class ReplyEnded(_Control):
     type: Literal["reply_ended"] = "reply_ended"
 
 
+class TranscriptPartial(_Control):
+    """What the user has said so far in the turn, for display while they speak (ADR 0015)."""
+
+    type: Literal["transcript_partial"] = "transcript_partial"
+    text: str = Field(max_length=MAX_TEXT_CHARS)
+
+
+class TranscriptFinal(_Control):
+    """What the user said in the turn, once it ended; replaces any partial text."""
+
+    type: Literal["transcript_final"] = "transcript_final"
+    text: str = Field(max_length=MAX_TEXT_CHARS)
+
+
+class ReplyText(_Control):
+    """A sentence of the reply, sent just before its audio, for display."""
+
+    type: Literal["reply_text"] = "reply_text"
+    text: str = Field(max_length=MAX_TEXT_CHARS)
+
+
 AudioEvent = Annotated[
     SpeechStarted | SpeechEnded | BargeIn | StopHeard | PlaybackFinished,
     Field(discriminator="type"),
 ]
 """Control messages the audio process sends."""
 
-DaemonCommand = Annotated[CancelSpeech | ReplyEnded, Field(discriminator="type")]
+DaemonCommand = Annotated[
+    CancelSpeech | ReplyEnded | TranscriptPartial | TranscriptFinal | ReplyText,
+    Field(discriminator="type"),
+]
 """Control messages the daemon sends."""
 
 _AUDIO_EVENTS: Final[TypeAdapter[AudioEvent]] = TypeAdapter(AudioEvent)

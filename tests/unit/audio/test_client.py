@@ -9,7 +9,15 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 import pytest
-from fakes.audio import FakeDetector, FakeMicrophone, FakeSpeaker, frame, split_frames, tag_of
+from fakes.audio import (
+    FakeDetector,
+    FakeDisplay,
+    FakeMicrophone,
+    FakeSpeaker,
+    frame,
+    split_frames,
+    tag_of,
+)
 
 from orvane.voice.errors import ConnectionClosedError, ProtocolError
 from orvane.voice.protocol import (
@@ -20,8 +28,11 @@ from orvane.voice.protocol import (
     DaemonCommand,
     PlaybackFinished,
     ReplyEnded,
+    ReplyText,
     SpeechEnded,
     SpeechStarted,
+    TranscriptFinal,
+    TranscriptPartial,
     decode_from_audio,
     encode_frame,
 )
@@ -78,6 +89,7 @@ class Rig:
     microphone: FakeMicrophone
     speaker: FakeSpeaker
     detector: FakeDetector
+    display: FakeDisplay
     client: AudioClient
     writers: list[asyncio.StreamWriter] = field(default_factory=list)
 
@@ -105,8 +117,9 @@ class Rig:
 
 
 def _rig(detector: FakeDetector) -> Rig:
-    microphone, speaker = FakeMicrophone(), FakeSpeaker()
-    return Rig(microphone, speaker, detector, AudioClient(detector, config=CONFIG))
+    microphone, speaker, display = FakeMicrophone(), FakeSpeaker(), FakeDisplay()
+    client = AudioClient(detector, config=CONFIG, display=display)
+    return Rig(microphone, speaker, detector, display, client)
 
 
 @pytest.fixture
@@ -280,6 +293,62 @@ async def test_cancel_speech_for_another_turn_is_ignored(connected) -> None:
     await asyncio.sleep(0.05)
 
     assert rig.speaker.playing
+
+
+async def _shown(rig: Rig, expected: list[tuple[str, str]]) -> None:
+    """Wait until the display shows `expected`; the bound keeps a broken test finite."""
+    for _ in range(200):
+        if rig.display.shown == expected:
+            return
+        await asyncio.sleep(0.005)
+    assert rig.display.shown == expected
+
+
+async def test_the_live_transcript_is_shown_while_the_user_speaks(connected) -> None:
+    rig, daemon, _ = connected
+    rig.microphone.feed(frame(SPEECH), frame(SPEECH))
+    assert await daemon.receive() == SpeechStarted(turn=1)
+
+    await daemon.send(TranscriptPartial(turn=1, text="make a"))
+    await daemon.send(TranscriptPartial(turn=1, text="make a folder"))
+
+    await _shown(rig, [("partial", "make a"), ("partial", "make a folder")])
+
+
+async def test_the_transcript_and_reply_are_shown_after_the_turn(connected) -> None:
+    rig, daemon, _ = connected
+    await _speak_a_turn(rig, daemon, turn=1)
+
+    await daemon.send(TranscriptPartial(turn=1, text="make a fol"))
+    await daemon.send(TranscriptFinal(turn=1, text="make a folder"))
+    await daemon.send(ReplyText(turn=1, text="Done."))
+    await daemon.send(AudioChunk(turn=1, pcm=REPLY))
+    await daemon.send(ReplyText(turn=1, text="It is called notes."))
+
+    await _shown(
+        rig,
+        [
+            ("partial", "make a fol"),
+            ("final", "make a folder"),
+            ("reply", "Done."),
+            ("reply", "It is called notes."),
+        ],
+    )
+
+
+async def test_text_about_other_turns_is_not_shown(connected) -> None:
+    rig, daemon, _ = connected
+    await _speak_a_turn(rig, daemon, turn=1)
+
+    for stale in (
+        TranscriptPartial(turn=2, text="partial for no turn"),
+        TranscriptFinal(turn=2, text="final for no turn"),
+        ReplyText(turn=0, text="reply for an old turn"),
+    ):
+        await daemon.send(stale)
+    await daemon.send(TranscriptFinal(turn=1, text="current"))
+
+    await _shown(rig, [("final", "current")])
 
 
 async def test_the_daemon_closing_ends_serve_and_silences_the_speaker(connected) -> None:

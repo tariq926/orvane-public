@@ -9,6 +9,10 @@ Between the end of a user turn and the end of its reply, a reply is owed. A turn
 while one is owed interrupts it: playback is cut here at once, before the daemon hears of it,
 and the daemon is sent `BargeIn` instead of `SpeechStarted`. Reply audio for any other turn is
 stale (it was already in flight when the user interrupted) and is dropped.
+
+The daemon also sends text to show (ADR 0015): the live transcript while the user speaks, the
+final transcript, and each reply sentence. Text about any turn but the current ones is stale
+and dropped too.
 """
 
 from __future__ import annotations
@@ -29,8 +33,11 @@ from orvane.voice.protocol import (
     CancelSpeech,
     PlaybackFinished,
     ReplyEnded,
+    ReplyText,
     SpeechEnded,
     SpeechStarted,
+    TranscriptFinal,
+    TranscriptPartial,
     decode_from_daemon,
     encode_frame,
 )
@@ -72,6 +79,22 @@ class Speaker(Protocol):
         ...
 
 
+class Display(Protocol):
+    """Shows the conversation as text. Every method is called from the event loop."""
+
+    def partial(self, text: str) -> None:
+        """Show what the user has said so far in the turn, replacing the last partial."""
+        ...
+
+    def final(self, text: str) -> None:
+        """Show what the user said in the turn; empty if nothing was."""
+        ...
+
+    def reply(self, text: str) -> None:
+        """Show the next sentence of the reply."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class AudioDevices:
     """The microphone and speaker for one connection."""
@@ -84,15 +107,19 @@ class AudioDevices:
 class AudioClient:
     """Serves voice connections one at a time; turn numbers keep rising across them."""
 
-    def __init__(self, detector: SpeechDetector, *, config: EndpointConfig) -> None:
+    def __init__(
+        self, detector: SpeechDetector, *, config: EndpointConfig, display: Display
+    ) -> None:
         """Bind the detector; nothing runs until `serve`.
 
         Args:
             detector: Scores frames for speech; runs off the event loop.
             config: When speech starts, interrupts and ends a turn.
+            display: Shows the transcripts and replies the daemon sends.
         """
         self._detector = detector
         self._config = config
+        self._display = display
         self._last_turn = 0
         """Never reused, so no message from an earlier connection can match a later turn."""
 
@@ -115,7 +142,11 @@ class AudioClient:
             VoiceError: The microphone or the detector failed.
         """
         self._detector.reset()
-        connection = _Connection(writer, devices, self._detector, self._config, self._next_turn)
+        connection = _Connection(
+            writer,
+            devices,
+            _Shared(self._detector, self._config, self._display, self._next_turn),
+        )
         try:
             await connection.run(reader)
         finally:
@@ -127,6 +158,16 @@ class AudioClient:
         return self._last_turn
 
 
+@dataclass(frozen=True, slots=True)
+class _Shared:
+    """What every connection borrows from the client."""
+
+    detector: SpeechDetector
+    config: EndpointConfig
+    display: Display
+    next_turn: Callable[[], int]
+
+
 @final
 class _Connection:
     """The state of one connection: endpointing, the pre-roll and the reply owed."""
@@ -135,17 +176,16 @@ class _Connection:
         self,
         writer: asyncio.StreamWriter,
         devices: AudioDevices,
-        detector: SpeechDetector,
-        config: EndpointConfig,
-        next_turn: Callable[[], int],
+        shared: _Shared,
     ) -> None:
         self._writer = writer
         self._microphone = devices.microphone
         self._speaker = devices.speaker
-        self._detector = detector
-        self._next_turn = next_turn
-        self._endpointer = Endpointer(config)
-        self._preroll: deque[bytes] = deque(maxlen=config.preroll_frames)
+        self._display = shared.display
+        self._detector = shared.detector
+        self._next_turn = shared.next_turn
+        self._endpointer = Endpointer(shared.config)
+        self._preroll: deque[bytes] = deque(maxlen=shared.config.preroll_frames)
         self._turn: int | None = None
         """The turn being spoken, while the endpointer is in one."""
         self._reply_turn: int | None = None
@@ -215,9 +255,17 @@ class _Connection:
         while True:
             header, body = await read_frame(reader)
             message = decode_from_daemon(header, body)
+            if isinstance(message, TranscriptPartial):
+                if message.turn in {self._turn, self._reply_turn}:
+                    self._display.partial(message.text)
+                continue
             if message.turn != self._reply_turn:
                 continue
-            if isinstance(message, AudioChunk):
+            if isinstance(message, TranscriptFinal):
+                self._display.final(message.text)
+            elif isinstance(message, ReplyText):
+                self._display.reply(message.text)
+            elif isinstance(message, AudioChunk):
                 self._speaker.play(message.pcm)
             elif isinstance(message, CancelSpeech):
                 self._speaker.cancel()

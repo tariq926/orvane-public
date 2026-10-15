@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -155,6 +156,7 @@ async def test_run_refuses_to_start_without_the_verified_model(tmp_path: Path) -
             config_dir=config,
             data_dir=tmp_path / "data",
             environ={"XDG_RUNTIME_DIR": str(tmp_path)},
+            console=io.StringIO(),
         )
 
 

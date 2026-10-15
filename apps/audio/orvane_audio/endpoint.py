@@ -6,8 +6,9 @@ wavers around one value neither starts nor ends a turn.
 
 While a reply is playing the speaker's own voice can leak back into the microphone, and without
 real echo cancellation it would look like the user talking over the reply. So a barge-in needs
-both a higher probability and a longer run (about 300 ms) than an ordinary start; headphones
-or a PipeWire echo-cancel source remove the leak altogether.
+both a higher probability and a longer run (about 300 ms) than an ordinary start. Headphones or
+PipeWire's echo canceller remove most of the leak; with the canceller, `ECHO_CANCELLED` still
+asks a little more of a barge-in than of a start, for the residue it leaves.
 """
 
 from __future__ import annotations
@@ -72,6 +73,15 @@ class EndpointConfig:
             raise AudioConfigError(
                 "the turn limit must exceed the pre-roll and fit one daemon turn"
             )
+
+
+ECHO_CANCELLED: Final = EndpointConfig(barge_in_threshold=0.6, barge_in_frames=5)
+"""Settings for an echo-cancelled microphone: a barge-in needs 0.6 for 160 ms, not 0.8 for 288."""
+
+
+def endpoint_config(*, echo_cancelled: bool) -> EndpointConfig:
+    """The settings for a microphone with or without the reply's echo removed."""
+    return ECHO_CANCELLED if echo_cancelled else EndpointConfig()
 
 
 @dataclass(frozen=True, slots=True)

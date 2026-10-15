@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -23,8 +24,10 @@ from orvane.voice.ports import TurnOutcome
 from orvane.voice.protocol import (
     AudioChunk,
     ReplyEnded,
+    ReplyText,
     SpeechEnded,
     SpeechStarted,
+    TranscriptFinal,
     decode_from_daemon,
     encode_frame,
 )
@@ -91,8 +94,16 @@ async def start(runtime_dir: Path) -> AsyncIterator[StartVoice]:
         await voice.aclose()
 
 
-async def _speak_one_turn(voice: VoiceFrontEnd) -> bytes:
-    """Act as the audio process for one turn; return the reply audio it was sent."""
+@dataclass(frozen=True)
+class _Reply:
+    """What the daemon sent the audio process for one turn."""
+
+    audio: bytes
+    texts: list[TranscriptFinal | ReplyText]
+
+
+async def _speak_one_turn(voice: VoiceFrontEnd) -> _Reply:
+    """Act as the audio process for one turn; return the reply it was sent."""
     reader, writer = await asyncio.open_unix_connection(voice.server.path)
     try:
         for message in (
@@ -101,13 +112,17 @@ async def _speak_one_turn(voice: VoiceFrontEnd) -> bytes:
             SpeechEnded(turn=1, endpoint_us=120_000),
         ):
             await write_frame(writer, encode_frame(message))
-        reply = b""
+        audio = b""
+        texts: list[TranscriptFinal | ReplyText] = []
         while True:
             received = decode_from_daemon(*await asyncio.wait_for(read_frame(reader), _TIMEOUT_S))
             if received == ReplyEnded(turn=1):
-                return reply
+                return _Reply(audio, texts)
+            if isinstance(received, TranscriptFinal | ReplyText):
+                texts.append(received)
+                continue
             assert isinstance(received, AudioChunk)
-            reply += received.pcm
+            audio += received.pcm
     finally:
         writer.close()
         await writer.wait_closed()
@@ -142,10 +157,14 @@ async def test_a_reflex_turn_is_answered_aloud_and_timed_in_the_ledger(
     reply = await _speak_one_turn(voice)
     turn = await _recorded_turn(daemon.services)
 
-    assert reply == _SPEECH
+    assert reply.audio == _SPEECH
     assert speech.heard == [_MIC]
     assert len(speech.said) == 1
     assert speech.said[0].startswith("It is ")
+    assert reply.texts == [
+        TranscriptFinal(turn=1, text="what time is it"),
+        ReplyText(turn=1, text=speech.said[0]),
+    ]
     assert turn.turn == 1
     assert turn.outcome is TurnOutcome.SPOKEN
     assert _stages(turn) == [Stage.TURN_ENDED, Stage.TRANSCRIBED, Stage.ROUTED, Stage.FIRST_AUDIO]

@@ -14,6 +14,7 @@ import pytest
 from orvane.common.errors import OrvaneError
 from orvane.voice.errors import ConnectionClosedError, ProtocolError, VoiceError
 from orvane.voice.latency import Stage, StageMarker
+from orvane.voice.live_transcript import PARTIAL_INTERVAL_S
 from orvane.voice.ports import TurnOutcome, TurnRecord
 from orvane.voice.protocol import (
     BYTES_PER_SECOND,
@@ -25,9 +26,12 @@ from orvane.voice.protocol import (
     DaemonCommand,
     PlaybackFinished,
     ReplyEnded,
+    ReplyText,
     SpeechEnded,
     SpeechStarted,
     StopHeard,
+    TranscriptFinal,
+    TranscriptPartial,
     decode_from_daemon,
     encode_frame,
 )
@@ -39,6 +43,11 @@ _TIMEOUT_S = 5
 _PRIVATE = "transfer the savings to account 4921"
 _MIC = b"\x01\x00" * 160
 _SENTENCE_PCM = b"\x02\x00" * 400
+_QUARTER_SECOND = b"\x01\x00" * (BYTES_PER_SECOND // 8)
+_FAST_PARTIALS = 0.005
+
+_DisplayText = TranscriptPartial | TranscriptFinal | ReplyText
+_DISPLAY_TEXT = (TranscriptPartial, TranscriptFinal, ReplyText)
 
 
 class _EngineError(OrvaneError):
@@ -145,7 +154,16 @@ class _Audio:
         for message in messages:
             await write_frame(self.writer, encode_frame(message))
 
+    texts: list[_DisplayText] = field(default_factory=list)
+    """Display text received so far, which `receive` sets aside."""
+
     async def receive(self) -> DaemonCommand | AudioChunk:
+        """Return the next audio or control message, setting display text aside in `texts`."""
+        while isinstance(message := await self.receive_any(), _DISPLAY_TEXT):
+            self.texts.append(message)
+        return message
+
+    async def receive_any(self) -> DaemonCommand | AudioChunk:
         frame = await asyncio.wait_for(read_frame(self.reader), _TIMEOUT_S)
         return decode_from_daemon(*frame)
 
@@ -201,11 +219,18 @@ def states() -> _States:
 
 
 @pytest.fixture
-def session(engines: _Engines, states: _States) -> VoiceSession:
+def partial_interval_s() -> float:
+    """Overridden with `parametrize` by tests that want live transcripts quickly."""
+    return PARTIAL_INTERVAL_S
+
+
+@pytest.fixture
+def session(engines: _Engines, states: _States, partial_interval_s: float) -> VoiceSession:
     return VoiceSession(
         VoiceEngines(stt=engines, tts=engines, responder=engines, recorder=engines),
         _Clock(),
         on_transition=states,
+        partial_interval_s=partial_interval_s,
     )
 
 
@@ -259,6 +284,11 @@ async def test_a_turn_is_transcribed_answered_and_spoken_sentence_by_sentence(
     assert engines.asked == ["make a folder called notes"]
     assert engines.spoken == ["Done.", "I made the folder."]
     assert spoken == _SENTENCE_PCM * 2
+    assert audio.texts == [
+        TranscriptFinal(turn=1, text="make a folder called notes"),
+        ReplyText(turn=1, text="Done."),
+        ReplyText(turn=1, text="I made the folder."),
+    ]
     assert session.state is VoiceState.SPEAKING
 
     await audio.send(PlaybackFinished(turn=1))
@@ -320,6 +350,7 @@ async def test_when_nothing_was_said_the_turn_ends_silently(
     assert await _receive_reply(audio, 1) == b""
     record = await engines.next_record()
 
+    assert audio.texts == [TranscriptFinal(turn=1, text="")]
     assert engines.asked == []
     assert record.outcome is TurnOutcome.SILENT
     assert session.state is VoiceState.IDLE
@@ -655,3 +686,101 @@ async def test_aclose_cancels_turns_still_running(
     await asyncio.wait_for(session.aclose(), _TIMEOUT_S)
 
     assert engines.responded == []
+
+
+# Live transcripts
+
+
+@pytest.mark.parametrize("partial_interval_s", [_FAST_PARTIALS])
+async def test_what_the_user_has_said_so_far_is_sent_while_they_speak(audio: _Audio) -> None:
+    await audio.send(SpeechStarted(turn=1), AudioChunk(turn=1, pcm=_QUARTER_SECOND))
+
+    assert await audio.receive_any() == TranscriptPartial(turn=1, text="make a folder called notes")
+
+
+@pytest.mark.parametrize("partial_interval_s", [_FAST_PARTIALS])
+async def test_a_partial_is_sent_only_when_the_text_changes(
+    engines: _Engines, audio: _Audio
+) -> None:
+    await audio.send(SpeechStarted(turn=1), AudioChunk(turn=1, pcm=_QUARTER_SECOND))
+    assert isinstance(await audio.receive_any(), TranscriptPartial)
+    await audio.send(AudioChunk(turn=1, pcm=_QUARTER_SECOND))
+    await _wait_until(lambda: len(engines.heard) == 2)
+    engines.transcript = "make a folder called notes please"
+    await audio.send(AudioChunk(turn=1, pcm=_QUARTER_SECOND))
+
+    assert await audio.receive_any() == TranscriptPartial(
+        turn=1, text="make a folder called notes please"
+    )
+
+
+@pytest.mark.parametrize("partial_interval_s", [_FAST_PARTIALS])
+async def test_the_final_transcription_waits_for_a_partial_in_progress(
+    engines: _Engines, audio: _Audio
+) -> None:
+    engines.stt_gate = gate = _Gate()
+    await audio.send(SpeechStarted(turn=1), AudioChunk(turn=1, pcm=_QUARTER_SECOND))
+    await asyncio.wait_for(gate.entered.wait(), _TIMEOUT_S)
+
+    await audio.send(SpeechEnded(turn=1, endpoint_us=150_000))
+    await asyncio.sleep(_FAST_PARTIALS * 4)
+    assert len(engines.heard) == 1
+
+    gate.release()
+    await _receive_reply(audio, 1)
+    assert engines.heard == [_QUARTER_SECOND, _QUARTER_SECOND]
+    assert not any(isinstance(text, TranscriptPartial) for text in audio.texts)
+
+
+@pytest.mark.parametrize("partial_interval_s", [_FAST_PARTIALS])
+async def test_partials_stop_when_the_turn_ends(engines: _Engines, audio: _Audio) -> None:
+    await audio.send(SpeechStarted(turn=1), AudioChunk(turn=1, pcm=_QUARTER_SECOND))
+    assert isinstance(await audio.receive_any(), TranscriptPartial)
+    await audio.send(SpeechEnded(turn=1, endpoint_us=150_000))
+    await _receive_reply(audio, 1)
+    heard = len(engines.heard)
+
+    await asyncio.sleep(_FAST_PARTIALS * 4)
+
+    assert len(engines.heard) == heard
+
+
+@pytest.mark.parametrize("partial_interval_s", [_FAST_PARTIALS])
+async def test_a_failed_partial_never_logs_what_was_said(
+    engines: _Engines, audio: _Audio, caplog: pytest.LogCaptureFixture
+) -> None:
+    engines.transcript = _PRIVATE
+    engines.stt_error = True
+    with caplog.at_level(logging.DEBUG):
+        await audio.send(SpeechStarted(turn=1), AudioChunk(turn=1, pcm=_QUARTER_SECOND))
+        await _wait_until(lambda: "voice.partial_failed" in caplog.text)
+
+    assert _PRIVATE not in caplog.text
+    assert "transcription failed" not in caplog.text
+
+
+async def test_reply_text_is_not_sent_for_a_cancelled_reply(
+    session: VoiceSession, engines: _Engines, audio: _Audio, states: _States
+) -> None:
+    gate = _Gate()
+    engines.tts_gate_on = ("Done.", gate)
+    await audio.speak_turn(1)
+    await asyncio.wait_for(gate.entered.wait(), _TIMEOUT_S)
+    await audio.send(BargeIn(turn=2))
+    await states.wait_for(lambda: session.state is VoiceState.LISTENING)
+
+    gate.release()
+    engines.tts_gate_on = None
+    await audio.send(SpeechEnded(turn=2, endpoint_us=150_000))
+    await _receive_reply(audio, 2)
+
+    assert not any(isinstance(text, ReplyText) and text.turn == 1 for text in audio.texts)
+
+
+async def _wait_until(condition: Callable[[], bool]) -> None:
+    """Yield to the session until `condition` holds; the bound keeps a broken test finite."""
+    for _ in range(int(_TIMEOUT_S / _FAST_PARTIALS)):
+        if condition():
+            return
+        await asyncio.sleep(_FAST_PARTIALS)
+    raise AssertionError("condition never held")

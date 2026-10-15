@@ -13,6 +13,10 @@ later one even if the audio process restarts its turn numbering.
 
 Opening and closing the microphone are the audio process's own effects; it runs the same state
 machine and needs no command for them.
+
+For display, the session also sends what the user has said so far while they speak, the final
+transcript once the turn ends, and each reply sentence as it is spoken (ADR 0015). That text
+goes only to the audio process; it is never logged.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from orvane.common.errors import OrvaneError
 from orvane.common.log import get_logger
 from orvane.voice.errors import ConnectionClosedError, ProtocolError
 from orvane.voice.latency import Stage, TurnTimer
+from orvane.voice.live_transcript import PARTIAL_INTERVAL_S, display_text, stream_partials
 from orvane.voice.ports import (
     SpeechToText,
     TextToSpeech,
@@ -42,10 +47,14 @@ from orvane.voice.protocol import (
     AudioEvent,
     BargeIn,
     CancelSpeech,
+    DaemonCommand,
     ReplyEnded,
+    ReplyText,
     SpeechEnded,
     SpeechStarted,
     StopHeard,
+    TranscriptFinal,
+    TranscriptPartial,
     decode_from_audio,
     encode_frame,
 )
@@ -91,6 +100,7 @@ class VoiceSession:
         clock: MonotonicClock,
         *,
         on_transition: Callable[[Transition], None] | None = None,
+        partial_interval_s: float = PARTIAL_INTERVAL_S,
     ) -> None:
         """Start idle.
 
@@ -99,6 +109,7 @@ class VoiceSession:
             clock: Times each turn's stages.
             on_transition: Called after every accepted state change, for example to show the
                 state in the HUD. It runs on the event loop and must return quickly.
+            partial_interval_s: Seconds between live transcripts while the user speaks.
         """
         self._engines = engines
         self._clock = clock
@@ -109,6 +120,10 @@ class VoiceSession:
         self._endpoint_us = 0
         self._live: _Ticket | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        self._partial_interval_s = partial_interval_s
+        self._partials: asyncio.Task[None] | None = None
+        self._stt_lock = asyncio.Lock()
+        """Held for each transcription until its worker thread finishes, even if cancelled."""
 
     @property
     def state(self) -> VoiceState:
@@ -168,8 +183,36 @@ class VoiceSession:
             VoiceInput.ACTIVATE if isinstance(message, SpeechStarted) else VoiceInput.BARGE_IN
         )
         if (await self._apply(voice_input, writer)).accepted:
+            self._stop_partials()
             self._turn = message.turn
             self._audio.clear()
+            self._start_partials(message.turn, writer)
+
+    def _start_partials(self, turn: int, writer: asyncio.StreamWriter) -> None:
+        async def send(text: str) -> None:
+            if self._turn == turn and self._state is VoiceState.LISTENING:
+                await write_frame(writer, encode_frame(TranscriptPartial(turn=turn, text=text)))
+
+        self._partials = asyncio.create_task(
+            stream_partials(
+                self._audio, self._transcribe, send, interval_s=self._partial_interval_s
+            )
+        )
+
+    def _stop_partials(self) -> None:
+        if self._partials is not None:
+            self._partials.cancel()
+            self._partials = None
+
+    async def _transcribe(self, pcm: bytes) -> str:
+        """Transcribe with the engine to itself; a cancelled call still holds it until done."""
+        async with self._stt_lock:
+            job = asyncio.ensure_future(self._engines.stt.transcribe(pcm))
+            try:
+                return await asyncio.shield(job)
+            except asyncio.CancelledError:
+                await asyncio.wait({job})
+                raise
 
     def _collect(self, chunk: AudioChunk) -> None:
         if self._state is not VoiceState.LISTENING or chunk.turn != self._turn:
@@ -190,14 +233,17 @@ class VoiceSession:
     async def _carry_out(self, effect: Effect, writer: asyncio.StreamWriter) -> None:
         match effect:
             case Effect.SUBMIT_TURN:
+                self._stop_partials()
                 self._submit(writer)
+            case Effect.CLOSE_MIC:
+                self._stop_partials()
             case Effect.CANCEL_SPEECH if self._turn != _NO_TURN:
                 await write_frame(writer, encode_frame(CancelSpeech(turn=self._turn)))
             case Effect.CANCEL_REPLY | Effect.CANCEL_ACTIONS:
                 self._live = None
             case _:
-                # CANCEL_SPEECH before any turn has nothing to cancel; OPEN_MIC and CLOSE_MIC
-                # are the audio process's own effects.
+                # CANCEL_SPEECH before any turn has nothing to cancel; OPEN_MIC is the audio
+                # process's own effect.
                 return
 
     def _submit(self, writer: asyncio.StreamWriter) -> None:
@@ -212,6 +258,7 @@ class VoiceSession:
 
     def _forget_conversation(self) -> None:
         """Return to idle after a disconnect; running turns lose the right to speak."""
+        self._stop_partials()
         self._state = VoiceState.IDLE
         self._turn = _NO_TURN
         self._audio.clear()
@@ -232,10 +279,12 @@ class VoiceSession:
         """Transcribe, respond and speak; return how the turn ended."""
         spoken = False
         try:
-            transcript = await self._engines.stt.transcribe(pcm) if pcm else ""
+            transcript = await self._transcribe(pcm) if pcm else ""
             timer.mark(Stage.TRANSCRIBED)
             if self._live is not ticket:
                 return TurnOutcome.ABANDONED
+            text = display_text(transcript)
+            await self._send_text(writer, TranscriptFinal(turn=ticket.turn, text=text))
             reply = ""
             if transcript.strip():
                 reply = await self._engines.responder.respond(transcript, timer)
@@ -243,9 +292,12 @@ class VoiceSession:
                 if self._live is not ticket:
                     return TurnOutcome.ABANDONED
                 speech = await self._engines.tts.synthesize(sentence)
-                for chunk in _chunks(ticket.turn, speech):
+                for index, chunk in enumerate(_chunks(ticket.turn, speech)):
                     if self._live is not ticket:
                         return TurnOutcome.ABANDONED
+                    if index == 0:
+                        text = display_text(sentence)
+                        await self._send_text(writer, ReplyText(turn=ticket.turn, text=text))
                     await write_frame(writer, encode_frame(chunk))
                     if not spoken:
                         spoken = True
@@ -262,6 +314,9 @@ class VoiceSession:
             return TurnOutcome.ABANDONED
         await self._finish_reply(ticket, writer, spoken=spoken)
         return outcome
+
+    async def _send_text(self, writer: asyncio.StreamWriter, message: DaemonCommand) -> None:
+        await write_frame(writer, encode_frame(message))
 
     async def _finish_reply(
         self, ticket: _Ticket, writer: asyncio.StreamWriter, *, spoken: bool

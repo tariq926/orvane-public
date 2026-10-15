@@ -42,18 +42,14 @@ orvane-daemon                       # terminal 1: wait about 5 s for voice to lo
 orvane-audio                        # terminal 2: the microphone opens once connected
 ```
 
-Wear headphones, say "What time is it?" and pause; the reply is spoken back. Talk over a
-reply to interrupt it. Ctrl-C stops either process cleanly.
+Say "What time is it?" and pause; the reply is spoken back. The `orvane-audio` terminal
+shows what you are saying as you say it (`you: …`), then the reply (`orvane: …`). Talk over
+a reply to interrupt it. Ctrl-C (or closing the terminal) stops either process cleanly.
 
-Without headphones the speakers leak into the microphone, so interrupting needs louder,
-longer speech. PipeWire's echo canceller removes the leak; Orvane uses it when it exists
-(ADR 0014). Load it, then restart `orvane-audio`; unload it with `pactl unload-module` and
-the number the first command prints:
-
-```bash
-pactl load-module module-echo-cancel aec_method=webrtc \
-  source_name=echo-cancel-source sink_name=echo-cancel-sink
-```
+Headphones are not needed: `orvane-audio` loads PipeWire's echo canceller while it runs, so
+the reply coming out of the speakers does not interrupt itself, and unloads it on exit
+(ADR 0014). Without PipeWire it warns and falls back to stricter interruption; then wear
+headphones to talk over replies.
 
 Tests that need the downloaded models: `pytest -m real_models` (with `ORVANE_DATA` set if
 the models are not in `~/.local/share/orvane`).

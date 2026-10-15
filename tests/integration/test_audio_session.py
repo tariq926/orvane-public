@@ -9,7 +9,15 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeMonotonicClock
-from fakes.audio import FakeDetector, FakeMicrophone, FakeSpeaker, frame, split_frames, tag_of
+from fakes.audio import (
+    FakeDetector,
+    FakeDisplay,
+    FakeMicrophone,
+    FakeSpeaker,
+    frame,
+    split_frames,
+    tag_of,
+)
 
 from orvane.voice.latency import StageMarker
 from orvane.voice.ports import TurnOutcome, TurnRecord
@@ -65,6 +73,7 @@ class _Rig:
     states: list[VoiceState]
     microphone: FakeMicrophone
     speaker: FakeSpeaker
+    display: FakeDisplay
     serving: asyncio.Task[None]
 
     async def until(self, state: VoiceState) -> None:
@@ -91,11 +100,12 @@ async def rig(runtime_dir: Path) -> AsyncIterator[_Rig]:
     server = VoiceSocketServer(runtime_dir, session.serve)
     await server.start()
     microphone, speaker = FakeMicrophone(), FakeSpeaker()
-    client = AudioClient(FakeDetector(), config=CONFIG)
+    display = FakeDisplay()
+    client = AudioClient(FakeDetector(), config=CONFIG, display=display)
     reader, writer = await connect_to_daemon(runtime_dir)
     serving = asyncio.create_task(client.serve(reader, writer, AudioDevices(microphone, speaker)))
     try:
-        yield _Rig(engines, states, microphone, speaker, serving)
+        yield _Rig(engines, states, microphone, speaker, display, serving)
     finally:
         serving.cancel()
         await asyncio.wait({serving})
@@ -129,6 +139,11 @@ async def test_a_spoken_turn_is_heard_answered_played_and_closed(rig: _Rig) -> N
     ]
     record = await asyncio.wait_for(rig.engines.records.get(), WAIT_S)
     assert record.outcome is TurnOutcome.SPOKEN
+    assert rig.display.shown == [
+        ("final", "what time is it"),
+        ("reply", "First sentence."),
+        ("reply", "Second sentence."),
+    ]
 
 
 async def test_talking_over_the_reply_interrupts_it_and_starts_the_next_turn(rig: _Rig) -> None:
