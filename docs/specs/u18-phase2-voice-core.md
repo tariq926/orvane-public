@@ -1,7 +1,7 @@
 # U18 Phase 2: Voice core (protocol, socket, state machine, latency waterfall)
 
 **Phase:** P2 Voice · **Upgrades:** U18 (subset) · **Blueprint:** sections 5.2, 9.1, 9.3 ·
-**ADR:** [0009](../adr/0009-voice-socket.md)
+**ADRs:** [0009](../adr/0009-voice-socket.md), [0010](../adr/0010-voice-turn-events.md), [0011](../adr/0011-model-supply-chain.md), [0012](../adr/0012-speech-to-text-engine.md), [0013](../adr/0013-text-to-speech-worker.md)
 
 ## Behavior
 
@@ -65,6 +65,11 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
     the outcome into short speech: the reply itself, "Done.", a no-match apology, or a
     refusal. Error details are never spoken. A confirmation-needing action gets "confirm it
     on screen"; nothing on the voice path can confirm.
+  - `open_speech_engines` (`orvane_daemon.speech`) verifies Moonshine and the Piper voice
+    against the model manifest (ADR 0011), loads the recognizer (ADR 0012) and starts the
+    Piper worker (ADR 0013), and closes the worker on shutdown. A missing model (the fresh
+    install) is logged at info, a model that fails verification or will not load at warning;
+    either way the daemon runs without voice.
   - `start_voice` starts the socket in `$XDG_RUNTIME_DIR/orvane` when speech engines are
     supplied. Without engines, without an absolute runtime directory (there is no `/tmp`
     fallback), or when the socket path is unsafe, voice stays off and `voice.disabled` is
@@ -113,11 +118,24 @@ speech engines:
 - Voice stays off without engines, without a runtime directory, and when a file occupies the
   socket path, which it leaves untouched.
 
+`tests/integration/test_daemon_speech.py`: engines open only from verified models and close on
+exit; a fresh install, a missing voice, a tampered model, an unreadable manifest, a recognizer
+that will not load and a worker that will not start each leave voice off, and nothing
+unverified reaches a loader.
+
+Text to speech (`tests/unit/voice/test_tts_pipe.py`, `test_text_to_speech.py`,
+`tests/unit/tts_piper/`): pipe frames round trip on both sides with per-kind limits checked
+from the header; `PiperProcess` against a real misbehaving subprocess (never ready, wrong first
+frame, garbage, exit, crash, hang, unexpected frames, oversized audio, cancellation, lingering
+on shutdown), restart after a crash, and errors and logs that never quote the sentence; the
+worker loop, frame splitting, entry point and stdout isolation; resampling that keeps pitch and
+loudness, removes what would alias, and clips rather than wraps. With `-m real_models`, the
+real voice speaks a sentence that the real recognizer transcribes.
+
 ## Follow-ups
 
-- Speech engines for the daemon (`SpeechEngines`): until they exist, voice stays off.
 - Stream model text into sentences as it is generated, instead of waiting for the whole reply.
-- Audio process: capture and playback, Silero VAD (ONNX), streaming STT, sentence TTS. Library
-  and model-format choices need licence review before they are added.
+- Audio process: capture and playback, Silero VAD (ONNX), endpointing and barge-in.
+- Streaming speech to text, so transcription overlaps the user still speaking.
 - Push-to-talk through the portal GlobalShortcuts API, barge-in with echo cancellation, the
   follow-up window, voice macros, dictate anywhere, and the model scheduler.

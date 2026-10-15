@@ -20,7 +20,9 @@ from orvane.common.documents import DocumentError, read_document
 from orvane.models.errors import ManifestError, UnknownModelError
 
 MANIFEST_VERSION: Final = 1
-DEFAULT_MANIFEST_PATH: Final = Path("config/model-manifest.yaml")
+MANIFEST_FILENAME: Final = "model-manifest.yaml"
+"""The manifest's name inside the configuration directory."""
+DEFAULT_MANIFEST_PATH: Final = Path("config") / MANIFEST_FILENAME
 MAX_MODEL_FILE_BYTES: Final = 64 << 30
 """Largest file a pin may declare (64 GiB): bounds downloads and catches typos."""
 MAX_TEXT_FILE_BYTES: Final = 16 << 20

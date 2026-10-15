@@ -1,0 +1,20 @@
+# Orvane's Piper text to speech worker: a separate program, licensed GPL-3.0-or-later because it
+# uses Piper (GPL-3.0-or-later, with espeak-ng). The Apache-2.0 daemon only exchanges framed
+# messages with it over a pipe (ADR 0013); it is not part of the `orvane` distribution.
+[project]
+name = "orvane-tts-piper"
+version = "0.1.0"
+description = "Piper text to speech worker process for Orvane"
+requires-python = ">=3.11"
+license = { text = "GPL-3.0-or-later" }
+dependencies = [
+  "orvane",                 # Apache-2.0 (GPL-3.0 compatible): the pipe framing, orvane.voice.tts_pipe
+  "piper-tts>=1.8,<1.9",    # GPL-3.0-or-later: the voice; brings onnxruntime (MIT) and numpy (BSD-3)
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["orvane_tts_piper"]

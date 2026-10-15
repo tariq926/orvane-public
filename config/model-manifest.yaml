@@ -33,3 +33,20 @@ models:
         sha256: 1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea
         size: 436688
         format: text
+
+  # Text to speech (U18). Piper "ljspeech" medium voice, US English, 22,050 Hz; spoken by the
+  # separate GPL-3.0 worker in apps/tts_piper (ADR 0013), never loaded by the daemon.
+  # Voice: MIT (rhasspy/piper-voices), trained on the public-domain LJ Speech dataset.
+  - id: piper-en-us-ljspeech-medium
+    license: MIT
+    files:
+      - path: en_US-ljspeech-medium.onnx
+        url: https://huggingface.co/rhasspy/piper-voices/resolve/c10ece1aade47bb51c153c893d14e5bf8e5b7117/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx
+        sha256: 6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22
+        size: 63531379
+        format: onnx
+      - path: en_US-ljspeech-medium.onnx.json
+        url: https://huggingface.co/rhasspy/piper-voices/resolve/c10ece1aade47bb51c153c893d14e5bf8e5b7117/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json
+        sha256: 141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860
+        size: 4972
+        format: text

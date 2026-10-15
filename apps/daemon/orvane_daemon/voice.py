@@ -53,7 +53,7 @@ class VoiceUnavailableError(VoiceError):
 
 @dataclass(frozen=True, slots=True)
 class SpeechEngines:
-    """Transcription and synthesis; supplied once the audio dependencies are approved."""
+    """Transcription and synthesis, opened from verified models by `open_speech_engines`."""
 
     stt: SpeechToText
     tts: TextToSpeech

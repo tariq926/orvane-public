@@ -16,8 +16,9 @@ from orvane.kernel.bus import EventBus
 from orvane_daemon.api import DaemonApi
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import ServiceDeps, build_services
+from orvane_daemon.speech import open_speech_engines
 from orvane_daemon.stack import default_data_dir, new_session_id, open_ledger
-from orvane_daemon.voice import SpeechEngines, VoiceFrontEnd, start_voice
+from orvane_daemon.voice import start_voice
 
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
@@ -33,13 +34,8 @@ class DaemonPaths:
     data_dir: Path
 
 
-async def run(
-    paths: DaemonPaths,
-    *,
-    token: str,
-    speech: SpeechEngines | None = None,
-) -> None:
-    """Build services, start voice when speech engines are supplied, and serve the API."""
+async def run(paths: DaemonPaths, *, token: str) -> None:
+    """Build services, start voice when its models are installed, and serve the API."""
     ledger = open_ledger(data_dir=paths.data_dir)
     bus = EventBus(ledger)
     session = new_session_id()
@@ -57,15 +53,17 @@ async def run(
     host = os.environ.get("ORVANE_DAEMON_HOST", DEFAULT_HOST)
     port = int(os.environ.get("ORVANE_DAEMON_PORT", str(DEFAULT_PORT)))
     server = LoopbackServer(host, port, api)
-    voice: VoiceFrontEnd | None = None
     try:
-        voice = await start_voice(
-            services, speech, environ=os.environ, clock=SystemMonotonicClock()
-        )
-        await server.serve_forever()
+        async with open_speech_engines(paths.config_dir, paths.data_dir) as speech:
+            voice = await start_voice(
+                services, speech, environ=os.environ, clock=SystemMonotonicClock()
+            )
+            try:
+                await server.serve_forever()
+            finally:
+                if voice is not None:
+                    await voice.aclose()
     finally:
-        if voice is not None:
-            await voice.aclose()
         if http is not None:
             await http.aclose()
         bus.close()

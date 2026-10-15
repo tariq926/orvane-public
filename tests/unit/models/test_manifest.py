@@ -18,6 +18,11 @@ from orvane.models.manifest import (
     ModelManifest,
     load_manifest,
 )
+from orvane.voice.text_to_speech import (
+    PIPER_CONFIG_FILE,
+    PIPER_VOICE_FILE,
+    PIPER_VOICE_MODEL_ID,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SHIPPED = REPO_ROOT / DEFAULT_MANIFEST_PATH
@@ -168,3 +173,10 @@ def test_the_shipped_manifest_has_the_speech_to_text_model() -> None:
         "cached_decode.int8.onnx",
         "tokens.txt",
     }
+
+
+def test_the_shipped_manifest_has_the_text_to_speech_voice() -> None:
+    entry = load_manifest(SHIPPED).entry(PIPER_VOICE_MODEL_ID)
+
+    assert entry.license == "MIT"
+    assert {pinned.path for pinned in entry.files} == {PIPER_VOICE_FILE, PIPER_CONFIG_FILE}

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import struct
 import sys
 import threading
@@ -11,11 +10,14 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from fakes.model_files import ONNX_BYTES, TEXT_BYTES, manifest_of, pin, write_model
+from fakes.model_files import (
+    ONNX_BYTES,
+    TEXT_BYTES,
+    downloaded_model,
+    verified_stand_in,
+)
 
-from orvane.models.errors import ModelSupplyError
-from orvane.models.manifest import load_manifest
-from orvane.models.store import MODELS_DIRNAME, ModelStore, VerifiedModel
+from orvane.models.store import VerifiedModel
 from orvane.voice.errors import SpeechEngineError
 from orvane.voice.speech_to_text import (
     MOONSHINE_MODEL_ID,
@@ -139,13 +141,7 @@ async def test_turns_are_decoded_one_at_a_time() -> None:
 @pytest.fixture
 def moonshine(tmp_path: Path) -> VerifiedModel:
     """A verified model laid out like Moonshine, with stand-in bytes."""
-    root = tmp_path / "models"
-    root.mkdir(mode=0o700)
-    write_model(root, _MOONSHINE_FILES, model_id=MOONSHINE_MODEL_ID)
-    pins = (pin(name, data) for name, data in _MOONSHINE_FILES.items())
-    return ModelStore(root, manifest_of(*pins, model_id=MOONSHINE_MODEL_ID)).verify(
-        MOONSHINE_MODEL_ID
-    )
+    return verified_stand_in(tmp_path, _MOONSHINE_FILES, MOONSHINE_MODEL_ID)
 
 
 class _FakeOfflineStream:
@@ -207,12 +203,7 @@ def test_a_runtime_that_refuses_the_model_is_reported_without_paths(
 
 
 def test_only_the_moonshine_model_is_accepted(tmp_path: Path) -> None:
-    root = tmp_path / "models"
-    root.mkdir(mode=0o700)
-    write_model(root, {"a.onnx": ONNX_BYTES}, model_id="other")
-    other = ModelStore(root, manifest_of(pin("a.onnx", ONNX_BYTES), model_id="other")).verify(
-        "other"
-    )
+    other = verified_stand_in(tmp_path, {"a.onnx": ONNX_BYTES}, "other")
 
     with pytest.raises(SpeechEngineError):
         MoonshineRecognizer.load(other, factory=lambda **_: _FakeOfflineRecognizer())
@@ -221,21 +212,9 @@ def test_only_the_moonshine_model_is_accepted(tmp_path: Path) -> None:
 # The real model, when downloaded
 
 
-def _downloaded_moonshine() -> VerifiedModel | None:
-    data = os.environ.get("ORVANE_DATA")
-    if data is None:
-        return None
-    manifest = load_manifest(Path(__file__).resolve().parents[3] / "config/model-manifest.yaml")
-    store = ModelStore(Path(data) / MODELS_DIRNAME, manifest)
-    try:
-        return store.verify(MOONSHINE_MODEL_ID)
-    except ModelSupplyError:
-        return None
-
-
 @pytest.mark.real_models
 async def test_the_real_model_hears_nothing_in_silence() -> None:
-    model = await asyncio.to_thread(_downloaded_moonshine)
+    model = await asyncio.to_thread(downloaded_model, MOONSHINE_MODEL_ID)
     if model is None:
         pytest.skip("run `orvane models download moonshine-base-en-int8` with ORVANE_DATA set")
     recognizer = await asyncio.to_thread(MoonshineRecognizer.load, model)

@@ -21,7 +21,6 @@ DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
 DEFAULT_HTTP_TIMEOUT: Final = 30.0
 DEFAULT_CHAT_TIMEOUT: Final = 180.0
-MANIFEST_FILENAME: Final = "model-manifest.yaml"
 
 
 def _base_url() -> str:
@@ -164,7 +163,7 @@ def cmd_replay(args: argparse.Namespace) -> None:
 
 
 def _model_store() -> ModelStore:
-    from orvane.models.manifest import load_manifest
+    from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
     from orvane.models.store import MODELS_DIRNAME
     from orvane_daemon.stack import default_data_dir
 
