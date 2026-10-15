@@ -14,12 +14,12 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Event type registry, data classes, risk tiers, reversibility classes (U19)
 - [x] Ollama client by tier, streaming, timing (U3)
 - [x] Reflex layer: volume, mute, open app, stop, undo, time (U2); acting on intents arrives with tools
-- [ ] Tool registry and manifests; five tools with undo
-- [ ] Policy engine v1 and basic capability tokens (U8)
-- [ ] Modes skeleton (U13)
-- [ ] Loopback-only daemon API with keychain client tokens (U21)
-- [ ] CLI: chat, undo, replay, forget, ledger verify, pipe mode [81]
-- [ ] "Undo that" for every R0 action [3 base]
+- [x] Tool registry and manifests; five tools with undo
+- [x] Policy engine v1 and basic capability tokens (U8)
+- [x] Modes skeleton (U13)
+- [x] Loopback-only daemon API with keychain client tokens (U21)
+- [x] CLI: chat, undo, replay, forget, ledger verify, pipe mode [81]
+- [x] "Undo that" for every R0 action [3 base]
 
 ## Phase 2: Voice (v0.2)
 - [ ] Separate audio process, VAD, streaming STT, sentence TTS, state machine (U18)

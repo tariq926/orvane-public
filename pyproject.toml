@@ -1,6 +1,6 @@
 [project]
 name = "orvane"
-version = "0.0.1"
+version = "0.1.0"
 description = "Local-first, voice-native, screen-aware AI operating companion"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
@@ -11,6 +11,10 @@ dependencies = [
   "pyyaml>=6.0.1",     # MIT: strict loading of configuration and manifests (orvane.common.documents)
   "httpx>=0.28",       # BSD-3-Clause: async HTTP to the local model runtime (orvane.cognition, ADR 0006)
 ]
+
+[project.scripts]
+orvane = "orvane_cli.main:main"
+orvane-daemon = "orvane_daemon.main:main"
 
 [project.optional-dependencies]
 dev = [
@@ -73,7 +77,10 @@ known-first-party = ["orvane", "orvane_daemon", "orvane_cli"]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "D", "ANN", "PLR2004", "ARG"]
+"tests/**" = ["S101", "D", "ANN", "PLR2004", "ARG", "PLC0415"]
+"apps/cli/**" = ["T201", "PLC0415"]
+"packages/orvane/action/adapters.py" = ["S603", "S607"]
+"apps/daemon/orvane_daemon/auth.py" = ["S105"]
 
 [tool.mypy]
 python_version = "3.11"

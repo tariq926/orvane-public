@@ -13,6 +13,8 @@ coverage.xml
 target/
 node_modules/
 .env
+.local-orvane-data/
+.claude/settings.local.json
 *.gguf
 *.safetensors
 *.onnx

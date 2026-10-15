@@ -1,0 +1,5 @@
+id: apps.open
+description: Launch an installed application by its desktop entry id.
+risk: 1
+reversibility: R0
+postcondition: the application launch was requested successfully

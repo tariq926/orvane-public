@@ -1,0 +1,5 @@
+id: system.set_volume
+description: Set the main audio output volume to a whole percent from 0 to 100.
+risk: 1
+reversibility: R0
+postcondition: the reported volume equals the requested level

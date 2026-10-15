@@ -1,0 +1,5 @@
+id: notes.create
+description: Append a note to the user's Orvane notes directory.
+risk: 1
+reversibility: R0
+postcondition: the note file exists at the returned path

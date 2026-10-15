@@ -1,0 +1,69 @@
+"""Ledger schemas for `action.executed` (Phase 1 tools increment)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Final, Self
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue, StringConstraints
+
+from orvane.kernel.risk import Reversibility, RiskTier
+
+ACTION_EXECUTED_EVENT_TYPE: Final = "action.executed"
+
+
+def _coerce_tier(value: object) -> RiskTier:
+    if isinstance(value, RiskTier):
+        return value
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("risk tier must be an integer from 0 to 4")
+    return RiskTier(value)
+
+
+def _coerce_reversibility(value: object) -> Reversibility:
+    if isinstance(value, Reversibility):
+        return value
+    if not isinstance(value, str):
+        raise TypeError("reversibility must be R0, R1, R2 or R3")
+    return Reversibility(value)
+
+
+_TOOL_ID_PATTERN: Final = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
+ToolIdField = Annotated[
+    str,
+    StringConstraints(pattern=_TOOL_ID_PATTERN, min_length=3, max_length=64),
+]
+
+
+class ActionExecutedMeta(BaseModel):
+    """Plaintext metadata for an executed action (structural only)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    tool: ToolIdField
+    risk: Annotated[RiskTier, BeforeValidator(_coerce_tier)]
+    reversibility: Annotated[Reversibility, BeforeValidator(_coerce_reversibility)]
+    compensating: bool = False
+
+
+class ActionExecutedPayload(BaseModel):
+    """Encrypted payload: what ran and what it returned."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    tool: ToolIdField
+    args: JsonValue
+    result: JsonValue
+
+
+class ActionUndoRecord(BaseModel):
+    """Encrypted compensating invocation stored on the event."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    tool: ToolIdField
+    args: JsonValue
+
+    @classmethod
+    def from_invocation(cls, tool: str, args: JsonValue) -> Self:
+        """Build the undo record for one tool invocation."""
+        return cls(tool=tool, args=args)

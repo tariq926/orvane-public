@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.1.0 — 2026-10-15 (Spark)
+
+Phase 1 Spark: five native tools with manifests and R0 undo; `ActionGateway` (policy → token →
+runner → verify → journal); ledger-backed undo journal rebuild; loopback `orvane-daemon` with
+keychain client token; `action.executed` Ledger events; reflex volume/app/undo → tools; reasoner
+planner with tool specs when reflex misses; CLI `chat`, `undo`, `forget`, `replay`, `ledger verify`;
+`scripts/demo_phase1.sh` (health, reflex, tool API, undo, forget). Spec
+`docs/specs/u08-phase1-action-gateway.md`; ADR 0008.
+
+Natural-language folder tasks via `orvane chat` require a running Ollama instance and
+`config/models.yaml` (reasoner tool-calling); reflex and `/v1/tool` work without a model.
 - Phase 0: repository foundation, Cursor kit, `orvane.common` errors and logging.
 - U1 Ledger core (`orvane.kernel`): append-only SQLite event log with a SHA-256 hash chain over
   ciphertext, per-subject ChaCha20-Poly1305 encryption with keys wrapped by a keychain master key,

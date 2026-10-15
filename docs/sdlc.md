@@ -170,7 +170,9 @@ Each phase ends with a **tag**, a **demo** recorded on this laptop, and a **retr
 | Undo [3 base] | "Undo that" for every R0 action, from the CLI and the reflex layer |
 
 - **Exit:** type "make a folder on my desktop called Orvane Test", it happens and is verified; `orvane undo` removes it; `orvane forget` makes the session unreadable; reflex commands under 100 ms.
-- **Demo:** terminal session showing act, undo, replay, forget.
+- **Demo:** `./scripts/demo_phase1.sh` with `orvane-daemon` running (`make install` first). Covers
+  health, reflex time/volume, direct tool create, undo, and forget. Set `ORVANE_DEMO_NL=1` to also
+  exercise NL folder creation via `orvane chat` (requires Ollama and `config/models.yaml`).
 
 ### Phase 2: Voice (v0.2): spoken conversation
 

@@ -1,0 +1,14 @@
+{
+  "claudeCode.autosave": true,
+  "claudeCode.initialPermissionMode": "default",
+  "claudeCode.environmentVariables": [
+    {
+      "name": "ORVANE_CONFIG",
+      "value": "${workspaceFolder}/config"
+    },
+    {
+      "name": "ORVANE_DATA",
+      "value": "${workspaceFolder}/.local-orvane-data"
+    }
+  ]
+}

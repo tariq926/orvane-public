@@ -97,6 +97,11 @@ class ReplayTape:
         """How many recorded calls have not been served yet."""
         return len(self._calls) - self._next
 
+    @property
+    def recorded(self) -> int:
+        """How many model calls the tape holds."""
+        return len(self._calls)
+
     def respond(self, request: JsonValue) -> JsonValue:
         """Return a copy of the recorded response if `request` matches the next recorded request.
 

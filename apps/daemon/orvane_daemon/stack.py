@@ -1,0 +1,42 @@
+"""Ledger paths and session ids for the daemon process."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from pathlib import Path
+from typing import Final
+
+import keyring
+
+from orvane.action.ledger import ACTION_EVENT_SPECS
+from orvane.common.clock import SystemClock
+from orvane.kernel.events import SessionId
+from orvane.kernel.keychain import KeyringMasterKeySource
+from orvane.kernel.ledger import Ledger
+from orvane.kernel.registry import EventRegistry
+
+DEFAULT_DATA_DIR: Final = Path("~/.local/share/orvane")
+
+
+def default_data_dir() -> Path:
+    """Return the daemon data directory, creating it if needed."""
+    path = Path(os.environ.get("ORVANE_DATA", str(DEFAULT_DATA_DIR.expanduser()))).expanduser()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def new_session_id() -> SessionId:
+    """Create a new session identifier."""
+    return SessionId(f"ses_{secrets.token_hex(8)}")
+
+
+def open_ledger(*, data_dir: Path) -> Ledger:
+    """Open the Ledger with action event types registered."""
+    registry = EventRegistry(ACTION_EVENT_SPECS)
+    return Ledger(
+        data_dir / "ledger.db",
+        master_keys=KeyringMasterKeySource(keyring),
+        clock=SystemClock(),
+        registry=registry,
+    )

@@ -1,0 +1,117 @@
+"""Wire the daemon's dependencies (ledger, reflex, tools, policy, models)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from orvane.action.adapters import (
+    DesktopAppLauncher,
+    LocalFileStore,
+    LocalFolderStore,
+    LocalNotesStore,
+    PulseVolumeControl,
+)
+from orvane.action.builtins import BuiltinTools
+from orvane.action.desktop_apps import load_desktop_apps
+from orvane.action.registry import ToolRegistry, build_registry
+from orvane.action.runner import ActionRunner
+from orvane.cognition.client import ModelClient
+from orvane.cognition.ollama import OllamaHttpClient
+from orvane.glassbox.gateway import ActionGateway
+from orvane.glassbox.journal_rebuild import rebuild_undo_journal
+from orvane.glassbox.modes import ModesConfig
+from orvane.glassbox.policy import PolicyEngine
+from orvane.glassbox.tokens import TokenStore
+from orvane.kernel.bus import EventBus
+from orvane.kernel.events import SessionId
+from orvane.kernel.ledger import Ledger
+from orvane.kernel.writer import EventWriter
+from orvane.reflex.matcher import Reflex
+from orvane.reflex.packs import bundled_packs
+from orvane_daemon.cognition_wiring import build_model_client
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceDeps:
+    """Inputs required to construct daemon services."""
+
+    config_dir: Path
+    home: Path
+    applications: Path
+    bus: EventBus
+    ledger: Ledger
+    session: SessionId
+    data_dir: Path
+    model_client: ModelClient | None = None
+
+
+@dataclass(slots=True)
+class DaemonServices:
+    """Handles the daemon exposes through its API."""
+
+    gateway: ActionGateway
+    reflex: Reflex
+    modes: ModesConfig
+    mode_name: str
+    home: Path
+    bus: EventBus
+    ledger: Ledger
+    session: SessionId
+    model_client: ModelClient | None
+    data_dir: Path
+    registry: ToolRegistry
+
+
+def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient | None]:
+    """Construct tool, policy, reflex and optional model services."""
+    modes = ModesConfig.load(deps.config_dir / "modes.yaml")
+    folders = LocalFolderStore()
+    files = LocalFileStore()
+    volume = PulseVolumeControl()
+    apps = DesktopAppLauncher(deps.applications)
+    notes = LocalNotesStore(deps.home / "Notes" / "orvane")
+    builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home)
+    registry = build_registry(builtins)
+    runner = ActionRunner(registry, volume)
+    mode_name = "default"
+    action_writer = EventWriter(deps.bus, actor="user")
+    journal = rebuild_undo_journal(deps.ledger, deps.session, registry)
+    gateway = ActionGateway(
+        registry=registry,
+        runner=runner,
+        policy=PolicyEngine(),
+        tokens=TokenStore(),
+        mode=modes.get(mode_name),
+        journal=journal,
+        session=deps.session,
+        action_writer=action_writer,
+    )
+    reflex = Reflex(trusted=bundled_packs(), apps=load_desktop_apps())
+    http: OllamaHttpClient | None
+    if deps.model_client is not None:
+        model_client: ModelClient | None = deps.model_client
+        http = None
+    else:
+        model_client, http = build_model_client(deps.config_dir, deps.bus)
+    services = DaemonServices(
+        gateway=gateway,
+        reflex=reflex,
+        modes=modes,
+        mode_name=mode_name,
+        home=deps.home,
+        bus=deps.bus,
+        ledger=deps.ledger,
+        session=deps.session,
+        model_client=model_client,
+        data_dir=deps.data_dir,
+        registry=registry,
+    )
+    return services, http
+
+
+def refresh_undo_journal(services: DaemonServices) -> None:
+    """Rebuild the undo stack from the Ledger for the active session."""
+    services.gateway.replace_journal(
+        rebuild_undo_journal(services.ledger, services.session, services.registry)
+    )
