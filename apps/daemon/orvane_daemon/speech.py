@@ -27,6 +27,11 @@ from orvane.voice.speech_to_text import (
     OfflineSpeechToText,
     Recognizer,
 )
+from orvane.voice.streaming_stt import (
+    ZIPFORMER_MODEL_ID,
+    OnlineEngine,
+    ZipformerOnlineEngine,
+)
 from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess, worker_command
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.voice import SpeechEngines, start_voice
@@ -59,6 +64,7 @@ class SpeechLoaders:
     """How verified models become engines; real ones by default, fakes in tests."""
 
     recognizer: Callable[[VerifiedModel], Recognizer] = field(default=MoonshineRecognizer.load)
+    streaming: Callable[[VerifiedModel], OnlineEngine] = field(default=ZipformerOnlineEngine.load)
     synthesizer: Callable[[VerifiedModel], Synthesizer] = field(default=_piper)
 
 
@@ -87,7 +93,12 @@ async def open_speech_engines(
             )
             cleanup.push_async_callback(synthesizer.aclose)
             await synthesizer.start()
-            engines = SpeechEngines(stt=OfflineSpeechToText(recognizer), tts=synthesizer)
+            streaming = await asyncio.to_thread(_streaming_optional, store, chosen)
+            engines = SpeechEngines(
+                stt=OfflineSpeechToText(recognizer),
+                tts=synthesizer,
+                streaming=streaming,
+            )
         except ModelMissingError as err:
             _log.info("voice.disabled", reason=type(err).__name__)
         except (ModelSupplyError, SpeechEngineError) as err:
@@ -128,3 +139,17 @@ def _store(config_dir: Path, data_dir: Path) -> ModelStore:
 
 def _recognizer(store: ModelStore, loaders: SpeechLoaders) -> Recognizer:
     return loaders.recognizer(store.verify(MOONSHINE_MODEL_ID))
+
+
+def _streaming_optional(store: ModelStore, loaders: SpeechLoaders) -> OnlineEngine | None:
+    """Load the streaming Zipformer when present; otherwise log and skip partials streaming."""
+    try:
+        engine = loaders.streaming(store.verify(ZIPFORMER_MODEL_ID))
+    except ModelMissingError:
+        _log.info("voice.partials_mode", mode="retranscribe", reason="ModelMissingError")
+        return None
+    except (ModelSupplyError, SpeechEngineError) as err:
+        _log.warning("voice.partials_mode", mode="retranscribe", reason=type(err).__name__)
+        return None
+    _log.info("voice.partials_mode", mode="streaming")
+    return engine

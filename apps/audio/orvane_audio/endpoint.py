@@ -114,6 +114,8 @@ class Endpointer:
         self._run = 0
         """Consecutive frames counting towards the next transition."""
         self._turn_frames = 0
+        self._extra_end_frames = 0
+        """Semantic hold: extra silence frames while the partial looks unfinished."""
 
     @property
     def speaking(self) -> bool:
@@ -144,6 +146,11 @@ class Endpointer:
         self._speaking = False
         self._run = 0
         self._turn_frames = 0
+        self._extra_end_frames = 0
+
+    def set_extra_end_frames(self, frames: int) -> None:
+        """Ask for `frames` more silence before ending (semantic turn detector)."""
+        self._extra_end_frames = max(0, frames)
 
     def _push_outside_turn(self, probability: float, *, playing: bool) -> TurnStarted | None:
         config = self._config
@@ -161,7 +168,8 @@ class Endpointer:
         config = self._config
         self._turn_frames += 1
         self._run = self._run + 1 if probability < config.end_threshold else 0
-        if self._run >= config.end_frames:
+        needed = config.end_frames + self._extra_end_frames
+        if self._run >= needed:
             return self._end(endpoint_us=self._run * FRAME_US)
         if self._turn_frames + config.preroll_frames >= config.max_turn_frames:
             return self._end(endpoint_us=self._run * FRAME_US)

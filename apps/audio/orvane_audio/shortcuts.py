@@ -39,6 +39,8 @@ class ShortcutKind(StrEnum):
 
     PTT_DOWN = "ptt_down"
     PTT_UP = "ptt_up"
+    DICTATE_DOWN = "dictate_down"
+    DICTATE_UP = "dictate_up"
     STOP = "stop"
 
 
@@ -145,6 +147,7 @@ class TerminalShortcuts:
         self._stream = stream
         self._queue: asyncio.Queue[ShortcutEvent | None] = asyncio.Queue()
         self._talking = False
+        self._dictating = False
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._fd = -1
@@ -184,17 +187,22 @@ class TerminalShortcuts:
                 break
             if not char:
                 break
-            event = decode_terminal_key(char, talking=self._talking)
+            event = decode_terminal_key(char, talking=self._talking, dictating=self._dictating)
             if event is None:
                 continue
             self._talking = event.kind is ShortcutKind.PTT_DOWN
+            self._dictating = event.kind is ShortcutKind.DICTATE_DOWN
             loop.call_soon_threadsafe(self._queue.put_nowait, event)
 
 
-def decode_terminal_key(char: bytes, *, talking: bool) -> ShortcutEvent | None:
+def decode_terminal_key(
+    char: bytes, *, talking: bool, dictating: bool = False
+) -> ShortcutEvent | None:
     """Map one terminal byte to a shortcut, or None if it is not a bound key."""
     if char in {b" ", b"\r", b"\n"}:
         return ShortcutEvent(ShortcutKind.PTT_UP if talking else ShortcutKind.PTT_DOWN)
+    if char in {b"d", b"D"}:
+        return ShortcutEvent(ShortcutKind.DICTATE_UP if dictating else ShortcutKind.DICTATE_DOWN)
     if char == b"\x1b":
         return ShortcutEvent(ShortcutKind.STOP)
     return None

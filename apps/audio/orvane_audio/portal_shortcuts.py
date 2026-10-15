@@ -25,6 +25,7 @@ from orvane_audio.shortcuts import ShortcutEvent, ShortcutKind
 _log = get_logger(__name__)
 
 PTT_ID: Final = "orvane.ptt"
+DICTATE_ID: Final = "orvane.dictate"
 STOP_ID: Final = "orvane.stop"
 _REQUEST_IFACE: Final = "org.freedesktop.portal.Request"
 _GS_IFACE: Final = "org.freedesktop.portal.GlobalShortcuts"
@@ -49,6 +50,8 @@ def decode_portal_signal(shortcut_id: str, *, activated: bool) -> ShortcutEvent 
     """Map a portal shortcut id and activation to a client event, or None if unknown."""
     if shortcut_id == PTT_ID:
         return ShortcutEvent(ShortcutKind.PTT_DOWN if activated else ShortcutKind.PTT_UP)
+    if shortcut_id == DICTATE_ID:
+        return ShortcutEvent(ShortcutKind.DICTATE_DOWN if activated else ShortcutKind.DICTATE_UP)
     if shortcut_id == STOP_ID and activated:
         return ShortcutEvent(ShortcutKind.STOP)
     return None
@@ -170,6 +173,13 @@ class PortalShortcuts:
                 {
                     "description": ("s", "Hold to talk to Orvane"),
                     "preferred_trigger": ("s", "SPACE"),
+                },
+            ),
+            (
+                DICTATE_ID,
+                {
+                    "description": ("s", "Hold to dictate into the focused app"),
+                    "preferred_trigger": ("s", "<Shift>SPACE"),
                 },
             ),
             (

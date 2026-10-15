@@ -58,14 +58,19 @@ class AudioRoute:
         device: The PortAudio device for both streams; None for the defaults.
         environment: Variables to set before opening them, so the device picks the nodes.
         echo_cancelled: Whether the microphone signal has the reply removed.
+        software_aec: Whether the audio client should run the in-process NLMS canceller.
     """
 
     device: str | None
     environment: Mapping[str, str]
     echo_cancelled: bool
+    software_aec: bool = False
 
 
 DEFAULT_ROUTE: Final = AudioRoute(device=None, environment={}, echo_cancelled=False)
+SOFTWARE_AEC_ROUTE: Final = AudioRoute(
+    device=None, environment={}, echo_cancelled=True, software_aec=True
+)
 
 
 async def run_pactl(arguments: Sequence[str]) -> str | None:
@@ -114,10 +119,15 @@ async def echo_cancel_route(pactl: Pactl = run_pactl) -> AsyncIterator[AudioRout
     try:
         route = await _find_route(pactl, own=True) if module is not None else None
         if route is None:
-            _log.warning("audio.no_echo_cancel", advice="use headphones to talk over replies")
-            yield DEFAULT_ROUTE
+            _log.info(
+                "audio.echo_cancel",
+                loaded=False,
+                mode="software",
+                advice="PipeWire unavailable; using in-process NLMS echo cancel",
+            )
+            yield SOFTWARE_AEC_ROUTE
         else:
-            _log.info("audio.echo_cancel", loaded=True)
+            _log.info("audio.echo_cancel", loaded=True, mode="pipewire")
             yield route
     finally:
         if module is not None:

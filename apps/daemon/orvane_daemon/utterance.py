@@ -21,6 +21,7 @@ from orvane.glassbox.errors import ConfirmationRequiredError
 from orvane.reflex.intent_tools import invocation_for
 from orvane.reflex.matcher import Unmatched
 from orvane.voice.latency import Stage, StageMarker
+from orvane.voice.macros import match_macro
 from orvane.voice.sentences import split_sentences
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.planner import PlannerDeps, PlannerResult, stream_plan_utterance
@@ -103,6 +104,17 @@ async def stream_utterance(
     yielded from text deltas stay as spoken).
     """
     services.gateway.session = services.session
+    macro = match_macro(text, services.macros)
+    if macro is not None:
+        _mark(marker, Stage.ROUTED)
+        for step in macro.steps:
+            async for item in stream_utterance(services, step, principal=principal, marker=marker):
+                yield item
+        finished = Replied(text=f"Finished {macro.id}.")
+        for sentence in split_sentences(finished.text):
+            yield sentence
+        yield finished
+        return
     match = services.reflex.match(text)
     _mark(marker, Stage.ROUTED)
     if isinstance(match, Unmatched):

@@ -121,14 +121,19 @@ class OfflineSpeechToText:
         return " ".join(text.split())
 
     def _decode(self, pcm: bytes) -> str:
-        samples = array.array("h")
-        samples.frombytes(pcm)
-        if sys.byteorder == "big":
-            samples.byteswap()
-        floats = [sample / _FULL_SCALE for sample in samples]
+        floats = pcm_to_floats(pcm)
         failure: str | None = None
         try:
             return self._recognizer.recognize(floats, SAMPLE_RATE)
         except (RuntimeError, ValueError) as err:
             failure = type(err).__name__
         raise SpeechEngineError(f"speech to text failed ({failure})")
+
+
+def pcm_to_floats(pcm: bytes) -> list[float]:
+    """Convert wire s16le PCM to mono floats in about -1.0 to 1.0."""
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return [sample / _FULL_SCALE for sample in samples]

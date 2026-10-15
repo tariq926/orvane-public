@@ -59,6 +59,7 @@ from orvane.voice.protocol import (
     encode_frame,
 )
 from orvane.voice.state import Effect, Transition, VoiceInput, VoiceState, step
+from orvane.voice.streaming_stt import OnlineEngine, StreamingPartialSession
 from orvane.voice.transport import read_frame, write_frame
 
 MAX_TURN_AUDIO_BYTES: Final = 60 * BYTES_PER_SECOND
@@ -77,6 +78,8 @@ class VoiceEngines:
     tts: TextToSpeech
     responder: TurnResponder
     recorder: TurnRecorder
+    streaming: OnlineEngine | None = None
+    """When set, live partials feed this online recognizer instead of re-transcribing."""
 
 
 @final
@@ -192,9 +195,18 @@ class VoiceSession:
             if self._turn == turn and self._state is VoiceState.LISTENING:
                 await write_frame(writer, encode_frame(TranscriptPartial(turn=turn, text=text)))
 
+        feeder = (
+            StreamingPartialSession(self._engines.streaming)
+            if self._engines.streaming is not None
+            else None
+        )
         self._partials = asyncio.create_task(
             stream_partials(
-                self._audio, self._transcribe, send, interval_s=self._partial_interval_s
+                self._audio,
+                self._transcribe,
+                send,
+                interval_s=self._partial_interval_s,
+                feeder=feeder,
             )
         )
 

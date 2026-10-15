@@ -35,12 +35,14 @@ from orvane.voice.errors import (
     VoiceError,
 )
 from orvane.voice.transport import close_connection, connect_to_daemon, voice_directory
+from orvane_audio.aec_devices import AecMicrophone, AecSpeaker
 from orvane_audio.client import AudioClient, AudioDevices
 from orvane_audio.devices import SoundDeviceMicrophone, SoundDevicePlayer
 from orvane_audio.display import ConsoleWriter, TerminalDisplay
 from orvane_audio.echo_cancel import echo_cancel_route
 from orvane_audio.endpoint import endpoint_config
 from orvane_audio.shortcuts import MicMode, mic_mode, open_shortcuts
+from orvane_audio.software_aec import SoftwareEchoCanceller
 from orvane_audio.vad import SILERO_MODEL_ID, SileroVad
 from orvane_daemon.stack import default_data_dir
 
@@ -135,7 +137,14 @@ async def run(
                 SoundDeviceMicrophone(device=route.device) as microphone,
                 SoundDevicePlayer(device=route.device) as speaker,
             ):
-                yield AudioDevices(microphone, speaker)
+                if route.software_aec:
+                    canceller = SoftwareEchoCanceller()
+                    yield AudioDevices(
+                        AecMicrophone(microphone, canceller),
+                        AecSpeaker(speaker, canceller),
+                    )
+                else:
+                    yield AudioDevices(microphone, speaker)
 
         mode = mic_mode(dict(environ))
         async with open_shortcuts(stdin=sys.stdin) as shortcuts:

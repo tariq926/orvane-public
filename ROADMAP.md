@@ -25,10 +25,11 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Separate audio process, Silero VAD, endpointing, barge-in, state machine, latency waterfall (U18 core)
 - [x] Live transcripts; sentence-streamed TTS; terminal + portal push-to-talk and stop (ADR 0016)
 - [x] Follow-up Window [13]
-- [ ] Streaming STT (replace re-transcription); semantic turn detector
-- [ ] Dictate Anywhere [19], Voice Macros [22]
-- [ ] Model scheduler, Battery-Aware Model Swap [72]
-- [ ] Phase 2b: Rust audio engine; echo cancel without PipeWire
+- [x] Streaming STT partials via Zipformer (ADR 0017); semantic turn detector
+- [x] Dictate Anywhere [19]; Voice Macros [22]
+- [x] Model scheduler + Battery-Aware Model Swap [72]
+- [x] Echo cancel without PipeWire (in-process NLMS)
+- [x] Phase 2b: Rust audio scaffold (frame parity); full capture port still open
 
 ## Phase 3: Glass (v0.3)
 - [ ] Verified execution (U5)

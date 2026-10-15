@@ -30,6 +30,9 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Final, Protocol, final
 
+from orvane.action.errors import ExecutionError
+from orvane.action.typing import DesktopTextTyper, TextTyper
+from orvane.common.log import get_logger
 from orvane.voice.errors import ConnectionClosedError
 from orvane.voice.protocol import (
     MAX_PCM_BYTES,
@@ -49,9 +52,12 @@ from orvane.voice.protocol import (
     encode_frame,
 )
 from orvane.voice.transport import read_frame, write_frame
+from orvane.voice.turn_detector import score_transcript
 from orvane_audio.endpoint import EndpointConfig, Endpointer, TurnEnded, TurnStarted
 from orvane_audio.shortcuts import MicMode, ShortcutEvent, ShortcutKind, ShortcutSource
 from orvane_audio.vad import SpeechDetector
+
+_log = get_logger(__name__)
 
 FOLLOW_UP_S: Final = 30.0
 """Seconds of open listening after a reply, without needing the talk key (ADR 0016)."""
@@ -118,7 +124,7 @@ class AudioDevices:
 class AudioClient:
     """Serves voice connections one at a time; turn numbers keep rising across them."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         detector: SpeechDetector,
         *,
@@ -126,6 +132,7 @@ class AudioClient:
         display: Display,
         mode: MicMode = MicMode.PTT,
         shortcuts: ShortcutSource | None = None,
+        typer: TextTyper | None = None,
     ) -> None:
         """Bind the detector; nothing runs until `serve`.
 
@@ -135,12 +142,14 @@ class AudioClient:
             display: Shows the transcripts and replies the daemon sends.
             mode: Push-to-talk (default) or always-open voice activity.
             shortcuts: Talk and stop keys; required for push-to-talk to arm turns.
+            typer: Types dictate finals into the focused app; defaults to desktop typer.
         """
         self._detector = detector
         self._config = config
         self._display = display
         self._mode = mode
         self._shortcuts = shortcuts
+        self._typer: TextTyper = typer if typer is not None else DesktopTextTyper()
         self._last_turn = 0
         """Never reused, so no message from an earlier connection can match a later turn."""
 
@@ -173,6 +182,7 @@ class AudioClient:
                 self._next_turn,
                 self._mode,
                 self._shortcuts,
+                self._typer,
             ),
         )
         try:
@@ -196,6 +206,7 @@ class _Shared:
     next_turn: Callable[[], int]
     mode: MicMode
     shortcuts: ShortcutSource | None
+    typer: TextTyper
 
 
 @final
@@ -216,6 +227,7 @@ class _Connection:
         self._next_turn = shared.next_turn
         self._mode = shared.mode
         self._shortcuts = shared.shortcuts
+        self._typer = shared.typer
         self._config = shared.config
         self._endpointer = Endpointer(shared.config)
         self._preroll: deque[bytes] = deque(maxlen=shared.config.preroll_frames)
@@ -225,6 +237,8 @@ class _Connection:
         """The turn whose reply is owed, from its end until that reply has played or is cut."""
         self._ptt_held = False
         """Talk key is down (portal) or toggled on (terminal)."""
+        self._dictate = False
+        """Dictate key is down: the next final transcript is typed into the focused app."""
         self._follow_up_until: float | None = None
         """Monotonic deadline while ambient speech may start a turn after a reply."""
         self._finishing: set[asyncio.Task[None]] = set()
@@ -254,9 +268,19 @@ class _Connection:
         match event.kind:
             case ShortcutKind.PTT_DOWN:
                 self._ptt_held = True
+                self._dictate = False
                 if self._turn is None:
                     await self._start_turn()
             case ShortcutKind.PTT_UP:
+                self._ptt_held = False
+                if self._turn is not None:
+                    await self._end_turn(self._turn, TurnEnded(endpoint_us=0))
+            case ShortcutKind.DICTATE_DOWN:
+                self._dictate = True
+                self._ptt_held = True
+                if self._turn is None:
+                    await self._start_turn()
+            case ShortcutKind.DICTATE_UP:
                 self._ptt_held = False
                 if self._turn is not None:
                     await self._end_turn(self._turn, TurnEnded(endpoint_us=0))
@@ -348,22 +372,50 @@ class _Connection:
             header, body = await read_frame(reader)
             message = decode_from_daemon(header, body)
             if isinstance(message, TranscriptPartial):
-                if message.turn in {self._turn, self._reply_turn}:
-                    self._display.partial(message.text)
+                await self._on_partial(message)
                 continue
             if message.turn != self._reply_turn:
                 continue
-            if isinstance(message, TranscriptFinal):
-                self._display.final(message.text)
-            elif isinstance(message, ReplyText):
+            await self._on_reply_message(message)
+
+    async def _on_partial(self, message: TranscriptPartial) -> None:
+        if message.turn not in {self._turn, self._reply_turn}:
+            return
+        self._display.partial(message.text)
+        if message.turn == self._turn:
+            hint = score_transcript(message.text)
+            self._endpointer.set_extra_end_frames(hint.extra_end_frames)
+
+    async def _on_reply_message(
+        self,
+        message: TranscriptFinal | ReplyText | AudioChunk | CancelSpeech | ReplyEnded,
+    ) -> None:
+        if isinstance(message, TranscriptFinal):
+            self._display.final(message.text)
+            if self._dictate and message.text.strip():
+                await self._type_dictation(message.text)
+                self._dictate = False
+            return
+        if isinstance(message, ReplyText):
+            if not self._dictate:
                 self._display.reply(message.text)
-            elif isinstance(message, AudioChunk):
+            return
+        if isinstance(message, AudioChunk):
+            if not self._dictate:
                 self._speaker.play(message.pcm)
-            elif isinstance(message, CancelSpeech):
-                self._speaker.cancel()
-                self._reply_turn = None
-            elif isinstance(message, ReplyEnded):
-                await self._reply_ended(message.turn)
+            return
+        if isinstance(message, CancelSpeech):
+            self._speaker.cancel()
+            self._reply_turn = None
+            return
+        await self._reply_ended(message.turn)
+
+    async def _type_dictation(self, text: str) -> None:
+        """Type `text` into the focused app; the dictate key authorized it (feature 19)."""
+        try:
+            await self._typer.type_text(text)
+        except ExecutionError as err:
+            _log.warning("audio.dictate_failed", reason=type(err).__name__)
 
     async def _reply_ended(self, turn: int) -> None:
         """Report the reply played: now if nothing is queued, else once the queue drains."""

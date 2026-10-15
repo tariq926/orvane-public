@@ -227,7 +227,6 @@ progress, partials stopping with the turn, and no reply text for a cancelled rep
 
 ## Follow-ups
 
-- A streaming recognizer, replacing re-transcription for live transcripts.
-- Semantic turn detector (beyond Silero VAD + endpoint silence).
-- Echo cancellation without PipeWire; voice macros; dictate anywhere; model scheduler.
-- Phase 2b: Rust audio engine.
+- Download `zipformer-en-streaming-int8` for streaming partials (`orvane models download`).
+- Phase 2b: finish Rust capture/playback/VAD/AEC behind the scaffold in `apps/audio_rust/`.
+- Wire `ModelScheduler` keep-alive into the live Ollama client composition (API exists).

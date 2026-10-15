@@ -6,6 +6,7 @@ import pytest
 
 from orvane_audio.errors import PortalShortcutsError
 from orvane_audio.portal_shortcuts import (
+    DICTATE_ID,
     PTT_ID,
     STOP_ID,
     PortalShortcuts,
@@ -34,6 +35,8 @@ def test_request_object_path_strips_colon_and_dots() -> None:
     [
         (PTT_ID, True, ShortcutKind.PTT_DOWN),
         (PTT_ID, False, ShortcutKind.PTT_UP),
+        (DICTATE_ID, True, ShortcutKind.DICTATE_DOWN),
+        (DICTATE_ID, False, ShortcutKind.DICTATE_UP),
         (STOP_ID, True, ShortcutKind.STOP),
     ],
 )

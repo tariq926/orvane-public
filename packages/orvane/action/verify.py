@@ -27,6 +27,11 @@ def verify(tool_id: str, args: Args, result: dict[str, object], *, volume: Volum
     if tool_id == "files.remove_empty_folder":
         _verify_folder_removed(result)
         return
+    if tool_id == "system.type_text":
+        chars = result.get("chars")
+        if not isinstance(chars, int) or chars < 1:
+            raise VerificationError("typed text length was not recorded")
+        return
     if tool_id in ("apps.open", "notes.create"):
         return
 

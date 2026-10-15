@@ -51,6 +51,33 @@ models:
         size: 4972
         format: text
 
+  # Streaming speech to text for live partials (U18, ADR 0017). Zipformer transducer, English,
+  # int8, chunk-16 left-128. Apache-2.0 (k2-fsa / Next-gen Kaldi). Final transcripts still use
+  # Moonshine (ADR 0012); this model only drives partials and semantic endpoint hints.
+  - id: zipformer-en-streaming-int8
+    license: Apache-2.0
+    files:
+      - path: encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+        sha256: 563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1
+        size: 71083163
+        format: onnx
+      - path: decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+        sha256: 98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02
+        size: 1307236
+        format: onnx
+      - path: joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+        sha256: d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297
+        size: 259335
+        format: onnx
+      - path: tokens.txt
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/tokens.txt
+        sha256: 49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb
+        size: 5048
+        format: text
+
   # Voice activity detection (U18). Silero VAD v6.2.3, 16 kHz, run by the audio process on
   # onnxruntime (ADR 0014). MIT (snakers4/silero-vad); pinned to the v6.2.3 release commit.
   - id: silero-vad-v6

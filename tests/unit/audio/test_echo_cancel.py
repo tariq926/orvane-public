@@ -11,12 +11,12 @@ import pytest
 
 from orvane_audio import echo_cancel
 from orvane_audio.echo_cancel import (
-    DEFAULT_ROUTE,
     LOAD_ARGUMENTS,
     PULSE_DEVICE,
     PULSE_SINK_VARIABLE,
     PULSE_SOURCE_VARIABLE,
     SINK_NAME,
+    SOFTWARE_AEC_ROUTE,
     SOURCE_NAME,
     AudioRoute,
     echo_cancel_route,
@@ -194,25 +194,25 @@ async def test_half_a_canceller_is_not_used_so_the_module_is_loaded(
     ],
     ids=["load fails", "load says nothing usable", "non-ascii digit"],
 )
-async def test_when_the_module_cannot_be_loaded_the_defaults_are_used_with_a_warning(
+async def test_when_the_module_cannot_be_loaded_software_aec_is_used(
     pactl: FakePactl, caplog: pytest.LogCaptureFixture
 ) -> None:
     route = await _route(pactl)
 
-    assert route == DEFAULT_ROUTE
-    assert "headphones" in caplog.text
+    assert route == SOFTWARE_AEC_ROUTE
+    assert route.software_aec is True
     assert pactl.unloads == []
 
 
-async def test_a_module_that_loads_without_nodes_is_unloaded_and_the_defaults_used(
+async def test_a_module_that_loads_without_nodes_is_unloaded_and_software_aec_used(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     pactl = FakePactl(load_creates_nodes=False)
 
     route = await _route(pactl)
 
-    assert route == DEFAULT_ROUTE
-    assert "headphones" in caplog.text
+    assert route == SOFTWARE_AEC_ROUTE
+    assert route.software_aec is True
     assert pactl.unloads == [("unload-module", "536870913")]
 
 

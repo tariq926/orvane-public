@@ -29,6 +29,7 @@ PUBLIC_TOOLS: Final = frozenset(
         "system.set_volume",
         "apps.open",
         "notes.create",
+        "system.type_text",
     }
 )
 

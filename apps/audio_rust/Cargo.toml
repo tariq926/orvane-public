@@ -1,0 +1,15 @@
+[package]
+name = "orvane-audio"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Phase 2b scaffold: Rust real-time audio engine speaking the Orvane voice socket protocol"
+publish = false
+
+[dependencies]
+# Concrete crates are added when capture/playback land; this scaffold proves the wire format.
+byteorder = "1.5"
+
+[[bin]]
+name = "orvane-audio-rust"
+path = "src/main.rs"

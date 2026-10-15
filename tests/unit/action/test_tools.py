@@ -6,7 +6,7 @@ import pytest
 
 from orvane.action.builtins import BuiltinTools
 from orvane.action.errors import UndoError
-from orvane.action.registry import ToolRegistry, load_manifests
+from orvane.action.registry import ToolRegistry, build_registry, load_manifests
 from orvane.action.runner import ActionRunner
 from orvane.action.types import ToolInvocation
 from orvane.glassbox.errors import ConfirmationRequiredError, PolicyDeniedError
@@ -97,21 +97,21 @@ def build_gateway(
     folders = FakeFolders()
     volume = FakeVolume()
     builtins = BuiltinTools(folders, FakeFiles(), volume, FakeApps(), FakeNotes(), home=home)
-    manifests = tuple(
-        manifest.model_copy(update={"risk": compensation_risk})
-        if compensation_risk is not None and manifest.id == "files.remove_empty_folder"
-        else manifest
-        for manifest in load_manifests()
-    )
-    handlers = {
-        "files.create_folder": builtins.files_create_folder,
-        "files.remove_empty_folder": builtins.files_remove_empty_folder,
-        "files.move": builtins.files_move,
-        "system.set_volume": builtins.system_set_volume,
-        "apps.open": builtins.apps_open,
-        "notes.create": builtins.notes_create,
-    }
-    registry = ToolRegistry(manifests, handlers)
+
+    class _SilentTyper:
+        async def type_text(self, text: str) -> None:
+            return None
+
+    registry = build_registry(builtins, typer=_SilentTyper())
+    if compensation_risk is not None:
+        manifests = tuple(
+            manifest.model_copy(update={"risk": compensation_risk})
+            if manifest.id == "files.remove_empty_folder"
+            else manifest
+            for manifest in load_manifests()
+        )
+        handlers = {manifest.id: registry.handler(manifest.id) for manifest in manifests}
+        registry = ToolRegistry(manifests, handlers)
     runner = ActionRunner(registry, volume)
     return ActionGateway(
         registry=registry,

@@ -36,10 +36,13 @@ def test_unknown_mic_mode_falls_back_to_ptt(caplog: pytest.LogCaptureFixture) ->
         (b"\n", True, ShortcutKind.PTT_UP),
         (b"\x1b", True, ShortcutKind.STOP),
         (b"\x1b", False, ShortcutKind.STOP),
+        (b"d", False, ShortcutKind.DICTATE_DOWN),
+        (b"D", True, ShortcutKind.DICTATE_UP),
     ],
 )
 def test_terminal_keys(char: bytes, talking: bool, kind: ShortcutKind) -> None:
-    assert decode_terminal_key(char, talking=talking) == ShortcutEvent(kind)
+    dictating = kind is ShortcutKind.DICTATE_UP
+    assert decode_terminal_key(char, talking=talking, dictating=dictating) == ShortcutEvent(kind)
 
 
 def test_terminal_ignores_other_characters() -> None:

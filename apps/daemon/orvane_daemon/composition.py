@@ -18,6 +18,7 @@ from orvane.action.registry import ToolRegistry, build_registry
 from orvane.action.runner import ActionRunner
 from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaHttpClient
+from orvane.common.log import get_logger
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.journal_rebuild import rebuild_undo_journal
 from orvane.glassbox.modes import ModesConfig
@@ -29,7 +30,10 @@ from orvane.kernel.ledger import Ledger
 from orvane.kernel.writer import EventWriter
 from orvane.reflex.matcher import Reflex
 from orvane.reflex.packs import bundled_packs
+from orvane.voice.macros import MacroConfigError, VoiceMacro, load_voice_macros
 from orvane_daemon.cognition_wiring import build_model_client
+
+_log = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +65,7 @@ class DaemonServices:
     model_client: ModelClient | None
     data_dir: Path
     registry: ToolRegistry
+    macros: tuple[VoiceMacro, ...]
 
 
 def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient | None]:
@@ -88,6 +93,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         action_writer=action_writer,
     )
     reflex = Reflex(trusted=bundled_packs(), apps=load_desktop_apps())
+    macros = _load_macros(deps.config_dir / "voice-macros.yaml")
     http: OllamaHttpClient | None
     if deps.model_client is not None:
         model_client: ModelClient | None = deps.model_client
@@ -106,6 +112,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         model_client=model_client,
         data_dir=deps.data_dir,
         registry=registry,
+        macros=macros,
     )
     return services, http
 
@@ -115,3 +122,14 @@ def refresh_undo_journal(services: DaemonServices) -> None:
     services.gateway.replace_journal(
         rebuild_undo_journal(services.ledger, services.session, services.registry)
     )
+
+
+def _load_macros(path: Path) -> tuple[VoiceMacro, ...]:
+    """Load voice macros when present; missing file means none."""
+    if not path.is_file():
+        return ()
+    try:
+        return load_voice_macros(path)
+    except MacroConfigError as err:
+        _log.warning("voice.macros_unavailable", reason=type(err).__name__)
+        return ()

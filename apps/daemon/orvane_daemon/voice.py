@@ -22,6 +22,7 @@ from orvane.voice.ledger import LedgerTurnRecorder
 from orvane.voice.ports import SpeechToText, TextToSpeech
 from orvane.voice.sentences import split_sentences
 from orvane.voice.session import VoiceEngines, VoiceSession
+from orvane.voice.streaming_stt import OnlineEngine
 from orvane.voice.transport import VoiceSocketServer, voice_directory
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.utterance import (
@@ -52,6 +53,7 @@ class SpeechEngines:
 
     stt: SpeechToText
     tts: TextToSpeech
+    streaming: OnlineEngine | None = None
 
 
 @final
@@ -142,6 +144,7 @@ def build_voice(
         tts=speech.tts,
         responder=DaemonTurnResponder(services),
         recorder=recorder,
+        streaming=speech.streaming,
     )
     session = VoiceSession(engines, clock)
     return VoiceFrontEnd(session, VoiceSocketServer(directory, session.serve))
