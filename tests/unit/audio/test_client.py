@@ -31,6 +31,7 @@ from orvane.voice.protocol import (
     ReplyText,
     SpeechEnded,
     SpeechStarted,
+    StopHeard,
     TranscriptFinal,
     TranscriptPartial,
     decode_from_audio,
@@ -40,6 +41,7 @@ from orvane.voice.transport import close_connection, read_frame, write_frame
 from orvane_audio.client import AudioClient, AudioDevices
 from orvane_audio.endpoint import EndpointConfig
 from orvane_audio.errors import AudioDeviceError
+from orvane_audio.shortcuts import MicMode, QueueShortcuts, ShortcutEvent, ShortcutKind
 from orvane_audio.vad import FRAME_US
 
 CONFIG = EndpointConfig(
@@ -118,7 +120,7 @@ class Rig:
 
 def _rig(detector: FakeDetector) -> Rig:
     microphone, speaker, display = FakeMicrophone(), FakeSpeaker(), FakeDisplay()
-    client = AudioClient(detector, config=CONFIG, display=display)
+    client = AudioClient(detector, config=CONFIG, display=display, mode=MicMode.OPEN)
     return Rig(microphone, speaker, detector, display, client)
 
 
@@ -456,3 +458,65 @@ async def test_stopping_mid_detection_waits_for_the_model_before_resetting_it() 
 
     assert serving.cancelled()
     assert detector.calls[-2:] == ["scored", "reset"]
+
+
+async def test_push_to_talk_starts_and_ends_a_turn() -> None:
+    """With PTT, ambient speech is ignored until the talk key is pressed."""
+    keys = QueueShortcuts()
+    detector = FakeDetector()
+    microphone, speaker, display = FakeMicrophone(), FakeSpeaker(), FakeDisplay()
+    client = AudioClient(detector, config=CONFIG, display=display, mode=MicMode.PTT, shortcuts=keys)
+    rig = Rig(microphone, speaker, detector, display, client)
+    daemon, serving = await rig.connect()
+    try:
+        microphone.feed(frame(SPEECH), frame(SPEECH), frame(SPEECH))
+        await rig.settled()
+        await daemon.nothing_more()
+        microphone.feed(*[frame(QUIET)] * CONFIG.preroll_frames)
+        await rig.settled()
+
+        keys.push(ShortcutEvent(ShortcutKind.PTT_DOWN))
+        assert await daemon.receive() == SpeechStarted(turn=1)
+        # Pre-roll of quiet frames is sent with the start.
+        await daemon.receive_turn_audio(CONFIG.preroll_frames)
+        microphone.feed(frame(SPEECH, tag=1), frame(SPEECH, tag=2))
+        assert await daemon.receive_turn_audio(2) == [1, 2]
+
+        keys.push(ShortcutEvent(ShortcutKind.PTT_UP))
+        ended = await daemon.receive()
+        assert isinstance(ended, SpeechEnded)
+        assert ended.turn == 1
+    finally:
+        keys.close()
+        serving.cancel()
+        await asyncio.wait({serving})
+        await rig.aclose()
+
+
+async def test_stop_key_sends_stop_heard_and_silences_the_speaker() -> None:
+    keys = QueueShortcuts()
+    detector = FakeDetector()
+    microphone, speaker, display = FakeMicrophone(), FakeSpeaker(), FakeDisplay()
+    client = AudioClient(detector, config=CONFIG, display=display, mode=MicMode.PTT, shortcuts=keys)
+    rig = Rig(microphone, speaker, detector, display, client)
+    daemon, serving = await rig.connect()
+    try:
+        keys.push(ShortcutEvent(ShortcutKind.PTT_DOWN))
+        microphone.feed(frame(SPEECH, tag=1), frame(SPEECH, tag=2))
+        assert await daemon.receive() == SpeechStarted(turn=1)
+        await daemon.receive_turn_audio(2)
+        keys.push(ShortcutEvent(ShortcutKind.PTT_UP))
+        assert isinstance(await daemon.receive(), SpeechEnded)
+
+        await daemon.send(AudioChunk(turn=1, pcm=REPLY))
+        await asyncio.sleep(0.05)
+        assert speaker.played
+
+        keys.push(ShortcutEvent(ShortcutKind.STOP))
+        assert await daemon.receive() == StopHeard(turn=1)
+        assert speaker.cancels >= 1
+    finally:
+        keys.close()
+        serving.cancel()
+        await asyncio.wait({serving})
+        await rig.aclose()

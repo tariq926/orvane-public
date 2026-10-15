@@ -7,7 +7,8 @@ captured when there is no daemon to hear it. Failures of its own (no model, no d
 failing detector) end it with a nonzero status instead.
 
 While it runs it keeps PipeWire's echo canceller in place, so replies played through the
-speakers do not interrupt themselves, and shows the conversation as text in its terminal.
+speakers do not interrupt themselves, shows the conversation as text in its terminal, and
+listens for push-to-talk and stop keys (ADR 0016).
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from orvane_audio.devices import SoundDeviceMicrophone, SoundDevicePlayer
 from orvane_audio.display import ConsoleWriter, TerminalDisplay
 from orvane_audio.echo_cancel import echo_cancel_route
 from orvane_audio.endpoint import endpoint_config
+from orvane_audio.shortcuts import MicMode, mic_mode, open_shortcuts
 from orvane_audio.vad import SILERO_MODEL_ID, SileroVad
 from orvane_daemon.stack import default_data_dir
 
@@ -135,14 +137,24 @@ async def run(
             ):
                 yield AudioDevices(microphone, speaker)
 
-        with ConsoleWriter(console) as writer:
-            display = TerminalDisplay(writer.write, live=console.isatty(), width=_columns)
-            client = AudioClient(
-                detector,
-                config=endpoint_config(echo_cancelled=route.echo_cancelled),
-                display=display,
-            )
-            await serve_forever(client, directory, open_devices)
+        mode = mic_mode(dict(environ))
+        async with open_shortcuts(stdin=sys.stdin) as shortcuts:
+            if mode is MicMode.PTT and shortcuts is None:
+                _log.warning(
+                    "audio.ptt_without_keys",
+                    advice="falling back to open mic; ambient speech may start turns",
+                )
+                mode = MicMode.OPEN
+            with ConsoleWriter(console) as writer:
+                display = TerminalDisplay(writer.write, live=console.isatty(), width=_columns)
+                client = AudioClient(
+                    detector,
+                    config=endpoint_config(echo_cancelled=route.echo_cancelled),
+                    display=display,
+                    mode=mode,
+                    shortcuts=shortcuts,
+                )
+                await serve_forever(client, directory, open_devices)
 
 
 def _columns() -> int:

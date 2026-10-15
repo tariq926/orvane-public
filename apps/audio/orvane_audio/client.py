@@ -13,6 +13,10 @@ stale (it was already in flight when the user interrupted) and is dropped.
 The daemon also sends text to show (ADR 0015): the live transcript while the user speaks, the
 final transcript, and each reply sentence. Text about any turn but the current ones is stale
 and dropped too.
+
+By default the microphone is push-to-talk (ADR 0016): turns start on the talk key, not on
+ambient voice activity. While a reply is playing, voice activity can still barge in. The stop
+key cuts playback and tells the daemon to cancel the reply and any actions.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from orvane.voice.protocol import (
     ReplyText,
     SpeechEnded,
     SpeechStarted,
+    StopHeard,
     TranscriptFinal,
     TranscriptPartial,
     decode_from_daemon,
@@ -43,6 +48,7 @@ from orvane.voice.protocol import (
 )
 from orvane.voice.transport import read_frame, write_frame
 from orvane_audio.endpoint import EndpointConfig, Endpointer, TurnEnded, TurnStarted
+from orvane_audio.shortcuts import MicMode, ShortcutEvent, ShortcutKind, ShortcutSource
 from orvane_audio.vad import SpeechDetector
 
 
@@ -108,7 +114,13 @@ class AudioClient:
     """Serves voice connections one at a time; turn numbers keep rising across them."""
 
     def __init__(
-        self, detector: SpeechDetector, *, config: EndpointConfig, display: Display
+        self,
+        detector: SpeechDetector,
+        *,
+        config: EndpointConfig,
+        display: Display,
+        mode: MicMode = MicMode.PTT,
+        shortcuts: ShortcutSource | None = None,
     ) -> None:
         """Bind the detector; nothing runs until `serve`.
 
@@ -116,10 +128,14 @@ class AudioClient:
             detector: Scores frames for speech; runs off the event loop.
             config: When speech starts, interrupts and ends a turn.
             display: Shows the transcripts and replies the daemon sends.
+            mode: Push-to-talk (default) or always-open voice activity.
+            shortcuts: Talk and stop keys; required for push-to-talk to arm turns.
         """
         self._detector = detector
         self._config = config
         self._display = display
+        self._mode = mode
+        self._shortcuts = shortcuts
         self._last_turn = 0
         """Never reused, so no message from an earlier connection can match a later turn."""
 
@@ -145,7 +161,14 @@ class AudioClient:
         connection = _Connection(
             writer,
             devices,
-            _Shared(self._detector, self._config, self._display, self._next_turn),
+            _Shared(
+                self._detector,
+                self._config,
+                self._display,
+                self._next_turn,
+                self._mode,
+                self._shortcuts,
+            ),
         )
         try:
             await connection.run(reader)
@@ -166,6 +189,8 @@ class _Shared:
     config: EndpointConfig
     display: Display
     next_turn: Callable[[], int]
+    mode: MicMode
+    shortcuts: ShortcutSource | None
 
 
 @final
@@ -184,38 +209,84 @@ class _Connection:
         self._display = shared.display
         self._detector = shared.detector
         self._next_turn = shared.next_turn
+        self._mode = shared.mode
+        self._shortcuts = shared.shortcuts
+        self._config = shared.config
         self._endpointer = Endpointer(shared.config)
         self._preroll: deque[bytes] = deque(maxlen=shared.config.preroll_frames)
         self._turn: int | None = None
         """The turn being spoken, while the endpointer is in one."""
         self._reply_turn: int | None = None
         """The turn whose reply is owed, from its end until that reply has played or is cut."""
+        self._ptt_held = False
+        """Talk key is down (portal) or toggled on (terminal)."""
         self._finishing: set[asyncio.Task[None]] = set()
         self._outbox = asyncio.Lock()
 
     async def run(self, reader: asyncio.StreamReader) -> None:
         listen = asyncio.create_task(self._listen())
         follow = asyncio.create_task(self._follow(reader))
+        keys = asyncio.create_task(self._watch_keys())
         try:
-            done, _ = await asyncio.wait({listen, follow}, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(
+                {listen, follow, keys}, return_when=asyncio.FIRST_COMPLETED
+            )
         finally:
-            await _cancel({listen, follow, *self._finishing})
+            await _cancel({listen, follow, keys, *self._finishing})
         for task in done:
             task.result()
+
+    async def _watch_keys(self) -> None:
+        if self._shortcuts is None:
+            await asyncio.Event().wait()
+            return
+        async for event in self._shortcuts.events():
+            await self._on_shortcut(event)
+
+    async def _on_shortcut(self, event: ShortcutEvent) -> None:
+        match event.kind:
+            case ShortcutKind.PTT_DOWN:
+                self._ptt_held = True
+                if self._turn is None:
+                    await self._start_turn()
+            case ShortcutKind.PTT_UP:
+                self._ptt_held = False
+                if self._turn is not None:
+                    await self._end_turn(self._turn, TurnEnded(endpoint_us=0))
+            case ShortcutKind.STOP:
+                await self._stop()
+
+    async def _stop(self) -> None:
+        """Cut playback and tell the daemon; recognised without any model (ADR 0016)."""
+        self._speaker.cancel()
+        self._ptt_held = False
+        turn = (
+            self._turn
+            if self._turn is not None
+            else (self._reply_turn if self._reply_turn is not None else 0)
+        )
+        self._turn = None
+        self._reply_turn = None
+        self._endpointer.reset()
+        await self._send(StopHeard(turn=turn))
 
     async def _listen(self) -> None:
         async for frame in self._microphone.frames():
             probability = await self._score(frame)
-            event = self._endpointer.push(probability, playing=self._speaker.playing)
-            if isinstance(event, TurnStarted):
-                self._preroll.append(frame)
-                await self._start_turn()
-            elif self._turn is not None:
+            playing = self._speaker.playing
+            event = self._endpointer.push(probability, playing=playing)
+            if self._turn is not None:
                 await self._send(AudioChunk(turn=self._turn, pcm=frame))
-                if isinstance(event, TurnEnded):
+                if self._mode is MicMode.OPEN and isinstance(event, TurnEnded):
                     await self._end_turn(self._turn, event)
-            else:
-                self._preroll.append(frame)
+                continue
+            self._preroll.append(frame)
+            if not isinstance(event, TurnStarted):
+                continue
+            # Push-to-talk: ambient speech starts a turn only to barge in over a reply.
+            if self._mode is MicMode.PTT and not playing:
+                continue
+            await self._start_turn()
 
     async def _score(self, frame: bytes) -> float:
         """Score `frame` off the loop; if cancelled, wait for the model call to finish first.
@@ -249,6 +320,7 @@ class _Connection:
     async def _end_turn(self, turn: int, ended: TurnEnded) -> None:
         self._turn = None
         self._reply_turn = turn
+        self._endpointer.reset()
         await self._send(SpeechEnded(turn=turn, endpoint_us=ended.endpoint_us))
 
     async def _follow(self, reader: asyncio.StreamReader) -> None:

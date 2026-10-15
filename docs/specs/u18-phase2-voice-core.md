@@ -1,7 +1,7 @@
 # U18 Phase 2: Voice core (protocol, socket, state machine, latency waterfall)
 
 **Phase:** P2 Voice · **Upgrades:** U18 (subset) · **Blueprint:** sections 5.2, 9.1, 9.3 ·
-**ADRs:** [0009](../adr/0009-voice-socket.md), [0010](../adr/0010-voice-turn-events.md), [0011](../adr/0011-model-supply-chain.md), [0012](../adr/0012-speech-to-text-engine.md), [0013](../adr/0013-text-to-speech-worker.md), [0014](../adr/0014-audio-process.md), [0015](../adr/0015-live-transcripts.md)
+**ADRs:** [0009](../adr/0009-voice-socket.md), [0010](../adr/0010-voice-turn-events.md), [0011](../adr/0011-model-supply-chain.md), [0012](../adr/0012-speech-to-text-engine.md), [0013](../adr/0013-text-to-speech-worker.md), [0014](../adr/0014-audio-process.md), [0015](../adr/0015-live-transcripts.md), [0016](../adr/0016-push-to-talk.md)
 
 ## Behavior
 
@@ -94,6 +94,8 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
     seconds. While a reply is audible a start needs 0.8 for about 300 ms (a barge-in), so the
     reply leaking into the microphone does not interrupt itself; with echo cancellation, 0.6
     for 160 ms.
+  - Push-to-talk (default, ADR 0016): turns start on the talk key, not ambient VAD;
+    Esc / stop sends `stop_heard`. `ORVANE_MIC_MODE=open` restores always-on VAD.
   - `orvane_audio.client.AudioClient` serves one connection: it sends a turn's audio, with
     the 384 ms before the start (pre-roll), and nothing outside turns. A turn that starts
     while a reply is owed cuts playback locally first, then sends `barge_in`; reply audio for
@@ -226,5 +228,6 @@ progress, partials stopping with the turn, and no reply text for a cancelled rep
 - Stream model text into sentences as it is generated, instead of waiting for the whole reply.
 - Audio process: capture and playback, Silero VAD (ONNX), endpointing and barge-in.
 - A streaming recognizer, replacing re-transcription for live transcripts.
-- Push-to-talk through the portal GlobalShortcuts API, echo cancellation without PipeWire, the
-  follow-up window, voice macros, dictate anywhere, and the model scheduler.
+- Portal GlobalShortcuts for system-wide hold-to-talk (terminal Space/Esc ships in ADR 0016);
+  echo cancellation without PipeWire; the follow-up window; voice macros; dictate anywhere;
+  and the model scheduler.

@@ -65,7 +65,7 @@ loaded, so without one the reply leaks from the speakers back into the microphon
   headphones avoid both. Echo cancellation inside the process, for systems without PipeWire, is
   a follow-up.
 - There is no wake word: other people talking nearby start turns too, as on any open
-  microphone. Push-to-talk and the stop key are follow-ups.
+  microphone. Push-to-talk and the stop key: see ADR 0016.
 - "Stop" by voice is not detected here yet; `stop_heard` waits for a stop key (the portal's
   global shortcuts) in a later increment.
 - New core dependencies: onnxruntime (MIT), numpy (BSD-3-Clause) and sounddevice (MIT, through

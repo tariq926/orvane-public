@@ -26,6 +26,7 @@ from orvane.voice.state import Transition, VoiceState
 from orvane.voice.transport import VoiceSocketServer, close_connection, connect_to_daemon
 from orvane_audio.client import AudioClient, AudioDevices
 from orvane_audio.endpoint import EndpointConfig
+from orvane_audio.shortcuts import MicMode
 
 CONFIG = EndpointConfig(
     start_frames=2, end_frames=2, barge_in_frames=3, preroll_frames=4, max_turn_frames=50
@@ -101,7 +102,7 @@ async def rig(runtime_dir: Path) -> AsyncIterator[_Rig]:
     await server.start()
     microphone, speaker = FakeMicrophone(), FakeSpeaker()
     display = FakeDisplay()
-    client = AudioClient(FakeDetector(), config=CONFIG, display=display)
+    client = AudioClient(FakeDetector(), config=CONFIG, display=display, mode=MicMode.OPEN)
     reader, writer = await connect_to_daemon(runtime_dir)
     serving = asyncio.create_task(client.serve(reader, writer, AudioDevices(microphone, speaker)))
     try:
