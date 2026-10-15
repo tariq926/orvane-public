@@ -42,6 +42,9 @@ loaded, so without one the reply leaks from the speakers back into the microphon
 - **The microphone is open only while connected.** The devices are opened for each daemon
   connection and closed when it ends, so nothing is captured, buffered or scored while no
   daemon is listening, and no stale audio is scored when one returns.
+- **Clean shutdown.** Ctrl-C and SIGTERM cancel the process's main coroutine
+  (`orvane.common.shutdown`), so devices are released and the daemon's workers stopped before
+  exit; the daemon uses the same. A second signal exits at once.
 - **Failures are split by who can fix them.** A daemon that is down, restarting or speaking
   garbage is retried with a backoff from 1 to 10 seconds. A missing model, a missing or failing
   device, or a failing detector ends the process with status 1.

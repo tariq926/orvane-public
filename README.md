@@ -33,6 +33,31 @@ make install   # editable install plus pre-commit hooks
 make check     # lint, format, types, tests with coverage, security scan
 ```
 
+### Trying voice (Linux)
+
+```bash
+sudo apt install libportaudio2      # the microphone and speaker library
+orvane models download moonshine-base-en-int8 piper-en-us-ljspeech-medium silero-vad-v6
+orvane-daemon                       # terminal 1: wait about 5 s for voice to load
+orvane-audio                        # terminal 2: the microphone opens once connected
+```
+
+Wear headphones, say "What time is it?" and pause; the reply is spoken back. Talk over a
+reply to interrupt it. Ctrl-C stops either process cleanly.
+
+Without headphones the speakers leak into the microphone, so interrupting needs louder,
+longer speech. PipeWire's echo canceller removes the leak; Orvane uses it when it exists
+(ADR 0014). Load it, then restart `orvane-audio`; unload it with `pactl unload-module` and
+the number the first command prints:
+
+```bash
+pactl load-module module-echo-cancel aec_method=webrtc \
+  source_name=echo-cancel-source sink_name=echo-cancel-sink
+```
+
+Tests that need the downloaded models: `pytest -m real_models` (with `ORVANE_DATA` set if
+the models are not in `~/.local/share/orvane`).
+
 - Design: [docs/blueprint.md](docs/blueprint.md)
 - Process and phases: [docs/sdlc.md](docs/sdlc.md)
 - Rules for every change, human or AI: [AGENTS.md](AGENTS.md)

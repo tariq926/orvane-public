@@ -14,6 +14,7 @@ import keyring
 from orvane.common.clock import SystemMonotonicClock
 from orvane.common.log import get_logger
 from orvane.common.loopback import LoopbackServer
+from orvane.common.shutdown import run_until_signalled
 from orvane.kernel.bus import EventBus
 from orvane.kernel.keychain import KeyringMasterKeySource, MasterKeySource
 from orvane_daemon.api import DaemonApi
@@ -85,10 +86,10 @@ def _report_voice_failure(task: asyncio.Task[None]) -> None:
 
 
 def main() -> None:
-    """CLI entry for `orvane-daemon`."""
+    """CLI entry for `orvane-daemon`; Ctrl-C or SIGTERM shuts it down cleanly."""
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
     token = load_or_create_client_token(keyring)
-    asyncio.run(
+    run_until_signalled(
         run(
             DaemonPaths(
                 config_dir=config_dir,

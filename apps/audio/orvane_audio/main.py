@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Final, NoReturn
 
 from orvane.common.log import get_logger
+from orvane.common.shutdown import run_until_signalled
 from orvane.models.errors import ModelSupplyError
 from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
 from orvane.models.store import MODELS_DIRNAME, ModelStore
@@ -131,10 +132,12 @@ def _load_detector(config_dir: Path, data_dir: Path) -> SileroVad:
 
 
 def main() -> None:
-    """CLI entry for `orvane-audio`."""
+    """CLI entry for `orvane-audio`; Ctrl-C or SIGTERM shuts it down cleanly."""
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
     try:
-        asyncio.run(run(config_dir=config_dir, data_dir=default_data_dir(), environ=os.environ))
+        run_until_signalled(
+            run(config_dir=config_dir, data_dir=default_data_dir(), environ=os.environ)
+        )
     except (VoiceError, ModelSupplyError) as err:
         _log.error("audio.failed", reason=type(err).__name__)
         sys.exit(EXIT_FAILED)
