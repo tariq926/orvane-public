@@ -5,15 +5,26 @@ from pathlib import Path
 import pytest
 
 from orvane.action.builtins import BuiltinTools
+from orvane.action.errors import UndoError
 from orvane.action.registry import ToolRegistry, load_manifests
 from orvane.action.runner import ActionRunner
 from orvane.action.types import ToolInvocation
-from orvane.glassbox.errors import PolicyDeniedError
+from orvane.glassbox.errors import ConfirmationRequiredError, PolicyDeniedError
 from orvane.glassbox.gateway import ActionGateway, ActionJournal
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
 from orvane.glassbox.tokens import TokenStore
 from orvane.kernel.risk import Reversibility, RiskTier
+
+PHASE1_MODE = ModeDefinition(
+    allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL)
+)
+CONFIRMING_MODE = ModeDefinition(
+    allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL, RiskTier.DESTRUCTIVE),
+    confirm_tiers=(RiskTier.IMPACTFUL, RiskTier.DESTRUCTIVE),
+)
+UNDO = ToolInvocation("__undo__", {})
+CREATE = ToolInvocation("files.create_folder", {"path": "Orvane Test"})
 
 
 class FakeFolders:
@@ -76,13 +87,22 @@ class FakeNotes:
         return Path(f"/notes/{title}.md")
 
 
-@pytest.fixture
-def gateway(tmp_path: Path) -> ActionGateway:
-    home = tmp_path
+def build_gateway(
+    home: Path,
+    *,
+    mode: ModeDefinition = PHASE1_MODE,
+    compensation_risk: RiskTier | None = None,
+) -> ActionGateway:
+    """The Phase 1 tools behind a gateway; `compensation_risk` re-tiers the folder undo tool."""
     folders = FakeFolders()
     volume = FakeVolume()
     builtins = BuiltinTools(folders, FakeFiles(), volume, FakeApps(), FakeNotes(), home=home)
-    manifests = load_manifests()
+    manifests = tuple(
+        manifest.model_copy(update={"risk": compensation_risk})
+        if compensation_risk is not None and manifest.id == "files.remove_empty_folder"
+        else manifest
+        for manifest in load_manifests()
+    )
     handlers = {
         "files.create_folder": builtins.files_create_folder,
         "files.remove_empty_folder": builtins.files_remove_empty_folder,
@@ -93,7 +113,6 @@ def gateway(tmp_path: Path) -> ActionGateway:
     }
     registry = ToolRegistry(manifests, handlers)
     runner = ActionRunner(registry, volume)
-    mode = ModeDefinition(allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL))
     return ActionGateway(
         registry=registry,
         runner=runner,
@@ -102,6 +121,11 @@ def gateway(tmp_path: Path) -> ActionGateway:
         mode=mode,
         journal=ActionJournal(),
     )
+
+
+@pytest.fixture
+def gateway(tmp_path: Path) -> ActionGateway:
+    return build_gateway(tmp_path)
 
 
 @pytest.mark.asyncio
@@ -131,3 +155,47 @@ async def test_internal_tools_cannot_be_invoked_directly(gateway: ActionGateway)
             ToolInvocation("files.remove_empty_folder", {"path": "x"}),
             principal="test",
         )
+
+
+# Undo is confirmed by asking for it, except where a tier 3 action would need a second factor
+
+
+@pytest.mark.asyncio
+async def test_asking_to_undo_confirms_an_impactful_compensation(tmp_path: Path) -> None:
+    gateway = build_gateway(tmp_path, mode=CONFIRMING_MODE, compensation_risk=RiskTier.IMPACTFUL)
+    await gateway.execute(CREATE, principal="user:voice")
+
+    await gateway.execute(UNDO, principal="user:voice")
+
+    assert not (tmp_path / "Orvane Test").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_undo_never_runs_a_tier_3_compensation(tmp_path: Path) -> None:
+    gateway = build_gateway(tmp_path, mode=CONFIRMING_MODE, compensation_risk=RiskTier.DESTRUCTIVE)
+    await gateway.execute(CREATE, principal="user:voice")
+
+    with pytest.raises(ConfirmationRequiredError):
+        await gateway.execute(UNDO, principal="user:voice")
+
+    assert (tmp_path / "Orvane Test").is_dir()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_undo_stays_available_until_it_is_confirmed(tmp_path: Path) -> None:
+    gateway = build_gateway(tmp_path, mode=CONFIRMING_MODE, compensation_risk=RiskTier.DESTRUCTIVE)
+    await gateway.execute(CREATE, principal="user:local")
+    with pytest.raises(ConfirmationRequiredError):
+        await gateway.execute(UNDO, principal="user:local")
+
+    await gateway.execute(ToolInvocation("__undo__", {}, confirmed=True), principal="user:local")
+
+    assert not (tmp_path / "Orvane Test").exists()
+    with pytest.raises(UndoError):
+        await gateway.execute(UNDO, principal="user:local")
+
+
+@pytest.mark.asyncio
+async def test_undo_with_nothing_to_undo_is_an_error(gateway: ActionGateway) -> None:
+    with pytest.raises(UndoError):
+        await gateway.execute(UNDO, principal="test")

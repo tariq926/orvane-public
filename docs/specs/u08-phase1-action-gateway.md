@@ -11,6 +11,8 @@ Every native tool invocation goes through `ActionGateway`:
 3. `ActionRunner` consumes the token and runs the handler.
 4. `verify` checks postconditions (Phase 1 subset of U5).
 5. `ActionJournal` remembers R0 undo invocations.
+   Asking to undo confirms a compensation below tier 3; a tier 3 compensation needs explicit
+   confirmation (`ToolInvocation.confirmed`), and a refused undo stays on the stack.
 6. When a Ledger is wired, `EventWriter(actor="user")` appends `action.executed` with encrypted
    payload/undo and structural metadata (`tool`, `risk`, `reversibility`).
 
