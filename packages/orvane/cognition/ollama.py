@@ -34,7 +34,7 @@ from orvane.cognition.messages import (
     ToolName,
     ToolSpec,
 )
-from orvane.cognition.tiers import OllamaSettings, TierSettings
+from orvane.cognition.tiers import KeepAlive, OllamaSettings, TierSettings
 from orvane.kernel.canonical import canonical_json
 
 MAX_LINE_BYTES: Final = 1 << 20
@@ -62,6 +62,7 @@ def chat_body(
     tier: TierSettings,
     request: ChatRequest,
     *,
+    keep_alive: KeepAlive | None = None,
     response_format: Mapping[str, JsonValue] | None = None,
 ) -> dict[str, JsonValue]:
     """Build the wire body of one chat call; this exact value is also what gets recorded.
@@ -70,13 +71,15 @@ def chat_body(
         backend: Runtime settings.
         tier: The tier's model and sampling settings.
         request: The conversation, tools and answer bound.
+        keep_alive: Override for the backend keep-alive (battery-aware scheduler); defaults to
+            `backend.keep_alive`.
         response_format: JSON schema the answer must follow, or `None` for free text.
     """
     body: dict[str, JsonValue] = {
         "model": tier.model,
         "messages": [_wire_message(message) for message in request.messages],
         "stream": True,
-        "keep_alive": backend.keep_alive,
+        "keep_alive": keep_alive if keep_alive is not None else backend.keep_alive,
         "options": {
             "temperature": tier.temperature,
             "num_ctx": tier.num_ctx,

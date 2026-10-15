@@ -7,6 +7,7 @@ from pathlib import Path
 from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaBackend, OllamaHttpClient
 from orvane.cognition.runtime_owner import runtime_owner_guard
+from orvane.cognition.scheduler import ModelScheduler, SysfsPowerProbe
 from orvane.cognition.tiers import DisabledTier, Tier, load_models_config
 from orvane.common.clock import SystemMonotonicClock
 from orvane.kernel.bus import EventBus
@@ -32,10 +33,12 @@ def build_model_client(
     guard = runtime_owner_guard(config.backend)
     http = OllamaHttpClient(config.backend, guard=guard)
     backend = OllamaBackend(http)
+    scheduler = ModelScheduler(config, SysfsPowerProbe())
     client = ModelClient(
         config=config,
         backend=backend,
         clock=SystemMonotonicClock(),
         writers=writers,
+        scheduler=scheduler,
     )
     return client, http

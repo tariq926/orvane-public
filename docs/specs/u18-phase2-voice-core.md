@@ -228,5 +228,5 @@ progress, partials stopping with the turn, and no reply text for a cancelled rep
 ## Follow-ups
 
 - Download `zipformer-en-streaming-int8` for streaming partials (`orvane models download`).
-- Phase 2b: finish Rust capture/playback/VAD/AEC behind the scaffold in `apps/audio_rust/`.
-- Wire `ModelScheduler` keep-alive into the live Ollama client composition (API exists).
+- Phase 2b: port portal GlobalShortcuts and terminal Space/Esc/d HUD into `orvane-audio-rust`
+  (capture/VAD/AEC/socket already ship in `apps/audio_rust`).
