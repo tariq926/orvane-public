@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from fakes import StaticMasterKeySource
 from fakes.scripted_backend import STOP, ScriptedBackend, scripted_model_client
 from orvane.cognition.backend import StreamChunk
 from orvane.kernel.bus import EventBus
@@ -45,7 +46,7 @@ def open_daemon_services(root: Path, *model: StreamChunk) -> DaemonUnderTest:
     data_dir.mkdir()
     applications = root / "applications"
     applications.mkdir()
-    ledger = open_ledger(data_dir=data_dir)
+    ledger = open_ledger(data_dir=data_dir, master_keys=StaticMasterKeySource())
     deps = ServiceDeps(
         config_dir=CONFIG_DIR,
         home=home,

@@ -7,12 +7,10 @@ import secrets
 from pathlib import Path
 from typing import Final
 
-import keyring
-
 from orvane.action.ledger import ACTION_EVENT_SPECS
 from orvane.common.clock import SystemClock
 from orvane.kernel.events import SessionId
-from orvane.kernel.keychain import KeyringMasterKeySource
+from orvane.kernel.keychain import MasterKeySource
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.registry import EventRegistry
 from orvane.voice.ledger import VOICE_EVENT_SPECS
@@ -32,12 +30,18 @@ def new_session_id() -> SessionId:
     return SessionId(f"ses_{secrets.token_hex(8)}")
 
 
-def open_ledger(*, data_dir: Path) -> Ledger:
-    """Open the Ledger with action and voice event types registered."""
+def open_ledger(*, data_dir: Path, master_keys: MasterKeySource) -> Ledger:
+    """Open the Ledger with action and voice event types registered.
+
+    Args:
+        data_dir: Holds `ledger.db`.
+        master_keys: The OS keychain in the daemon; an in-memory key in tests, so they never
+            write to the real keychain.
+    """
     registry = EventRegistry((*ACTION_EVENT_SPECS, *VOICE_EVENT_SPECS))
     return Ledger(
         data_dir / "ledger.db",
-        master_keys=KeyringMasterKeySource(keyring),
+        master_keys=master_keys,
         clock=SystemClock(),
         registry=registry,
     )

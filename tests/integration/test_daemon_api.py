@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fakes import StaticMasterKeySource
 from fakes.scripted_backend import STOP, ScriptedBackend, scripted_model_client
 
 from orvane.cognition.backend import StreamChunk
@@ -31,7 +32,7 @@ async def daemon_url(tmp_path: Path) -> str:
     home.mkdir()
     applications = tmp_path / "applications"
     applications.mkdir()
-    ledger = open_ledger(data_dir=data_dir)
+    ledger = open_ledger(data_dir=data_dir, master_keys=StaticMasterKeySource())
     bus = EventBus(ledger)
     session = new_session_id()
     backend = ScriptedBackend(StreamChunk("Hello from the reasoner."), STOP)
@@ -106,7 +107,7 @@ async def test_reasoner_tool_call_create_folder(tmp_path: Path) -> None:
     home.mkdir()
     applications = tmp_path / "applications2"
     applications.mkdir()
-    ledger = open_ledger(data_dir=data_dir)
+    ledger = open_ledger(data_dir=data_dir, master_keys=StaticMasterKeySource())
     bus = EventBus(ledger)
     session = SessionId("ses_tool_demo")
     call = ToolCall(name="files.create_folder", arguments={"path": "Orvane Demo"})

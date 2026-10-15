@@ -13,6 +13,7 @@ import keyring
 from orvane.common.clock import SystemMonotonicClock
 from orvane.common.loopback import LoopbackServer
 from orvane.kernel.bus import EventBus
+from orvane.kernel.keychain import KeyringMasterKeySource, MasterKeySource
 from orvane_daemon.api import DaemonApi
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import ServiceDeps, build_services
@@ -34,9 +35,9 @@ class DaemonPaths:
     data_dir: Path
 
 
-async def run(paths: DaemonPaths, *, token: str) -> None:
+async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -> None:
     """Build services, start voice when its models are installed, and serve the API."""
-    ledger = open_ledger(data_dir=paths.data_dir)
+    ledger = open_ledger(data_dir=paths.data_dir, master_keys=master_keys)
     bus = EventBus(ledger)
     session = new_session_id()
     deps = ServiceDeps(
@@ -83,6 +84,7 @@ def main() -> None:
                 data_dir=default_data_dir(),
             ),
             token=token,
+            master_keys=KeyringMasterKeySource(keyring),
         )
     )
 
