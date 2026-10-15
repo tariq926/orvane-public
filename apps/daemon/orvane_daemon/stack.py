@@ -15,6 +15,7 @@ from orvane.kernel.events import SessionId
 from orvane.kernel.keychain import KeyringMasterKeySource
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.registry import EventRegistry
+from orvane.voice.ledger import VOICE_EVENT_SPECS
 
 DEFAULT_DATA_DIR: Final = Path("~/.local/share/orvane")
 
@@ -32,8 +33,8 @@ def new_session_id() -> SessionId:
 
 
 def open_ledger(*, data_dir: Path) -> Ledger:
-    """Open the Ledger with action event types registered."""
-    registry = EventRegistry(ACTION_EVENT_SPECS)
+    """Open the Ledger with action and voice event types registered."""
+    registry = EventRegistry((*ACTION_EVENT_SPECS, *VOICE_EVENT_SPECS))
     return Ledger(
         data_dir / "ledger.db",
         master_keys=KeyringMasterKeySource(keyring),

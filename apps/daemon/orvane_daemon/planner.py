@@ -15,6 +15,7 @@ from orvane.cognition.tiers import Tier
 from orvane.glassbox.gateway import ActionGateway
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import SessionId
+from orvane.voice.latency import Stage, StageMarker
 
 PRINCIPAL_DAEMON: Final = "user:daemon-client"
 
@@ -48,6 +49,8 @@ class PlannerDeps:
     registry: ToolRegistry
     session: SessionId
     principal: str = PRINCIPAL_DAEMON
+    marker: StageMarker | None = None
+    """Receives `FIRST_MODEL_TEXT` when the model's first output arrives (voice latency)."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -62,7 +65,11 @@ async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
     )
     context = CallContext(session=deps.session, data_class=DataClass.PERSONAL)
     completion: Completion | None = None
+    marker = deps.marker
     async for event in deps.client.chat(Tier.REASONER, request, context):
+        if marker is not None:
+            marker.mark(Stage.FIRST_MODEL_TEXT)
+            marker = None
         if isinstance(event, Completion):
             completion = event
     if completion is None:

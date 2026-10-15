@@ -53,6 +53,22 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
   - Every turn that reached the end of speech produces a `TurnRecord` (turn, outcome, waterfall)
     with outcome `spoken`, `silent`, `abandoned` or `failed`. Engine failures (`OrvaneError`)
     end the turn as `failed` without dropping the connection; logs name only the error type.
+- `orvane.voice.ledger`: the `voice.turn` event (ADR 0010) and `LedgerTurnRecorder`, which
+  appends each `TurnRecord` to the daemon's current session under the `user` actor. The
+  payload holds only the turn number, outcome and stage timings, encrypted as `personal`.
+- Daemon wiring (`orvane_daemon.utterance`, `orvane_daemon.voice`):
+  - `handle_utterance` is the one path for an utterance, typed or spoken: reflex, then the
+    planner, policy, capability token, action and Ledger. `/v1/utterance` and voice both call
+    it; the HTTP responses are unchanged. It marks `routed` after the reflex decision, and the
+    planner marks `first_model_text` when the model's first output arrives.
+  - `DaemonTurnResponder` answers transcripts through it as principal `user:voice` and turns
+    the outcome into short speech: the reply itself, "Done.", a no-match apology, or a
+    refusal. Error details are never spoken. A confirmation-needing action gets "confirm it
+    on screen"; nothing on the voice path can confirm.
+  - `start_voice` starts the socket in `$XDG_RUNTIME_DIR/orvane` when speech engines are
+    supplied. Without engines, without an absolute runtime directory (there is no `/tmp`
+    fallback), or when the socket path is unsafe, voice stays off and `voice.disabled` is
+    logged with the reason. The daemon stops the server and the session on shutdown.
 
 ## Safety
 
@@ -83,12 +99,23 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
   warnings as errors (no leaked sockets or tasks).
 - Transport shutdown: a connection accepted just before `stop` is closed and awaited; CPython
   otherwise leaks it (see the comment in `VoiceSocketServer.stop`).
+- Ledger event: golden records, malformed and out-of-order stages, metadata and foreign actors
+  refused, recorder session tracking, and a round trip through a real encrypted Ledger.
+
+`tests/integration/test_daemon_voice.py`, real daemon services, socket and Ledger with fake
+speech engines:
+
+- A reflex turn (the time) and a model turn that creates a folder are spoken and recorded as
+  `voice.turn` events with the expected stages.
+- Invariant 8: in dev mode, where `files.move` (tier 2) needs a confirmation, a spoken request
+  is refused with "confirm it on screen" and nothing moves; the same move succeeds once
+  confirmed outside voice.
+- Voice stays off without engines, without a runtime directory, and when a file occupies the
+  socket path, which it leaves untouched.
 
 ## Follow-ups
 
-- Daemon wiring: a `TurnResponder` over the existing utterance path (reflex, planner, policy,
-  gateway), a `TurnRecorder` that appends each `TurnRecord` to the Ledger (new event type,
-  ADR needed), and starting `VoiceSocketServer` with the session in `orvane-daemon`.
+- Speech engines for the daemon (`SpeechEngines`): until they exist, voice stays off.
 - Stream model text into sentences as it is generated, instead of waiting for the whole reply.
 - Audio process: capture and playback, Silero VAD (ONNX), streaming STT, sentence TTS. Library
   and model-format choices need licence review before they are added.

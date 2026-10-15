@@ -1,0 +1,143 @@
+"""The shared utterance path: reflex, planner, policy and gateway, typed or spoken."""
+
+from __future__ import annotations
+
+import pytest
+from fakes.daemon import OpenDaemon
+
+from orvane.cognition.backend import StreamChunk
+from orvane.cognition.messages import ToolCall
+from orvane.voice.latency import Stage
+from orvane_daemon.utterance import (
+    Acted,
+    Denied,
+    NoMatch,
+    Replied,
+    UtteranceOutcome,
+    handle_utterance,
+    outcome_body,
+)
+
+PRINCIPAL = "user:test"
+
+
+class _Marks:
+    """Records the stages an utterance marks."""
+
+    def __init__(self) -> None:
+        self.stages: list[Stage] = []
+
+    def mark(self, stage: Stage) -> None:
+        self.stages.append(stage)
+
+
+def _create_folder(name: str) -> StreamChunk:
+    return StreamChunk("", (ToolCall(name="files.create_folder", arguments={"path": name}),))
+
+
+async def test_a_reflex_reply_is_routed_without_the_model(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon(StreamChunk("the model must not be asked"))
+    marks = _Marks()
+
+    outcome = await handle_utterance(
+        daemon.services, "what time is it", principal=PRINCIPAL, marker=marks
+    )
+
+    assert isinstance(outcome, Replied)
+    assert outcome.text.startswith("It is ")
+    assert marks.stages == [Stage.ROUTED]
+
+
+async def test_a_model_action_is_executed_and_timed(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon(_create_folder("Plans"))
+    marks = _Marks()
+
+    outcome = await handle_utterance(
+        daemon.services, "make a folder called Plans", principal=PRINCIPAL, marker=marks
+    )
+
+    assert isinstance(outcome, Acted)
+    assert outcome.tool == "files.create_folder"
+    assert (daemon.home / "Plans").is_dir()
+    assert marks.stages == [Stage.ROUTED, Stage.FIRST_MODEL_TEXT]
+
+
+async def test_a_reflex_tool_runs_through_the_gateway(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon(_create_folder("Plans"))
+    await handle_utterance(daemon.services, "make a folder called Plans", principal=PRINCIPAL)
+
+    outcome = await handle_utterance(daemon.services, "undo", principal=PRINCIPAL)
+
+    assert isinstance(outcome, Acted)
+    assert not (daemon.home / "Plans").exists()
+
+
+async def test_a_refused_reflex_tool_is_denied_by_error_type(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon()
+
+    outcome = await handle_utterance(daemon.services, "undo", principal=PRINCIPAL)
+
+    assert outcome == Denied("UndoError")
+
+
+async def test_a_tool_above_the_mode_is_denied_without_asking_for_confirmation(
+    open_daemon: OpenDaemon,
+) -> None:
+    move = ToolCall(name="files.move", arguments={"source": "a.txt", "destination": "b.txt"})
+    daemon = open_daemon(StreamChunk("", (move,)))
+    (daemon.home / "a.txt").write_text("a", encoding="utf-8")
+
+    outcome = await handle_utterance(daemon.services, "move a to b", principal=PRINCIPAL)
+
+    assert outcome == Denied("PolicyDeniedError", needs_confirmation=False)
+    assert (daemon.home / "a.txt").is_file()
+
+
+async def test_a_tool_needing_confirmation_says_so(open_daemon: OpenDaemon) -> None:
+    move = ToolCall(name="files.move", arguments={"source": "a.txt", "destination": "b.txt"})
+    daemon = open_daemon(StreamChunk("", (move,)))
+    daemon.services.gateway.mode = daemon.services.modes.get("dev")
+    (daemon.home / "a.txt").write_text("a", encoding="utf-8")
+
+    outcome = await handle_utterance(daemon.services, "move a to b", principal=PRINCIPAL)
+
+    assert outcome == Denied("ConfirmationRequiredError", needs_confirmation=True)
+    assert (daemon.home / "a.txt").is_file()
+
+
+async def test_without_a_model_an_unknown_utterance_is_no_match(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon()
+    daemon.services.model_client = None
+
+    outcome = await handle_utterance(daemon.services, "write me a poem", principal=PRINCIPAL)
+
+    assert isinstance(outcome, NoMatch)
+
+
+async def test_a_model_with_nothing_to_say_is_no_match(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon(StreamChunk("   "))
+
+    outcome = await handle_utterance(daemon.services, "write me a poem", principal=PRINCIPAL)
+
+    assert isinstance(outcome, NoMatch)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "body"),
+    [
+        (Replied("hi"), {"kind": "reply", "text": "hi"}),
+        (
+            Acted(tool="files.create_folder", result={"path": "x"}),
+            {"kind": "action", "tool": "files.create_folder", "result": {"path": "x"}},
+        ),
+        (NoMatch("no_intent"), {"kind": "no_match", "reason": "no_intent"}),
+        (
+            Denied("ConfirmationRequiredError", needs_confirmation=True),
+            {"kind": "denied", "reason": "ConfirmationRequiredError"},
+        ),
+    ],
+)
+def test_outcomes_keep_the_http_response_shape(
+    outcome: UtteranceOutcome, body: dict[str, object]
+) -> None:
+    assert outcome_body(outcome) == body

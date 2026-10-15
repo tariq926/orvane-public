@@ -1,0 +1,32 @@
+[
+  {
+    "session": "ses_1",
+    "actor": "user",
+    "data_class": "personal",
+    "payload": {
+      "turn": 7,
+      "outcome": "spoken",
+      "stages": [
+        {"stage": "turn_ended", "elapsed_us": 180000},
+        {"stage": "transcribed", "elapsed_us": 140000},
+        {"stage": "routed", "elapsed_us": 2000},
+        {"stage": "first_model_text", "elapsed_us": 260000},
+        {"stage": "first_audio", "elapsed_us": 110000}
+      ]
+    },
+    "meta": {},
+    "undo": null
+  },
+  {
+    "session": "ses_2",
+    "actor": "user",
+    "data_class": "personal",
+    "payload": {
+      "turn": 0,
+      "outcome": "abandoned",
+      "stages": [{"stage": "turn_ended", "elapsed_us": 0}]
+    },
+    "meta": {},
+    "undo": null
+  }
+]

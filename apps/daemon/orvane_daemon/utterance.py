@@ -1,0 +1,156 @@
+"""One utterance, typed or spoken, through reflex, planner, policy, gateway and Ledger.
+
+The HTTP route and the voice session both call `handle_utterance`, so a spoken transcript takes
+exactly the path typed text does and can never reach the OS any other way. Nothing here sets
+`confirmed`: an utterance alone never satisfies a confirmation, which is what keeps voice from
+authorizing tier 2 and 3 actions (AGENTS.md invariant 8).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Final
+
+from pydantic import JsonValue
+
+from orvane.action.types import ToolInvocation
+from orvane.common.errors import OrvaneError
+from orvane.glassbox.errors import ConfirmationRequiredError
+from orvane.reflex.intent_tools import invocation_for
+from orvane.reflex.matcher import Unmatched
+from orvane.voice.latency import Stage, StageMarker
+from orvane_daemon.composition import DaemonServices
+from orvane_daemon.planner import PlannerDeps, plan_utterance
+
+TIME_REPLY_FORMAT: Final = "It is %H:%M on %A, %B %d, %Y."
+
+
+@dataclass(frozen=True, slots=True)
+class Replied:
+    """The assistant answered in words."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Acted:
+    """A tool ran, passed policy and verification, and was recorded."""
+
+    tool: str
+    result: JsonValue
+
+
+@dataclass(frozen=True, slots=True)
+class NoMatch:
+    """Nothing understood the utterance; `reason` is a fixed code, never the text."""
+
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Denied:
+    """Policy or a component refused; `reason` names the error type, never its message."""
+
+    reason: str
+    needs_confirmation: bool = False
+
+
+UtteranceOutcome = Replied | Acted | NoMatch | Denied
+
+
+async def handle_utterance(
+    services: DaemonServices,
+    text: str,
+    *,
+    principal: str,
+    marker: StageMarker | None = None,
+) -> UtteranceOutcome:
+    """Recognise and carry out one utterance.
+
+    Args:
+        services: The daemon's services.
+        text: What the user typed or said.
+        principal: Who is asking, for capability tokens and attribution.
+        marker: Receives `ROUTED` once the reflex layer has decided, and `FIRST_MODEL_TEXT`
+            when the planner's model first answers; voice turns pass their timer.
+
+    Returns:
+        What happened. Refusals and failures are outcomes, not exceptions.
+    """
+    services.gateway.session = services.session
+    match = services.reflex.match(text)
+    _mark(marker, Stage.ROUTED)
+    if isinstance(match, Unmatched):
+        return await _plan(services, text, principal, marker, reason=match.reason.value)
+    if match.intent.kind == "time.tell":
+        return Replied(datetime.now(tz=UTC).astimezone().strftime(TIME_REPLY_FORMAT))
+    invocation = invocation_for(match.intent)
+    if invocation is None:
+        return await _plan(services, text, principal, marker, reason="no_tool")
+    return await _act(services, invocation, principal)
+
+
+def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
+    """Return the `/v1/utterance` response body for `outcome`."""
+    match outcome:
+        case Replied(text=text):
+            return {"kind": "reply", "text": text}
+        case Acted(tool=tool, result=result):
+            return {"kind": "action", "tool": tool, "result": result}
+        case NoMatch(reason=reason):
+            return {"kind": "no_match", "reason": reason}
+        case Denied(reason=reason):
+            return {"kind": "denied", "reason": reason}
+
+
+async def _act(
+    services: DaemonServices, invocation: ToolInvocation, principal: str
+) -> UtteranceOutcome:
+    try:
+        outcome = await services.gateway.execute(invocation, principal=principal)
+    except OrvaneError as err:
+        return _denied(err)
+    return Acted(tool=outcome.manifest.id, result=outcome.result)
+
+
+async def _plan(
+    services: DaemonServices,
+    text: str,
+    principal: str,
+    marker: StageMarker | None,
+    *,
+    reason: str,
+) -> UtteranceOutcome:
+    client = services.model_client
+    if client is None:
+        return NoMatch(reason)
+    deps = PlannerDeps(
+        client=client,
+        gateway=services.gateway,
+        registry=services.registry,
+        session=services.session,
+        principal=principal,
+        marker=marker,
+    )
+    try:
+        planned = await plan_utterance(deps, text)
+    except OrvaneError as err:
+        return _denied(err)
+    if planned.kind == "action" and planned.outcome is not None:
+        return Acted(tool=planned.outcome.manifest.id, result=planned.outcome.result)
+    if planned.kind == "reply" and planned.text:
+        return Replied(planned.text)
+    return NoMatch(reason)
+
+
+def _denied(err: OrvaneError) -> Denied:
+    return Denied(
+        reason=type(err).__name__,
+        needs_confirmation=isinstance(err, ConfirmationRequiredError),
+    )
+
+
+def _mark(marker: StageMarker | None, stage: Stage) -> None:
+    if marker is not None:
+        marker.mark(stage)
