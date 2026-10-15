@@ -23,10 +23,16 @@ from orvane.voice.text_to_speech import (
     PIPER_VOICE_FILE,
     PIPER_VOICE_MODEL_ID,
 )
+from orvane_audio.vad import SILERO_FILE, SILERO_MODEL_ID
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SHIPPED = REPO_ROOT / DEFAULT_MANIFEST_PATH
 _SHA = "a" * 64
+IMMUTABLE_URL = re.compile(
+    r"https://(huggingface\.co/[^/]+/[^/]+/resolve"
+    r"|raw\.githubusercontent\.com/[^/]+/[^/]+)/[0-9a-f]{40}/"
+)
+"""Sources the shipped manifest may use: a Hugging Face or GitHub file at a full commit id."""
 
 _VALID: dict[str, Any] = {
     "version": 1,
@@ -159,7 +165,32 @@ def test_the_shipped_manifest_is_valid_and_pins_immutable_revisions() -> None:
     assert manifest.models
     for model in manifest.models:
         for pinned in model.files:
-            assert re.search(r"/resolve/[0-9a-f]{40}/", pinned.url), pinned.url
+            assert IMMUTABLE_URL.match(pinned.url), pinned.url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://huggingface.co/owner/repo/resolve/main/model.onnx",
+        "https://huggingface.co/owner/repo/resolve/v1.0/model.onnx",
+        "https://raw.githubusercontent.com/owner/repo/master/model.onnx",
+        "https://raw.githubusercontent.com/owner/repo/v6.2.3/model.onnx",
+        "https://raw.githubusercontent.com/owner/repo/refs/heads/" + "a" * 40 + "/model.onnx",
+        "https://github.com/owner/repo/raw/" + "a" * 40 + "/model.onnx",
+        "https://example.com/owner/repo/resolve/" + "a" * 40 + "/model.onnx",
+    ],
+)
+def test_the_pin_rule_refuses_mutable_or_unknown_sources(url: str) -> None:
+    assert not IMMUTABLE_URL.match(url)
+
+
+def test_the_shipped_manifest_has_the_voice_activity_model() -> None:
+    entry = load_manifest(SHIPPED).entry(SILERO_MODEL_ID)
+
+    assert entry.license == "MIT"
+    assert [(pinned.path, pinned.format) for pinned in entry.files] == [
+        (SILERO_FILE, FileFormat.ONNX)
+    ]
 
 
 def test_the_shipped_manifest_has_the_speech_to_text_model() -> None:

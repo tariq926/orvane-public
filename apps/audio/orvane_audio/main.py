@@ -1,0 +1,144 @@
+"""Entry point for `orvane-audio`, the audio process (ADR 0009, ADR 0014).
+
+It verifies and loads the voice activity model, then serves the daemon's voice socket for as
+long as it runs: when the daemon is not up yet, restarts or drops the connection, it reconnects
+with a capped backoff. The microphone and speaker are open only while connected, so nothing is
+captured when there is no daemon to hear it. Failures of its own (no model, no device, a
+failing detector) end it with a nonzero status instead.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
+from typing import Final, NoReturn
+
+from orvane.common.log import get_logger
+from orvane.models.errors import ModelSupplyError
+from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
+from orvane.models.store import MODELS_DIRNAME, ModelStore
+from orvane.voice.errors import (
+    ConnectionClosedError,
+    PeerNotTrustedError,
+    ProtocolError,
+    TransportError,
+    VoiceError,
+)
+from orvane.voice.transport import close_connection, connect_to_daemon, voice_directory
+from orvane_audio.client import AudioClient, AudioDevices
+from orvane_audio.devices import SoundDeviceMicrophone, SoundDevicePlayer
+from orvane_audio.echo_cancel import find_route
+from orvane_audio.endpoint import EndpointConfig
+from orvane_audio.vad import SILERO_MODEL_ID, SileroVad
+from orvane_daemon.stack import default_data_dir
+
+RECONNECT_FIRST_S: Final = 1.0
+RECONNECT_MAX_S: Final = 10.0
+EXIT_FAILED: Final = 1
+
+_log = get_logger(__name__)
+
+Connect = Callable[[Path], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
+OpenDevices = Callable[[], AbstractAsyncContextManager[AudioDevices]]
+Sleep = Callable[[float], Awaitable[None]]
+
+
+async def serve_forever(
+    client: AudioClient,
+    directory: Path,
+    open_devices: OpenDevices,
+    *,
+    connect: Connect = connect_to_daemon,
+    sleep: Sleep = asyncio.sleep,
+) -> NoReturn:
+    """Keep `client` connected to the daemon's voice socket in `directory`.
+
+    Each connection gets freshly opened devices from `open_devices`, closed when it ends.
+
+    The backoff doubles from `RECONNECT_FIRST_S` to `RECONNECT_MAX_S` while connecting fails,
+    and starts over after a connection that was served.
+
+    Raises:
+        VoiceError: The client failed for a reason a reconnect cannot fix.
+    """
+    delay = RECONNECT_FIRST_S
+    while True:
+        if await _connect_and_serve(client, directory, open_devices, connect):
+            delay = RECONNECT_FIRST_S
+        await sleep(delay)
+        delay = min(delay * 2, RECONNECT_MAX_S)
+
+
+async def _connect_and_serve(
+    client: AudioClient, directory: Path, open_devices: OpenDevices, connect: Connect
+) -> bool:
+    """Serve one connection; return whether one was made."""
+    try:
+        reader, writer = await connect(directory)
+    except PeerNotTrustedError:
+        _log.error("audio.untrusted_daemon")
+        return False
+    except TransportError:
+        _log.info("audio.daemon_not_serving")
+        return False
+    _log.info("audio.connected")
+    try:
+        async with open_devices() as devices:
+            await client.serve(reader, writer, devices)
+    except (ConnectionClosedError, ProtocolError) as err:
+        _log.info("audio.disconnected", reason=type(err).__name__)
+    finally:
+        await close_connection(writer)
+    return True
+
+
+async def run(*, config_dir: Path, data_dir: Path, environ: MutableMapping[str, str]) -> NoReturn:
+    """Load the detector, open the devices and serve the daemon until stopped.
+
+    Args:
+        config_dir: Holds the model manifest.
+        data_dir: Holds the model store, under `models/`.
+        environ: The process environment: read for the runtime directory, and given the
+            echo-cancel routing variables before any audio device is opened.
+
+    Raises:
+        VoiceError: The model, the devices or the detector failed.
+        ModelSupplyError: The voice activity model is missing or fails verification.
+    """
+    directory = voice_directory(environ)
+    detector = await asyncio.to_thread(_load_detector, config_dir, data_dir)
+    route = await find_route()
+    environ.update(route.environment)
+
+    @asynccontextmanager
+    async def open_devices() -> AsyncIterator[AudioDevices]:
+        async with (
+            SoundDeviceMicrophone(device=route.device) as microphone,
+            SoundDevicePlayer(device=route.device) as speaker,
+        ):
+            yield AudioDevices(microphone, speaker)
+
+    await serve_forever(AudioClient(detector, config=EndpointConfig()), directory, open_devices)
+
+
+def _load_detector(config_dir: Path, data_dir: Path) -> SileroVad:
+    store = ModelStore(data_dir / MODELS_DIRNAME, load_manifest(config_dir / MANIFEST_FILENAME))
+    return SileroVad.load(store.verify(SILERO_MODEL_ID))
+
+
+def main() -> None:
+    """CLI entry for `orvane-audio`."""
+    config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
+    try:
+        asyncio.run(run(config_dir=config_dir, data_dir=default_data_dir(), environ=os.environ))
+    except (VoiceError, ModelSupplyError) as err:
+        _log.error("audio.failed", reason=type(err).__name__)
+        sys.exit(EXIT_FAILED)
+
+
+if __name__ == "__main__":
+    main()

@@ -39,7 +39,7 @@
 
 ### 2.2 Repository layout
 
-Python code lives in `packages/orvane/` and is imported as `orvane` (for example `packages/orvane/kernel/ledger.py` is `orvane.kernel.ledger`). The daemon is `apps/daemon/orvane_daemon` and the CLI is `apps/cli/orvane_cli`. All other folders follow blueprint Section 7. Folders hold a `.gitkeep` until they get real code; Python files are created only when they are implemented.
+Python code lives in `packages/orvane/` and is imported as `orvane` (for example `packages/orvane/kernel/ledger.py` is `orvane.kernel.ledger`). The daemon is `apps/daemon/orvane_daemon`, the CLI is `apps/cli/orvane_cli` and the audio process is `apps/audio/orvane_audio` (ADR 0014). All other folders follow blueprint Section 7. Folders hold a `.gitkeep` until they get real code; Python files are created only when they are implemented.
 
 ### 2.3 Linux / Wayland technology map
 

@@ -6,8 +6,9 @@
 ## Context
 
 U18 puts capture, playback, voice activity detection and barge-in in a separate real-time
-process that runs no models. It must stream microphone audio to the daemon and receive speech to
-play, with low latency. The blueprint sketches shared-memory ring buffers plus IPC; the Python
+process. Its only model is the small Silero voice activity detector (ADR 0014); transcription
+and synthesis stay behind the daemon. It must stream microphone audio to the daemon and receive
+speech to play, with low latency. The blueprint sketches shared-memory ring buffers plus IPC; the Python
 stepping stone needs something simpler that the Rust engine (Phase 2b) can keep speaking.
 
 A loopback TCP port would keep out other machines but not other local users: any user can

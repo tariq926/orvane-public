@@ -16,12 +16,12 @@ from typing import Final, final
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
 from orvane.kernel.writer import EventWriter
-from orvane.voice.errors import TransportError, VoiceError
+from orvane.voice.errors import TransportError, VoiceUnavailableError
 from orvane.voice.latency import StageMarker
 from orvane.voice.ledger import LedgerTurnRecorder
 from orvane.voice.ports import SpeechToText, TextToSpeech
 from orvane.voice.session import VoiceEngines, VoiceSession
-from orvane.voice.transport import VoiceSocketServer
+from orvane.voice.transport import VoiceSocketServer, voice_directory
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.utterance import (
     Acted,
@@ -34,8 +34,6 @@ from orvane_daemon.utterance import (
 
 VOICE_PRINCIPAL: Final = "user:voice"
 VOICE_LEDGER_ACTOR: Final = "user"
-RUNTIME_DIR_VARIABLE: Final = "XDG_RUNTIME_DIR"
-VOICE_DIRECTORY_NAME: Final = "orvane"
 
 SPOKEN_DONE: Final = "Done."
 SPOKEN_NO_MATCH: Final = "Sorry, I don't know how to help with that yet."
@@ -45,10 +43,6 @@ SPOKEN_NEEDS_CONFIRMATION: Final = (
 SPOKEN_DENIED: Final = "Sorry, I can't do that."
 
 _log = get_logger(__name__)
-
-
-class VoiceUnavailableError(VoiceError):
-    """The voice socket cannot be placed safely, so voice stays off."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,21 +90,6 @@ def spoken_reply(outcome: UtteranceOutcome) -> str:
             return SPOKEN_NEEDS_CONFIRMATION
         case Denied():
             return SPOKEN_DENIED
-
-
-def voice_directory(environ: Mapping[str, str]) -> Path:
-    """Return the private directory for the voice socket.
-
-    Only the per-user runtime directory is used: it is owned by the user, cleared at logout
-    and never shared. There is deliberately no fallback to `/tmp`.
-
-    Raises:
-        VoiceUnavailableError: `XDG_RUNTIME_DIR` is unset, empty or not absolute.
-    """
-    runtime = environ.get(RUNTIME_DIR_VARIABLE, "")
-    if not runtime or not Path(runtime).is_absolute():
-        raise VoiceUnavailableError("XDG_RUNTIME_DIR is not an absolute path")
-    return Path(runtime) / VOICE_DIRECTORY_NAME
 
 
 @final

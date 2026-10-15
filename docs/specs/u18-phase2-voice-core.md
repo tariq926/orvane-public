@@ -1,7 +1,7 @@
 # U18 Phase 2: Voice core (protocol, socket, state machine, latency waterfall)
 
 **Phase:** P2 Voice · **Upgrades:** U18 (subset) · **Blueprint:** sections 5.2, 9.1, 9.3 ·
-**ADRs:** [0009](../adr/0009-voice-socket.md), [0010](../adr/0010-voice-turn-events.md), [0011](../adr/0011-model-supply-chain.md), [0012](../adr/0012-speech-to-text-engine.md), [0013](../adr/0013-text-to-speech-worker.md)
+**ADRs:** [0009](../adr/0009-voice-socket.md), [0010](../adr/0010-voice-turn-events.md), [0011](../adr/0011-model-supply-chain.md), [0012](../adr/0012-speech-to-text-engine.md), [0013](../adr/0013-text-to-speech-worker.md), [0014](../adr/0014-audio-process.md)
 
 ## Behavior
 
@@ -9,8 +9,8 @@ The voice core is the contract between the audio process and the daemon. It has 
 hardware, no model and no new dependencies; capture, speech-to-text and text-to-speech plug into
 it in later increments.
 
-The audio process runs no models (sdlc Phase 2). It captures and plays sound, detects voice
-activity and cuts playback on barge-in or "stop". Speech-to-text and text-to-speech run behind
+The audio process captures and plays sound, detects voice activity with the small Silero model
+(its only model, ADR 0014) and cuts playback on barge-in or "stop". Speech-to-text and text-to-speech run behind
 the daemon, so microphone audio flows to the daemon and synthesized speech flows back as PCM.
 
 - `orvane.voice.protocol`: a frame is a 5-byte header (4-byte big-endian body length, 1-byte
@@ -22,9 +22,11 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
   - Each decoder accepts only its peer's vocabulary. Unknown fields or types, other versions,
     coerced values, odd sample counts and out-of-range lengths are refused with `ProtocolError`
     (lengths from the header, before the body is read). Refusals never quote the frame.
-- `orvane.voice.transport`: `read_frame` and `write_frame` over asyncio streams, and
+- `orvane.voice.transport`: `read_frame` and `write_frame` over asyncio streams;
   `VoiceSocketServer`, which serves one audio process on `<runtime dir>/voice.sock` (see ADR
-  0009 for the access rules).
+  0009 for the access rules); `voice_directory`, where both peers find the socket; and
+  `connect_to_daemon`, the audio process's side, which refuses a socket served by another
+  user (`PeerNotTrustedError`) before any microphone audio is sent.
 - `orvane.voice.state.step(state, input)`: the section 9.3 machine. It returns the next state
   and the effects to carry out (`open_mic`, `submit_turn`, `cancel_speech`, `cancel_reply`,
   `cancel_actions`, `close_mic`). "Stop" applies in every state and cancels speech, the reply
@@ -77,6 +79,29 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
     fallback), or when the socket path is unsafe, voice stays off and `voice.disabled` is
     logged with the reason. The daemon stops the server and the session on shutdown.
 
+- The audio process (`apps/audio`, `orvane-audio`, ADR 0014):
+  - `orvane_audio.vad.SileroVad` scores 32 ms frames with the verified `silero-vad-v6` model
+    on onnxruntime, one CPU thread, carrying the model's state and context between frames.
+  - `orvane_audio.endpoint.Endpointer` turns probabilities into turns with hysteresis: a turn
+    starts after 3 frames at 0.5 or above and ends after 480 ms below 0.35, and is cut at 30
+    seconds. While a reply is audible a start needs 0.8 for about 300 ms (a barge-in), so the
+    reply leaking into the microphone does not interrupt itself.
+  - `orvane_audio.client.AudioClient` serves one connection: it sends a turn's audio, with
+    the 384 ms before the start (pre-roll), and nothing outside turns. A turn that starts
+    while a reply is owed cuts playback locally first, then sends `barge_in`; reply audio for
+    any other turn is dropped as stale. `playback_finished` is sent once a finished reply has
+    actually played. Turn numbers never repeat, even across reconnects.
+  - `orvane_audio.devices`: PortAudio streams via sounddevice, imported only when a device
+    opens. Callbacks only copy bytes; capture drops the oldest frames if the loop falls
+    behind and treats two seconds of silence from the device as a failure.
+  - `orvane_audio.echo_cancel.find_route` prefers PipeWire's echo-cancel source and sink
+    (found with `pactl`, opened through the "pulse" device); without both it uses the
+    defaults and logs advice to use headphones.
+  - `orvane_audio.main` verifies the model and reconnects to the daemon with a backoff from 1
+    to 10 seconds. The microphone and speaker are opened for each connection and closed when
+    it ends, so nothing is captured while no daemon is listening. Its own failures (no model, no device, a
+    detector error) exit with status 1, logged by error type.
+
 ## Safety
 
 - A transcript is the user's own utterance and takes the same path as typed text: planner,
@@ -85,6 +110,10 @@ the daemon, so microphone audio flows to the daemon and synthesized speech flows
   compensation needs the same explicit confirmation as any tier 3 action, so a spoken undo
   can never run one; a refused undo stays on the stack until it is confirmed on screen.
 - Only processes of the same user can reach the voice socket; nothing listens on the network.
+  The audio process checks the same in the other direction before it streams the microphone.
+- The microphone is open only while the audio process is connected to the daemon, and its
+  audio leaves the process only inside a detected turn, and only to the daemon; nothing is
+  written to disk or logged. Logs carry counts and error types only.
 
 ## Proof
 
@@ -137,6 +166,32 @@ on shutdown), restart after a crash, and errors and logs that never quote the se
 worker loop, frame splitting, entry point and stdout isolation; resampling that keeps pitch and
 loudness, removes what would alias, and clips rather than wraps. With `-m real_models`, the
 real voice speaks a sentence that the real recognizer transcribes.
+
+The audio process (`tests/unit/audio/`, `tests/integration/test_audio_session.py`):
+
+- Endpointing: start and end runs, hysteresis between the thresholds, the stricter barge-in
+  bar (level and duration), the turn cut, reset, bad probabilities and inconsistent settings
+  refused, and a Hypothesis property that starts and ends alternate and no turn outgrows the
+  daemon's limit.
+- Detection: single-threaded loading of the verified file only, load failures reported by type,
+  unexpected model inputs refused, scaling, context and state carried and reset, malformed
+  frames and non-probability outputs refused. With `-m real_models`, the real model scores
+  silence low and the real Piper voice as speech.
+- Client, over real socket pairs: pre-roll, nothing sent outside turns, replies played and
+  reported once heard, silent replies, stale audio dropped, barge-in over playback and while
+  thinking, ordinary speech not interrupting playback, `cancel_speech`, disconnects, malformed
+  frames, microphone failure, and turn numbers across reconnects.
+- Devices, driven from another thread like PortAudio: frame cutting, overflow, stalls, silence
+  padding, the race between draining and new audio, cancel, the queue limit, release on exit,
+  stream settings, and a missing PortAudio library or failing device.
+- Echo cancel: both node naming schemes, monitors ignored, and the default route whenever a node
+  or `pactl` is missing (a real subprocess that fails, hangs or cannot run). Reconnects:
+  backoff, reset after a served connection, devices opened only once connected and closed
+  after each connection, an untrusted daemon never served, and the process's own failures
+  ending it. Stopping mid-detection waits for the model call before the detector is reset.
+- Against the real `VoiceSession` and socket: a spoken turn is heard with its pre-roll,
+  answered, played and closed (`listening`, `thinking`, `speaking`, `idle`), and talking over
+  the reply interrupts it and starts the next turn.
 
 ## Follow-ups
 

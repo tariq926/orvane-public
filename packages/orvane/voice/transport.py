@@ -21,16 +21,25 @@ import os
 import socket
 import stat
 import struct
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Final, final
 
 from orvane.common.log import get_logger
-from orvane.voice.errors import ConnectionClosedError, ProtocolError, TransportError, VoiceError
+from orvane.voice.errors import (
+    ConnectionClosedError,
+    PeerNotTrustedError,
+    ProtocolError,
+    TransportError,
+    VoiceError,
+    VoiceUnavailableError,
+)
 from orvane.voice.protocol import HEADER_BYTES, FrameHeader, read_frame_header
 
 SOCKET_NAME: Final = "voice.sock"
+RUNTIME_DIR_VARIABLE: Final = "XDG_RUNTIME_DIR"
+VOICE_DIRECTORY_NAME: Final = "orvane"
 _MAX_UNIX_PATH_BYTES: Final = 107
 _PRIVATE_DIRECTORY: Final = 0o700
 _PRIVATE_SOCKET: Final = 0o600
@@ -100,6 +109,51 @@ def peer_uid(sock: socket.socket) -> int:
     credentials = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _UCRED.size)
     _pid, uid, _gid = _UCRED.unpack(credentials)
     return int(uid)
+
+
+def voice_directory(environ: Mapping[str, str]) -> Path:
+    """Return the private directory for the voice socket; both peers find it here.
+
+    Only the per-user runtime directory is used: it is owned by the user, cleared at logout
+    and never shared. There is deliberately no fallback to `/tmp`.
+
+    Raises:
+        VoiceUnavailableError: `XDG_RUNTIME_DIR` is unset, empty or not absolute.
+    """
+    runtime = environ.get(RUNTIME_DIR_VARIABLE, "")
+    if not runtime or not Path(runtime).is_absolute():
+        raise VoiceUnavailableError("XDG_RUNTIME_DIR is not an absolute path")
+    return Path(runtime) / VOICE_DIRECTORY_NAME
+
+
+async def connect_to_daemon(
+    directory: Path,
+    *,
+    peer_uid_of: Callable[[socket.socket], int] = peer_uid,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Connect the audio process to the daemon's voice socket in `directory`.
+
+    Microphone audio flows over this connection, so the serving process must be this user's,
+    read from the kernel like the server's own check on its peers.
+
+    Args:
+        directory: The voice directory, from `voice_directory`.
+        peer_uid_of: Reads the server's user id; replaced in tests.
+
+    Raises:
+        TransportError: Nothing is serving the socket (yet).
+        PeerNotTrustedError: Another user's process is serving it.
+    """
+    reader: asyncio.StreamReader | None = None
+    writer: asyncio.StreamWriter | None = None
+    with suppress(OSError):
+        reader, writer = await asyncio.open_unix_connection(str(directory / SOCKET_NAME))
+    if reader is None or writer is None:
+        raise TransportError("the voice socket is not being served")
+    if peer_uid_of(writer.get_extra_info("socket")) != os.geteuid():
+        await close_connection(writer)
+        raise PeerNotTrustedError("the voice socket is served by another user")
+    return reader, writer
 
 
 @final
@@ -181,7 +235,7 @@ class VoiceSocketServer:
             await self._serve_peer(reader, writer)
         finally:
             try:
-                await _close(writer)
+                await close_connection(writer)
             finally:
                 del self._connections[writer]
                 finished.set_result(None)
@@ -218,7 +272,8 @@ async def _read_exactly(reader: asyncio.StreamReader, size: int) -> tuple[bytes,
     return data, True
 
 
-async def _close(writer: asyncio.StreamWriter) -> None:
+async def close_connection(writer: asyncio.StreamWriter) -> None:
+    """Close a voice connection, tolerating one the peer already broke."""
     writer.close()
     with suppress(ConnectionError):
         await writer.wait_closed()

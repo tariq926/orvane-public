@@ -50,3 +50,14 @@ models:
         sha256: 141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860
         size: 4972
         format: text
+
+  # Voice activity detection (U18). Silero VAD v6.2.3, 16 kHz, run by the audio process on
+  # onnxruntime (ADR 0014). MIT (snakers4/silero-vad); pinned to the v6.2.3 release commit.
+  - id: silero-vad-v6
+    license: MIT
+    files:
+      - path: silero_vad.onnx
+        url: https://raw.githubusercontent.com/snakers4/silero-vad/5cd7945676eb32225748052e2e6a0580e4686a08/src/silero_vad/data/silero_vad.onnx
+        sha256: 1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3
+        size: 2327524
+        format: onnx

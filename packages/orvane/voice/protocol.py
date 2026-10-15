@@ -1,9 +1,9 @@
 """The wire protocol between the audio process and the daemon (blueprint section 5.2, U18).
 
-The audio process runs no models (sdlc Phase 2): it captures and plays sound, detects voice
-activity, and cuts playback on barge-in or "stop". Transcription and synthesis happen behind the
-daemon. So the microphone's audio travels to the daemon, and synthesized speech travels back,
-as raw PCM; everything else is a small JSON control message.
+The audio process captures and plays sound, detects voice activity (its only model is the small
+Silero detector, ADR 0014), and cuts playback on barge-in or "stop". Transcription and
+synthesis happen behind the daemon. So the microphone's audio travels to the daemon, and
+synthesized speech travels back, as raw PCM; everything else is a small JSON control message.
 
 A frame is a 5-byte header (a 4-byte big-endian body length, then one `FrameKind` byte)
 followed by the body:

@@ -21,6 +21,14 @@ class TransportError(VoiceError):
     """The voice socket cannot be served safely: its directory or path is unsafe or taken."""
 
 
+class VoiceUnavailableError(VoiceError):
+    """The voice socket has no safe place: the per-user runtime directory is not set."""
+
+
+class PeerNotTrustedError(TransportError):
+    """The process at the other end of the voice socket belongs to another user."""
+
+
 class SpeechEngineError(VoiceError):
     """A speech engine could not load its model, or failed on one request."""
 

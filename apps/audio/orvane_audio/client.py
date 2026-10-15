@@ -1,0 +1,257 @@
+"""The audio process's side of the voice connection (ADR 0009, ADR 0014).
+
+Two loops share a connection. One listens: it scores every microphone frame for speech,
+decides when turns start and end, and sends a turn's audio, and only a turn's audio, to the
+daemon. The other follows the daemon: it plays reply audio, cuts it when told to, and reports
+when a finished reply has played.
+
+Between the end of a user turn and the end of its reply, a reply is owed. A turn that starts
+while one is owed interrupts it: playback is cut here at once, before the daemon hears of it,
+and the daemon is sent `BargeIn` instead of `SpeechStarted`. Reply audio for any other turn is
+stale (it was already in flight when the user interrupted) and is dropped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from typing import Protocol, final
+
+from orvane.voice.errors import ConnectionClosedError
+from orvane.voice.protocol import (
+    MAX_PCM_BYTES,
+    AudioChunk,
+    AudioEvent,
+    BargeIn,
+    CancelSpeech,
+    PlaybackFinished,
+    ReplyEnded,
+    SpeechEnded,
+    SpeechStarted,
+    decode_from_daemon,
+    encode_frame,
+)
+from orvane.voice.transport import read_frame, write_frame
+from orvane_audio.endpoint import EndpointConfig, Endpointer, TurnEnded, TurnStarted
+from orvane_audio.vad import SpeechDetector
+
+
+class Microphone(Protocol):
+    """Captured audio, in detection frames."""
+
+    def frames(self) -> AsyncIterator[bytes]:
+        """Yield successive `FRAME_BYTES` frames of wire PCM, for as long as capture runs.
+
+        Raises:
+            AudioDeviceError: Capture stopped.
+        """
+        ...
+
+
+class Speaker(Protocol):
+    """Reply playback. Every method is called from the event loop."""
+
+    @property
+    def playing(self) -> bool:
+        """Whether queued audio is still to be heard."""
+        ...
+
+    def play(self, pcm: bytes) -> None:
+        """Queue wire PCM after whatever is already queued."""
+        ...
+
+    def cancel(self) -> None:
+        """Silence playback now and drop everything queued."""
+        ...
+
+    async def drained(self) -> None:
+        """Return once nothing is queued, whether it played or was cancelled."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class AudioDevices:
+    """The microphone and speaker for one connection."""
+
+    microphone: Microphone
+    speaker: Speaker
+
+
+@final
+class AudioClient:
+    """Serves voice connections one at a time; turn numbers keep rising across them."""
+
+    def __init__(self, detector: SpeechDetector, *, config: EndpointConfig) -> None:
+        """Bind the detector; nothing runs until `serve`.
+
+        Args:
+            detector: Scores frames for speech; runs off the event loop.
+            config: When speech starts, interrupts and ends a turn.
+        """
+        self._detector = detector
+        self._config = config
+        self._last_turn = 0
+        """Never reused, so no message from an earlier connection can match a later turn."""
+
+    async def serve(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        devices: AudioDevices,
+    ) -> None:
+        """Run one connection until either loop stops, then stop the other.
+
+        Args:
+            reader: Frames from the daemon.
+            writer: Frames to the daemon.
+            devices: The microphone and speaker, opened for this connection.
+
+        Raises:
+            ConnectionClosedError: The daemon closed the connection.
+            ProtocolError: The daemon sent a malformed frame.
+            VoiceError: The microphone or the detector failed.
+        """
+        self._detector.reset()
+        connection = _Connection(writer, devices, self._detector, self._config, self._next_turn)
+        try:
+            await connection.run(reader)
+        finally:
+            devices.speaker.cancel()
+            self._detector.reset()
+
+    def _next_turn(self) -> int:
+        self._last_turn += 1
+        return self._last_turn
+
+
+@final
+class _Connection:
+    """The state of one connection: endpointing, the pre-roll and the reply owed."""
+
+    def __init__(
+        self,
+        writer: asyncio.StreamWriter,
+        devices: AudioDevices,
+        detector: SpeechDetector,
+        config: EndpointConfig,
+        next_turn: Callable[[], int],
+    ) -> None:
+        self._writer = writer
+        self._microphone = devices.microphone
+        self._speaker = devices.speaker
+        self._detector = detector
+        self._next_turn = next_turn
+        self._endpointer = Endpointer(config)
+        self._preroll: deque[bytes] = deque(maxlen=config.preroll_frames)
+        self._turn: int | None = None
+        """The turn being spoken, while the endpointer is in one."""
+        self._reply_turn: int | None = None
+        """The turn whose reply is owed, from its end until that reply has played or is cut."""
+        self._finishing: set[asyncio.Task[None]] = set()
+        self._outbox = asyncio.Lock()
+
+    async def run(self, reader: asyncio.StreamReader) -> None:
+        listen = asyncio.create_task(self._listen())
+        follow = asyncio.create_task(self._follow(reader))
+        try:
+            done, _ = await asyncio.wait({listen, follow}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            await _cancel({listen, follow, *self._finishing})
+        for task in done:
+            task.result()
+
+    async def _listen(self) -> None:
+        async for frame in self._microphone.frames():
+            probability = await self._score(frame)
+            event = self._endpointer.push(probability, playing=self._speaker.playing)
+            if isinstance(event, TurnStarted):
+                self._preroll.append(frame)
+                await self._start_turn()
+            elif self._turn is not None:
+                await self._send(AudioChunk(turn=self._turn, pcm=frame))
+                if isinstance(event, TurnEnded):
+                    await self._end_turn(self._turn, event)
+            else:
+                self._preroll.append(frame)
+
+    async def _score(self, frame: bytes) -> float:
+        """Score `frame` off the loop; if cancelled, wait for the model call to finish first.
+
+        A thread cannot be interrupted, and the detector is reset when the connection ends, so
+        it must not still be scoring by then.
+        """
+        scoring = asyncio.ensure_future(asyncio.to_thread(self._detector.probability, frame))
+        try:
+            return await asyncio.shield(scoring)
+        except asyncio.CancelledError:
+            await asyncio.wait({scoring})
+            raise
+
+    async def _start_turn(self) -> None:
+        turn = self._next_turn()
+        self._turn = turn
+        start: AudioEvent
+        if self._reply_turn is None:
+            start = SpeechStarted(turn=turn)
+        else:
+            self._speaker.cancel()
+            self._reply_turn = None
+            start = BargeIn(turn=turn)
+        await self._send(start)
+        preroll = b"".join(self._preroll)
+        self._preroll.clear()
+        for offset in range(0, len(preroll), MAX_PCM_BYTES):
+            await self._send(AudioChunk(turn=turn, pcm=preroll[offset : offset + MAX_PCM_BYTES]))
+
+    async def _end_turn(self, turn: int, ended: TurnEnded) -> None:
+        self._turn = None
+        self._reply_turn = turn
+        await self._send(SpeechEnded(turn=turn, endpoint_us=ended.endpoint_us))
+
+    async def _follow(self, reader: asyncio.StreamReader) -> None:
+        while True:
+            header, body = await read_frame(reader)
+            message = decode_from_daemon(header, body)
+            if message.turn != self._reply_turn:
+                continue
+            if isinstance(message, AudioChunk):
+                self._speaker.play(message.pcm)
+            elif isinstance(message, CancelSpeech):
+                self._speaker.cancel()
+                self._reply_turn = None
+            elif isinstance(message, ReplyEnded):
+                await self._reply_ended(message.turn)
+
+    async def _reply_ended(self, turn: int) -> None:
+        """Report the reply played: now if nothing is queued, else once the queue drains."""
+        if not self._speaker.playing:
+            self._reply_turn = None
+            await self._send(PlaybackFinished(turn=turn))
+            return
+        task = asyncio.create_task(self._finish_when_drained(turn))
+        self._finishing.add(task)
+        task.add_done_callback(self._finishing.discard)
+
+    async def _finish_when_drained(self, turn: int) -> None:
+        """Report the reply once heard; a broken connection is the follow loop's to report."""
+        await self._speaker.drained()
+        if self._reply_turn != turn:
+            return
+        self._reply_turn = None
+        with suppress(ConnectionClosedError):
+            await self._send(PlaybackFinished(turn=turn))
+
+    async def _send(self, message: AudioEvent | AudioChunk) -> None:
+        async with self._outbox:
+            await write_frame(self._writer, encode_frame(message))
+
+
+async def _cancel(tasks: set[asyncio.Task[None]]) -> None:
+    """Cancel `tasks` and wait until every one has stopped."""
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks)

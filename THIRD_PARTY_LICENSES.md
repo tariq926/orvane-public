@@ -14,6 +14,14 @@ weights it depends on, with their licences. Model files are pinned in
 | PyYAML | MIT | Configuration and manifests |
 | httpx | BSD-3-Clause | Local model runtime and model downloads |
 | sherpa-onnx, sherpa-onnx-core | Apache-2.0 (bundles onnxruntime, MIT) | Speech to text (ADR 0012) |
+| onnxruntime | MIT | Voice activity detection in the audio process (ADR 0014) |
+| numpy | BSD-3-Clause (bundled parts: 0BSD, MIT, Zlib, CC0-1.0) | Audio to model tensors (ADR 0014) |
+| sounddevice | MIT | Microphone and speaker (ADR 0014) |
+| cffi | MIT-0 | sounddevice's binding to PortAudio |
+
+The audio process loads the system PortAudio library (MIT-style PortAudio licence) at run time;
+on Linux it is installed by the distribution (for example `libportaudio2`), not shipped by
+Orvane.
 
 ## The text to speech worker (`apps/tts_piper`, separately licensed)
 
@@ -33,3 +41,4 @@ distribution (ADR 0013).
 |---|---|---|---|
 | `moonshine-base-en-int8` | MIT (Useful Sensors) | [usefulsensors/moonshine](https://github.com/usefulsensors/moonshine), ONNX export by [k2-fsa/sherpa-onnx](https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8) | Speech to text |
 | `piper-en-us-ljspeech-medium` | MIT (rhasspy/piper-voices); trained on LJ Speech (public domain) | [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/medium) | Text to speech, in the worker |
+| `silero-vad-v6` | MIT (Silero Team) | [snakers4/silero-vad](https://github.com/snakers4/silero-vad) v6.2.3 | Voice activity detection, in the audio process |

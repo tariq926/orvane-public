@@ -15,6 +15,7 @@ from orvane.action.types import ToolInvocation
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
 from orvane.kernel.events import Revealed
+from orvane.voice.errors import VoiceUnavailableError
 from orvane.voice.event_types import VOICE_TURN_EVENT_TYPE, VoiceTurnPayload
 from orvane.voice.latency import Stage
 from orvane.voice.ledger import VOICE_TURN_SPEC
@@ -27,7 +28,7 @@ from orvane.voice.protocol import (
     decode_from_daemon,
     encode_frame,
 )
-from orvane.voice.transport import SOCKET_NAME, read_frame, write_frame
+from orvane.voice.transport import SOCKET_NAME, read_frame, voice_directory, write_frame
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.utterance import Acted, Denied, NoMatch, Replied, UtteranceOutcome
 from orvane_daemon.voice import (
@@ -37,10 +38,8 @@ from orvane_daemon.voice import (
     SPOKEN_NO_MATCH,
     SpeechEngines,
     VoiceFrontEnd,
-    VoiceUnavailableError,
     spoken_reply,
     start_voice,
-    voice_directory,
 )
 
 _TIMEOUT_S = 5.0

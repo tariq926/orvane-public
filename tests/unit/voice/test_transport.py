@@ -13,7 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from orvane.voice.errors import ConnectionClosedError, ProtocolError, TransportError
+from orvane.voice.errors import (
+    ConnectionClosedError,
+    PeerNotTrustedError,
+    ProtocolError,
+    TransportError,
+    VoiceUnavailableError,
+)
 from orvane.voice.protocol import (
     HEADER_BYTES,
     AudioChunk,
@@ -24,9 +30,12 @@ from orvane.voice.protocol import (
 )
 from orvane.voice.transport import (
     SOCKET_NAME,
+    VOICE_DIRECTORY_NAME,
     VoiceSocketServer,
+    connect_to_daemon,
     peer_uid,
     read_frame,
+    voice_directory,
     write_frame,
 )
 
@@ -351,3 +360,47 @@ def test_the_kernel_reports_the_peer_as_this_user() -> None:
     left, right = socket.socketpair()
     with left, right:
         assert peer_uid(left) == os.geteuid()
+
+
+async def test_the_audio_process_connects_to_its_own_users_daemon(runtime_dir: Path) -> None:
+    server = VoiceSocketServer(runtime_dir, _echo)
+    await server.start()
+    try:
+        reader, writer = await connect_to_daemon(runtime_dir)
+        await write_frame(writer, encode_frame(AudioChunk(turn=1, pcm=b"\x02\x00")))
+
+        reply = decode_from_audio(*await asyncio.wait_for(read_frame(reader), _TIMEOUT_S))
+
+        assert reply == AudioChunk(turn=0, pcm=b"\x02\x00")
+        writer.close()
+    finally:
+        await server.stop()
+
+
+async def test_the_audio_process_refuses_a_daemon_run_by_another_user(runtime_dir: Path) -> None:
+    server = VoiceSocketServer(runtime_dir, _echo)
+    await server.start()
+    try:
+        with pytest.raises(PeerNotTrustedError):
+            await connect_to_daemon(runtime_dir, peer_uid_of=lambda _sock: os.geteuid() + 1)
+    finally:
+        await server.stop()
+
+
+async def test_connecting_when_no_daemon_serves_is_a_transport_error(runtime_dir: Path) -> None:
+    with pytest.raises(TransportError, match="not being served"):
+        await connect_to_daemon(runtime_dir)
+
+
+@pytest.mark.parametrize("environ", [{}, {"XDG_RUNTIME_DIR": ""}, {"XDG_RUNTIME_DIR": "run/user"}])
+def test_without_an_absolute_runtime_directory_voice_is_unavailable(
+    environ: dict[str, str],
+) -> None:
+    with pytest.raises(VoiceUnavailableError):
+        voice_directory(environ)
+
+
+def test_the_voice_directory_is_private_to_orvane_under_the_runtime_directory() -> None:
+    assert voice_directory({"XDG_RUNTIME_DIR": "/run/user/1000"}) == Path(
+        "/run/user/1000", VOICE_DIRECTORY_NAME
+    )

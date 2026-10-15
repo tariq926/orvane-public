@@ -25,14 +25,13 @@ from orvane.models.store import MODELS_DIRNAME, VerifiedModel
 from orvane.voice.errors import SpeechEngineError
 from orvane.voice.speech_to_text import MOONSHINE_MODEL_ID, OfflineSpeechToText
 from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess
-from orvane.voice.transport import SOCKET_NAME
+from orvane.voice.transport import SOCKET_NAME, VOICE_DIRECTORY_NAME
 from orvane_daemon.speech import (
     SpeechLoaders,
     Synthesizer,
     open_speech_engines,
     serve_voice,
 )
-from orvane_daemon.voice import VOICE_DIRECTORY_NAME
 
 _MODELS = {
     MOONSHINE_MODEL_ID: {
