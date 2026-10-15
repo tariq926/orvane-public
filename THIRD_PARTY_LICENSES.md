@@ -1,0 +1,21 @@
+# Third-party licences
+
+Orvane is licensed under Apache-2.0. This file lists the third-party libraries and model
+weights it depends on, with their licences. Model files are pinned in
+`config/model-manifest.yaml` (ADR 0011).
+
+## Python libraries
+
+| Library | Licence | Used for |
+|---|---|---|
+| cryptography | Apache-2.0 OR BSD-3-Clause | Ledger encryption (ADR 0002) |
+| keyring | MIT | OS keychain for the Ledger master key |
+| pydantic | MIT | Boundary models |
+| PyYAML | MIT | Configuration and manifests |
+| httpx | BSD-3-Clause | Local model runtime and model downloads |
+
+## Model weights
+
+| Model | Licence | Source | Used for |
+|---|---|---|---|
+| `moonshine-base-en-int8` | MIT (Useful Sensors) | [usefulsensors/moonshine](https://github.com/usefulsensors/moonshine), ONNX export by [k2-fsa/sherpa-onnx](https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8) | Speech to text |
