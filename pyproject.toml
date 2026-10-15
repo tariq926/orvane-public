@@ -10,6 +10,7 @@ dependencies = [
   "pydantic>=2.12",    # MIT: boundary models; 2.12 adds per-call extra="forbid" (quarantine output)
   "pyyaml>=6.0.1",     # MIT: strict loading of configuration and manifests (orvane.common.documents)
   "httpx>=0.28",       # BSD-3-Clause: async HTTP to the local model runtime (orvane.cognition, ADR 0006)
+  "sherpa-onnx>=1.13.8,<1.14",  # Apache-2.0: speech to text from pinned ONNX models (ADR 0012); typed in typings/
 ]
 
 [project.scripts]
@@ -87,13 +88,16 @@ python_version = "3.11"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-mypy_path = "packages:apps/daemon:apps/cli"
+mypy_path = "typings:packages:apps/daemon:apps/cli"
 explicit_package_bases = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["tests"]
+markers = [
+  "real_models: needs pinned models downloaded under $ORVANE_DATA (orvane models download); skipped otherwise",
+]
 addopts = "--import-mode=importlib --strict-markers --cov=packages --cov=apps --cov-report=term-missing --cov-fail-under=85"
 
 [tool.coverage.run]

@@ -33,19 +33,20 @@ from orvane.voice.errors import ProtocolError
 PROTOCOL_VERSION: Final = 1
 PCM_FORMAT: Final = "s16le, mono, 16000 Hz"
 """The only sample format on the wire, in both directions; adapters resample at the edges."""
+SAMPLE_RATE: Final = 16_000
+SAMPLE_BYTES: Final = 2
+BYTES_PER_SECOND: Final = SAMPLE_RATE * SAMPLE_BYTES
 
 HEADER_BYTES: Final = 5
 _LENGTH_BYTES: Final = 4
 _TURN_BYTES: Final = 8
-_SAMPLE_BYTES: Final = 2
 
 MAX_TURN: Final = 2**63 - 1
 MAX_CONTROL_BODY_BYTES: Final = 4 * 1024
 """Control messages are a few dozen bytes; anything near this limit is not a real peer."""
-MAX_AUDIO_BODY_BYTES: Final = _TURN_BYTES + 32_000
+MAX_AUDIO_BODY_BYTES: Final = _TURN_BYTES + BYTES_PER_SECOND
 """One second of audio per frame, far more than the 20 ms chunks a real peer sends."""
 MAX_PCM_BYTES: Final = MAX_AUDIO_BODY_BYTES - _TURN_BYTES
-BYTES_PER_SECOND: Final = 32_000
 MAX_ENDPOINT_US: Final = 10_000_000
 """Endpoint detection waits well under a second; ten is generous for a slow machine."""
 
@@ -96,7 +97,7 @@ class AudioChunk:
         """Refuse chunks no peer may send, so an invalid one is never built or encoded."""
         if not 0 <= self.turn <= MAX_TURN:
             raise ProtocolError("audio chunk turn is out of range")
-        if not self.pcm or len(self.pcm) % _SAMPLE_BYTES:
+        if not self.pcm or len(self.pcm) % SAMPLE_BYTES:
             raise ProtocolError("audio chunk must hold whole 16-bit samples")
         if len(self.pcm) > MAX_PCM_BYTES:
             raise ProtocolError("audio chunk is longer than one frame allows")

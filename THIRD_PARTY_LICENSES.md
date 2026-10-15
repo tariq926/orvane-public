@@ -13,6 +13,7 @@ weights it depends on, with their licences. Model files are pinned in
 | pydantic | MIT | Boundary models |
 | PyYAML | MIT | Configuration and manifests |
 | httpx | BSD-3-Clause | Local model runtime and model downloads |
+| sherpa-onnx, sherpa-onnx-core | Apache-2.0 (bundles onnxruntime, MIT) | Speech to text (ADR 0012) |
 
 ## Model weights
 

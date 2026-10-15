@@ -21,5 +21,9 @@ class TransportError(VoiceError):
     """The voice socket cannot be served safely: its directory or path is unsafe or taken."""
 
 
+class SpeechEngineError(VoiceError):
+    """A speech engine could not load its model, or failed on one request."""
+
+
 class LatencyMarkError(VoiceError):
     """A latency stage was marked twice, out of order, or with a clock that ran backwards."""
