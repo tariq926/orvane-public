@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from orvane.glassbox.self_audit import Listener, PathRole
 from orvane_daemon.doctor import (
     daemon_listeners,
     keychain_facts,
     outbox_orphans,
-    parse_proc_net,
     path_facts,
 )
 
@@ -33,18 +30,6 @@ TCP6 = (
 )
 
 
-def test_listening_sockets_are_read_from_proc_net_tcp() -> None:
-    assert parse_proc_net(TCP, ipv6=False) == [("127.0.0.1", 8753, 111), ("0.0.0.0", 22, 222)]  # noqa: S104 - a parsed address, not a bind
-
-
-def test_ipv6_and_mapped_addresses_are_decoded() -> None:
-    assert parse_proc_net(TCP6, ipv6=True) == [
-        ("::1", 8753, 444),
-        ("::", 8753, 555),
-        ("::ffff:127.0.0.1", 8754, 666),
-    ]
-
-
 def test_only_this_processs_sockets_count(tmp_path: Path) -> None:
     proc = tmp_path / "proc"
     (proc / "net").mkdir(parents=True)
@@ -57,6 +42,16 @@ def test_only_this_processs_sockets_count(tmp_path: Path) -> None:
     (fds / "5").symlink_to("/dev/null")
 
     assert daemon_listeners(proc) == (Listener("127.0.0.1", 8753), Listener("::", 8753))
+
+
+def test_unreadable_kernel_tables_skip_the_check(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    (proc / "net").mkdir(parents=True)
+    (proc / "net" / "tcp").write_text("header\n   0: garbage\n")
+    (proc / "self" / "fd").mkdir(parents=True)
+
+    assert daemon_listeners(proc) is None
+    assert daemon_listeners(tmp_path / "no-proc") is None
 
 
 def test_path_facts_cover_the_data_folder_ledger_and_config(tmp_path: Path) -> None:
@@ -103,8 +98,3 @@ def test_orphans_are_holding_slots_no_waiting_action_owns(tmp_path: Path) -> Non
 
     assert outbox_orphans(root, held) == 2
     assert outbox_orphans(tmp_path / "missing", held) == 0
-
-
-@pytest.mark.parametrize("line", ["", "garbage", "   0: zz:yy 0:0 0A"])
-def test_unreadable_lines_are_skipped(line: str) -> None:
-    assert parse_proc_net("header\n" + line + "\n", ipv6=False) == []

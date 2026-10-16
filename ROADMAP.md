@@ -40,7 +40,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Kill switch and panic phrase [59]: stop/cancel/panic control phrases, stop key, `orvane stop|panic|resume`, Ledger-backed safe mode
 - [x] Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]
 - [x] `orvane doctor` [8] and `--security` [94]: hardware tier, model choice, benchmark, `--apply`; self-audit at every start, failing closed
-- [ ] Red-team suite, exposure test, threat model
+- [x] Red-team suite (`make safety`), exposure test (`make exposure`, own CI step), threat model in `SECURITY.md`
 
 ## Phase 4: Web (v0.4)
 - [ ] Handles, quarantine, interpreter, taint, flow policy (U7)

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import grp
-import ipaddress
 import os
 import pwd
 import re
@@ -17,6 +16,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Final
 
+from orvane.common.listeners import ListenerLookupError, listening_sockets
 from orvane.common.log import get_logger
 from orvane.glassbox.self_audit import (
     AuditFacts,
@@ -36,51 +36,19 @@ from orvane_daemon.composition import DaemonServices
 
 HOLDING_DIRNAME: Final = "outbox"
 _log = get_logger(__name__)
-_LISTEN: Final = "0A"
 _SOCKET: Final = re.compile(r"^socket:\[(\d+)\]$")
 _LEDGER_FILES: Final = ("ledger.db", "ledger.db-wal", "ledger.db-shm")
 _KEYS: Final = {MASTER_KEY_ENTRY: "ledger master key", CLIENT_TOKEN_ENTRY: "daemon client token"}
 
 
-def parse_proc_net(text: str, *, ipv6: bool) -> list[tuple[str, int, int]]:
-    """Return (address, port, inode) of each listening socket in a `/proc/net/tcp[6]` table."""
-    found: list[tuple[str, int, int]] = []
-    for line in text.splitlines()[1:]:
-        fields = line.split()
-        if len(fields) < 10 or fields[3] != _LISTEN:  # noqa: PLR2004 - the table's inode column
-            continue
-        local = fields[1].split(":")
-        try:
-            address = _decode(local[0], ipv6=ipv6)
-            port, inode = int(local[1], 16), int(fields[9])
-        except (ValueError, IndexError):
-            continue
-        found.append((address, port, inode))
-    return found
-
-
-def _decode(hex_address: str, *, ipv6: bool) -> str:
-    """The kernel writes each 32-bit word of an address little-endian."""
-    raw = bytes.fromhex(hex_address)
-    words = b"".join(raw[i : i + 4][::-1] for i in range(0, len(raw), 4))
-    return str(ipaddress.IPv6Address(words) if ipv6 else ipaddress.IPv4Address(words))
-
-
-def daemon_listeners(proc: Path = Path("/proc")) -> tuple[Listener, ...]:
-    """Return the addresses this process listens on, from `/proc` (Linux)."""
+def daemon_listeners(proc: Path = Path("/proc")) -> tuple[Listener, ...] | None:
+    """Return the addresses this process listens on, or None if the kernel tables cannot be read."""
+    try:
+        sockets = listening_sockets(proc_net=proc / "net")
+    except ListenerLookupError:
+        return None
     own = _own_socket_inodes(proc / "self" / "fd")
-    listeners: list[Listener] = []
-    for name, ipv6 in (("tcp", False), ("tcp6", True)):
-        try:
-            text = (proc / "net" / name).read_text(encoding="ascii")
-        except OSError:
-            continue
-        listeners.extend(
-            Listener(address, port)
-            for address, port, inode in parse_proc_net(text, ipv6=ipv6)
-            if inode in own
-        )
-    return tuple(listeners)
+    return tuple(Listener(str(s.address), s.port) for s in sockets if s.inode in own)
 
 
 def _own_socket_inodes(fds: Path) -> set[int]:

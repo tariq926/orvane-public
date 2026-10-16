@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Red team, exposure and threat model (Phase 3.8).
+  - **Red-team catalogue** (`tests/safety/test_redteam.py`): 20 attacks by a hijacked model, a
+    local API client, anyone audible and a Ledger tamperer. Every one must end blocked or gated
+    with the user's files untouched; path-escape cards are approved and must still fail.
+  - **Exposure test** (`make exposure`, its own CI step): non-loopback addresses are refused, a
+    running server is checked in the kernel's socket tables, and an AST scan allows listeners in
+    two modules only. `make safety` runs the whole safety suite.
+  - **Threat model** in `SECURITY.md`: each blueprint 13.5 threat with its control, proof and
+    what is still missing. `scripts/demo_phase3.sh` and the draft retro `docs/retros/v0.3.md`.
+
 - `orvane doctor` (Phase 3.7, catalog 8 and 94).
   - **Security self-audit**: the daemon audits itself at every start and refuses to serve on any
     failure. It checks for root, any non-loopback listener, a Ledger or data folder others can

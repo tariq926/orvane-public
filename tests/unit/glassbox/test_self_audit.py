@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fakes.audit import SOUND, UID
 
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.self_audit import (
@@ -18,28 +19,6 @@ from orvane.glassbox.self_audit import (
     audit,
 )
 from orvane.kernel.risk import RiskTier
-
-UID = 1000
-SOUND = AuditFacts(
-    uid=UID,
-    listeners=(Listener("127.0.0.1", 8765), Listener("::1", 8765)),
-    paths=(
-        PathFact(PathRole.PRIVATE, Path("/d"), 0o700, UID),
-        PathFact(PathRole.PRIVATE, Path("/d/ledger.db"), 0o600, UID),
-        PathFact(PathRole.CONFIG, Path("/c/modes.yaml"), 0o644, UID),
-    ),
-    keys={"ledger-master-key": True, "daemon-client-token": True},
-    modes={
-        "default": ModeDefinition(allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE)),
-        "dev": ModeDefinition(
-            allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.DESTRUCTIVE),
-            confirm_tiers=(RiskTier.DESTRUCTIVE,),
-        ),
-    },
-    safe_mode=False,
-    outbox_orphans=0,
-    models=(ModelFact("whisper-small-en-int8", "MIT", intact=True),),
-)
 
 
 def _status(facts: AuditFacts, check: str) -> Status:
