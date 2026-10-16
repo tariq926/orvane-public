@@ -19,6 +19,7 @@ from pydantic import JsonValue
 from orvane.action.errors import ActionNotVerifiedError, NothingToUndoError, NotUndoableError
 from orvane.action.types import Rollback, ToolInvocation, ToolOutcome
 from orvane.common.errors import OrvaneError
+from orvane.common.secrets_shield import shield
 from orvane.glassbox.approvals import ApprovalCard, Approver
 from orvane.glassbox.errors import ConfirmationRequiredError, NoSuchApprovalError
 from orvane.glassbox.safety import StopSource
@@ -221,7 +222,7 @@ def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
     """Return the `/v1/utterance` response body for `outcome`."""
     match outcome:
         case Replied(text=text):
-            return {"kind": "reply", "text": text}
+            return {"kind": "reply", "text": shield(text)}
         case Acted(tool=tool, result=result):
             return {"kind": "action", "tool": tool, "result": result}
         case Held(tool=tool, seconds=seconds):

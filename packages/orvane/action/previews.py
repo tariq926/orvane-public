@@ -2,9 +2,9 @@
 
 A preview is what the user approves, so it must be accurate and plain: a sentence naming the
 effect, then the consequence its reversibility class implies (R3 says outright that it cannot be
-undone). Arguments may have come from a model, so every value shown is stripped of control
-characters, including terminal escape sequences that could repaint a screen or forge text, and
-long values are shortened.
+undone). Every value shown has its secrets hidden (the Secrets Shield) and its control
+characters replaced, including terminal escape sequences that could repaint a screen or forge
+text, since arguments may come from a model; long values are shortened.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from pydantic import JsonValue
 
 from orvane.action.manifest import ToolManifest
 from orvane.action.types import Args
+from orvane.common.secrets_shield import shield
 from orvane.kernel.risk import Reversibility
 
 MAX_VALUE_CHARS: Final = 60
@@ -102,10 +103,10 @@ def _missing(value: JsonValue) -> str:
 
 
 def _shown(text: str, *, limit: int = MAX_VALUE_CHARS) -> str:
-    """Replace control and format characters, collapse line breaks, and shorten."""
+    """Hide secrets, replace control and format characters, collapse line breaks, and shorten."""
     clean = "".join(
         " " if char in "\n\r\t" else "?" if unicodedata.category(char) in {"Cc", "Cf"} else char
-        for char in text
+        for char in shield(text)
     )
     return clean if len(clean) <= limit else clean[: limit - 1] + _ELLIPSIS
 
