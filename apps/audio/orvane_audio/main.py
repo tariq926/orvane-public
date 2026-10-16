@@ -23,6 +23,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Final, NoReturn, TextIO
 
+from orvane.common.banner import show_banner
 from orvane.common.log import get_logger
 from orvane.common.shutdown import run_until_signalled
 from orvane.models.errors import ModelSupplyError
@@ -159,6 +160,7 @@ async def run(
                     advice="falling back to open mic; ambient speech may start turns",
                 )
                 mode = MicMode.OPEN
+            show_banner(console, environ)
             _announce(console, mode=mode, data_dir=data_dir, has_keys=shortcuts is not None)
             with ConsoleWriter(console) as writer:
                 display = TerminalDisplay(writer.write, live=console.isatty(), width=_columns)

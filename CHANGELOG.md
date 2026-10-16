@@ -48,6 +48,12 @@
 - Voice: Whisper no longer hears words in amplified noise (capped boost, rumble high-pass,
   filler filter, `voice.input_clipped` warning).
 
+- Start-up portrait: `orvane-daemon` and `orvane-audio` draw a figure in blue digits when they
+  start in an interactive terminal (`orvane.common.banner`), fitted to the terminal, with
+  `NO_COLOR` honoured and `ORVANE_NO_BANNER=1` to turn it off. Only a brightness grid ships
+  (`packages/orvane/common/portrait.txt`); `scripts/make_portrait.py` regenerates it from the
+  source image and needs Pillow, which is not a runtime dependency.
+
 ## 0.1.0 — 2026-10-15 (Spark)
 
 Phase 1 Spark: five native tools with manifests and R0 undo; `ActionGateway` (policy → token →
