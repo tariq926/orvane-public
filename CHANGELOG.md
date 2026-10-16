@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-10-17 (Glass)
+
+Phase 3 Glass: actions are verified, previewed, approved by typing, held in the Outbox and
+undoable, with a kill switch, Explain-Why, the Secrets Shield, Spending Guardrails, a self-audit
+that fails closed, and a red-team suite. It also includes Phase 2 Voice, which was not tagged on
+its own.
+
 - The shipped `default` mode now allows tiers 0 to 3 and confirms tiers 2 and 3 (it allowed only
   0 and 1), so deletes and other impactful actions ask for a typed approval instead of being
   refused. Tier 4 stays denied, and voice still never approves.
