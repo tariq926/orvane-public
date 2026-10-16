@@ -12,7 +12,13 @@ from orvane.action.errors import (
     UndoError,
 )
 from orvane.action.types import Args, Rollback, ToolInvocation
-from orvane.glassbox.errors import ConfirmationRequiredError, PolicyDeniedError
+from orvane.glassbox.approvals import Approver
+from orvane.glassbox.errors import (
+    ConfirmationRequiredError,
+    NoSuchApprovalError,
+    PolicyDeniedError,
+    SecondFactorRequiredError,
+)
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.kernel.events import SessionId
@@ -363,3 +369,102 @@ async def test_unmuting_an_unmuted_output_is_undone_as_a_no_op(
     assert not ports.volume.is_muted()
     with pytest.raises(NothingToUndoError):
         await gateway.execute(UNDO, principal="t")
+
+
+# Approvals: the preview card, then exactly the previewed action, by the right factor
+
+
+async def test_an_impactful_action_asks_then_runs_exactly_as_previewed(
+    ports: Phase1Ports, action_ledger: Ledger, tmp_path: Path
+) -> None:
+    (tmp_path / "a.txt").write_text("x")
+    gateway = ports.gateway(action_ledger, mode=CONFIRMING_MODE)
+
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(MOVE, principal="user:voice")
+    card = caught.value.card
+    assert card is not None
+    assert card.summary == "Move ~/a.txt to ~/b.txt"
+    assert (tmp_path / "a.txt").exists()
+
+    await gateway.approve(card.approval, approver=Approver.TYPED, principal="user:local")
+
+    assert (tmp_path / "b.txt").exists()
+    types = [e.record.event.type for e in action_ledger.iter_events()]
+    assert types[:2] == ["approval.requested", "approval.decided"]
+
+
+async def test_a_destructive_action_runs_only_with_the_code(
+    ports: Phase1Ports, action_ledger: Ledger, tmp_path: Path
+) -> None:
+    (tmp_path / "a.txt").write_text("x")
+    gateway = ports.gateway(action_ledger, mode=CONFIRMING_MODE)
+
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(ToolInvocation("files.delete", {"path": "a.txt"}), principal="u")
+    card = caught.value.card
+    assert card is not None and card.consequence.startswith("It waits")
+    with pytest.raises(SecondFactorRequiredError):
+        await gateway.approve(card.approval, approver=Approver.TYPED, principal="u")
+
+    await gateway.approve(
+        card.approval, approver=Approver.TYPED, principal="u", code=ports.screen.codes[-1]
+    )
+
+    assert not (tmp_path / "a.txt").exists()
+    await gateway.cancel_held()
+
+
+async def test_a_grant_after_the_mode_changed_is_refused(
+    ports: Phase1Ports, action_ledger: Ledger, tmp_path: Path
+) -> None:
+    (tmp_path / "a.txt").write_text("x")
+    gateway = ports.gateway(action_ledger, mode=CONFIRMING_MODE)
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(MOVE, principal="u")
+    gateway.mode = ModeDefinition(allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE))
+
+    with pytest.raises(PolicyDeniedError):
+        await gateway.approve(caught.value.card.approval, approver=Approver.TYPED, principal="u")
+
+    assert (tmp_path / "a.txt").exists()
+
+
+async def test_a_declined_approval_never_runs(
+    ports: Phase1Ports, action_ledger: Ledger, tmp_path: Path
+) -> None:
+    (tmp_path / "a.txt").write_text("x")
+    gateway = ports.gateway(action_ledger, mode=CONFIRMING_MODE)
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(MOVE, principal="u")
+    approval = caught.value.card.approval
+
+    await gateway.decline(approval)
+
+    with pytest.raises(NoSuchApprovalError):
+        await gateway.approve(approval, approver=Approver.TYPED, principal="u")
+    assert (tmp_path / "a.txt").exists()
+    outcomes = [e.record.event.meta.get("outcome") for e in action_ledger.iter_events()]
+    assert "declined" in outcomes
+
+
+async def test_a_tier_3_undo_goes_through_an_approval(
+    ports: Phase1Ports, action_ledger: Ledger, tmp_path: Path
+) -> None:
+    gateway = ports.gateway(
+        action_ledger,
+        mode=CONFIRMING_MODE,
+        retier=retier("files.remove_empty_folder", RiskTier.DESTRUCTIVE),
+    )
+    await gateway.execute(CREATE, principal="u")
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(UNDO, principal="u")
+
+    await gateway.approve(
+        caught.value.card.approval,
+        approver=Approver.TYPED,
+        principal="u",
+        code=ports.screen.codes[-1],
+    )
+
+    assert not (tmp_path / "Orvane Test").exists()

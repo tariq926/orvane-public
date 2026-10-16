@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fakes import StaticMasterKeySource
+from fakes.actions import FakeScreen
 from fakes.scripted_backend import STOP, ScriptedBackend, scripted_model_client
 from orvane.cognition.backend import StreamChunk
 from orvane.kernel.bus import EventBus
@@ -22,6 +23,8 @@ class DaemonUnderTest:
 
     services: DaemonServices
     home: Path
+    screen: FakeScreen
+    """The daemon terminal's stand-in: the tier 3 codes it would have shown."""
 
     def close(self) -> None:
         """Close the bus, then the Ledger."""
@@ -30,6 +33,21 @@ class DaemonUnderTest:
 
 
 OpenDaemon = Callable[..., DaemonUnderTest]
+
+
+class FakeKeychain:
+    """A keychain holding every Orvane entry, with values no test should ever see reported."""
+
+    def __init__(self, missing: frozenset[str] = frozenset()) -> None:
+        self.missing = missing
+
+    def get_password(self, service_name: str, username: str, /) -> str | None:
+        return None if username in self.missing else f"secret-value-of-{username}"
+
+    def set_password(self, service_name: str, username: str, password: str, /) -> None:
+        raise AssertionError("the self-audit must never write to the keychain")
+
+
 """Opens daemon services whose model streams the given chunks (the `open_daemon` fixture)."""
 
 
@@ -47,6 +65,7 @@ def open_daemon_services(root: Path, *model: StreamChunk) -> DaemonUnderTest:
     applications = root / "applications"
     applications.mkdir()
     ledger = open_ledger(data_dir=data_dir, master_keys=StaticMasterKeySource())
+    screen = FakeScreen()
     deps = ServiceDeps(
         config_dir=CONFIG_DIR,
         home=home,
@@ -57,6 +76,8 @@ def open_daemon_services(root: Path, *model: StreamChunk) -> DaemonUnderTest:
         data_dir=data_dir,
         trash=home / ".local/share/Trash",
         model_client=scripted_model_client(ScriptedBackend(*model, STOP)),
+        code_display=screen,
+        keychain=FakeKeychain(),
     )
     services, _http = build_services(deps)
-    return DaemonUnderTest(services, home)
+    return DaemonUnderTest(services, home, screen)

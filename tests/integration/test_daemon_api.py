@@ -222,3 +222,27 @@ async def test_panic_and_resume_over_http(daemon_url: str) -> None:
 async def test_the_kill_switch_routes_need_the_client_token(daemon_url: str, route: str) -> None:
     async with httpx.AsyncClient(base_url=daemon_url, timeout=5.0) as client:
         assert (await client.post(route)).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_the_confirmed_field_can_no_longer_skip_confirmation(daemon_url: str) -> None:
+    async with httpx.AsyncClient(base_url=daemon_url, timeout=5.0) as client:
+        response = await client.post(
+            "/v1/tool",
+            headers=AUTH,
+            json={"tool": "files.create_folder", "args": {"path": "X"}, "confirmed": True},
+        )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [b"{}", b'{"approval": 3}', b'{"approval": "apr_x", "args": {}}', b"[]", b"nope"],
+)
+async def test_a_malformed_approval_is_refused(daemon_url: str, body: bytes) -> None:
+    async with httpx.AsyncClient(base_url=daemon_url, timeout=5.0) as client:
+        response = await client.post("/v1/approve", headers=AUTH, content=body)
+
+    assert response.status_code == 400

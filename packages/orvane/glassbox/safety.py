@@ -218,8 +218,11 @@ class KillSwitch:
     async def _halt(self) -> int:
         self._gateway.brake.advance()
         revoked = self._gateway.tokens.revoke_all()
+        voided = await self._gateway.void_approvals()
         cancelled = await self._gateway.cancel_held()
-        _log.info("safety.halted", cancelled=cancelled, tokens_revoked=revoked)
+        _log.info(
+            "safety.halted", cancelled=cancelled, tokens_revoked=revoked, approvals_voided=voided
+        )
         return cancelled
 
     async def _record(self, event_type: str, source: StopSource, cancelled: int) -> None:

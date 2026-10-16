@@ -103,6 +103,7 @@ testpaths = ["tests"]
 pythonpath = ["tests"]
 markers = [
   "real_models: needs pinned models downloaded under $ORVANE_DATA (orvane models download); skipped otherwise",
+  "exposure: Orvane is reachable only from this computer (U21); also run as its own CI step",
 ]
 addopts = "--import-mode=importlib --strict-markers --cov=packages --cov=apps --cov-report=term-missing --cov-fail-under=85"
 

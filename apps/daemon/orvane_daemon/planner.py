@@ -15,7 +15,7 @@ from orvane.cognition.messages import ChatMessage, ChatRequest, Role, ToolCall
 from orvane.cognition.tiers import Tier
 from orvane.glassbox.gateway import ActionGateway
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.events import SessionId
+from orvane.kernel.events import EventId, SessionId
 from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.sentences import SentenceBuffer
 
@@ -55,6 +55,8 @@ class PlannerDeps:
     """Receives `FIRST_MODEL_TEXT` when the model's first output arrives (voice latency)."""
     since: int | None = None
     """The stop epoch when the request began; a stop while the model thinks refuses its call."""
+    cause: EventId | None = None
+    """The recorded request, so the action the model chose can be explained."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -101,7 +103,10 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
     if response.tool_calls:
         call = response.tool_calls[0]
         outcome = await deps.gateway.execute(
-            _invocation_from_call(call), principal=deps.principal, since=deps.since
+            _invocation_from_call(call),
+            principal=deps.principal,
+            since=deps.since,
+            cause=deps.cause,
         )
         yield PlannerResult(kind="action", outcome=outcome)
         return
