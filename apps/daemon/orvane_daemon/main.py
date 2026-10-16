@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Final
 
 import keyring
 
+from orvane.common.banner import show_banner
 from orvane.common.clock import SystemMonotonicClock
 from orvane.common.log import get_logger
 from orvane.common.loopback import LoopbackServer
@@ -88,6 +90,7 @@ def _report_voice_failure(task: asyncio.Task[None]) -> None:
 def main() -> None:
     """CLI entry for `orvane-daemon`; Ctrl-C or SIGTERM shuts it down cleanly."""
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
+    show_banner(sys.stdout, os.environ)
     token = load_or_create_client_token(keyring)
     run_until_signalled(
         run(
