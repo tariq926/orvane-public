@@ -33,6 +33,21 @@ class DaemonUnderTest:
 
 
 OpenDaemon = Callable[..., DaemonUnderTest]
+
+
+class FakeKeychain:
+    """A keychain holding every Orvane entry, with values no test should ever see reported."""
+
+    def __init__(self, missing: frozenset[str] = frozenset()) -> None:
+        self.missing = missing
+
+    def get_password(self, service_name: str, username: str, /) -> str | None:
+        return None if username in self.missing else f"secret-value-of-{username}"
+
+    def set_password(self, service_name: str, username: str, password: str, /) -> None:
+        raise AssertionError("the self-audit must never write to the keychain")
+
+
 """Opens daemon services whose model streams the given chunks (the `open_daemon` fixture)."""
 
 
@@ -62,6 +77,7 @@ def open_daemon_services(root: Path, *model: StreamChunk) -> DaemonUnderTest:
         trash=home / ".local/share/Trash",
         model_client=scripted_model_client(ScriptedBackend(*model, STOP)),
         code_display=screen,
+        keychain=FakeKeychain(),
     )
     services, _http = build_services(deps)
     return DaemonUnderTest(services, home, screen)

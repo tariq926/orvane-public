@@ -16,10 +16,12 @@ from orvane.glassbox.approvals import Approver
 from orvane.glassbox.errors import NothingToExplainError
 from orvane.glassbox.explain import Channel, Route, request_draft
 from orvane.glassbox.safety import StopSource
+from orvane.glassbox.self_audit import AuditReport
 from orvane.kernel.events import EventId, SessionId, SubjectId
 from orvane.kernel.replay import ReplayTape
 from orvane_daemon.auth import authorize
 from orvane_daemon.composition import DaemonServices
+from orvane_daemon.doctor import run_audit
 from orvane_daemon.routes import Handler, dispatch
 from orvane_daemon.stack import new_session_id
 from orvane_daemon.utterance import (
@@ -63,6 +65,7 @@ class DaemonApi:
                     ("POST", "/v1/approve"): self._approve_route,
                     ("POST", "/v1/decline"): self._decline_route,
                     ("POST", "/v1/why"): self._why_route,
+                    ("GET", "/v1/doctor/security"): self._security_route,
                     ("POST", "/v1/tool"): self._tool_route,
                     ("POST", "/v1/forget"): self._forget_route,
                     ("POST", "/v1/replay"): self._replay_route,
@@ -78,7 +81,14 @@ class DaemonApi:
         return await self._routes(request)
 
     async def _health(self, _request: Request) -> Response:
-        return Response.json(200, {"status": "ok", "session": self.services.session})
+        return Response.json(
+            200,
+            {
+                "status": "ok",
+                "session": self.services.session,
+                "audit": self.services.audit_status.value,
+            },
+        )
 
     async def _utterance_route(self, request: Request) -> Response:
         return await self._utterance(request.body)
@@ -161,6 +171,17 @@ class DaemonApi:
         )
         cause = (await self.services.gateway.writer.append(draft)).event.id
         return await self._gateway_action(invocation, cause=cause)
+
+    async def _security_route(self, _request: Request) -> Response:
+        """Run the full self-audit, model hashes included; it can take a few seconds."""
+        report = await run_audit(
+            self.services,
+            config_dir=self.services.config_dir,
+            keychain=self.services.keychain,
+            full=True,
+        )
+        self.services.audit_status = report.status
+        return Response.json(200, audit_body(report))
 
     async def _why_route(self, request: Request) -> Response:
         """Explain an action by id, or the most recent one for an empty body."""
@@ -350,3 +371,12 @@ def _parse_why(body: bytes) -> EventId | Literal[False] | None:
     if action is None:
         return None
     return EventId(action) if isinstance(action, str) else False
+
+
+def audit_body(report: AuditReport) -> dict[str, JsonValue]:
+    """The JSON form of a self-audit: overall status and every finding."""
+    findings: list[JsonValue] = [
+        {"check": f.check, "status": f.status.value, "detail": f.detail, "fix": f.fix}
+        for f in report.findings
+    ]
+    return {"kind": "audit", "status": report.status.value, "findings": findings}
