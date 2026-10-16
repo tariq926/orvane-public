@@ -27,7 +27,9 @@ fallback must toggle rather than hold.
   maps that to `STOP` (cancel speech, reply and actions, close mic). No model is involved.
 - **Portal GlobalShortcuts first.** On Linux desktops that expose
   `org.freedesktop.portal.GlobalShortcuts`, the audio process creates a session and binds
-  hold-Space (talk) and Escape (stop). Activated / Deactivated drive the client. The first
+  Meta+Space (talk), Meta+Esc (stop), and Meta+Shift+Space (dictate). Bare Space/Esc are
+  not preferred: portals install them as desktop global accels that steal those keys from
+  every other app (observed on KDE). Activated / Deactivated drive the client. The first
   run may show a portal permission dialog; until accepted, binding fails and the process
   falls back. Override with `ORVANE_SHORTCUTS=portal|terminal|auto` (default `auto`).
 - **Terminal fallback.** When the portal is unavailable (or `ORVANE_SHORTCUTS=terminal`) and

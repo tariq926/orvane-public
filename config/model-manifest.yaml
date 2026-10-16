@@ -3,7 +3,28 @@
 # URLs point at immutable revisions; a pin change is a reviewed code change.
 version: 1
 models:
-  # Speech to text (U18). Moonshine base, English, int8, exported to ONNX for sherpa-onnx.
+  # Speech to text finals (U18, ADR 0012). Whisper small.en int8 via sherpa-onnx — clearer
+  # than Moonshine base on short and long conversational English. MIT (OpenAI Whisper).
+  - id: whisper-small-en-int8
+    license: MIT
+    files:
+      - path: small.en-encoder.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/resolve/d9533f69affd85061aee349af7fea5cb2996dbbe/small.en-encoder.int8.onnx
+        sha256: 8bdac288f369aa94ee2194059238c465ed82ea9d47ee8fa4a8c0a891873e462f
+        size: 112442483
+        format: onnx
+      - path: small.en-decoder.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/resolve/d9533f69affd85061aee349af7fea5cb2996dbbe/small.en-decoder.int8.onnx
+        sha256: 710ccf890e10f3faa15f51ec346081a2723c9f3adb6e4da81c6573a5a6f877fb
+        size: 262223042
+        format: onnx
+      - path: small.en-tokens.txt
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/resolve/d9533f69affd85061aee349af7fea5cb2996dbbe/small.en-tokens.txt
+        sha256: 306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930
+        size: 835554
+        format: text
+
+  # Lightweight STT fallback when Whisper is not downloaded. Moonshine base, English, int8.
   # Weights: MIT, Useful Sensors (https://github.com/usefulsensors/moonshine).
   - id: moonshine-base-en-int8
     license: MIT
@@ -52,8 +73,8 @@ models:
         format: text
 
   # Streaming speech to text for live partials (U18, ADR 0017). Zipformer transducer, English,
-  # int8, chunk-16 left-128. Apache-2.0 (k2-fsa / Next-gen Kaldi). Final transcripts still use
-  # Moonshine (ADR 0012); this model only drives partials and semantic endpoint hints.
+  # int8, chunk-16 left-128. Apache-2.0 (k2-fsa / Next-gen Kaldi). Final transcripts use Whisper
+  # (ADR 0012); this model only drives partials and semantic endpoint hints.
   - id: zipformer-en-streaming-int8
     license: Apache-2.0
     files:

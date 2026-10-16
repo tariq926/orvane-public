@@ -1,9 +1,11 @@
 """xdg-desktop-portal GlobalShortcuts for system-wide hold-to-talk (ADR 0016).
 
-Bind once per process: hold Space talks, Escape stops. Activated / Deactivated
-signals drive the same ShortcutEvent stream as the terminal fallback. The first
-run may show a portal dialog; until the user accepts, binding fails and the
-audio process falls back to terminal keys or open mic.
+Bind once per process: hold Meta+Space to talk, Meta+Esc to stop, Meta+Shift+Space
+to dictate. Bare Space/Esc are never preferred — KDE/GNOME GlobalShortcuts consume
+bound keys system-wide and would steal typing. Activated / Deactivated signals drive
+the same ShortcutEvent stream as the terminal fallback. The first run may show a
+portal dialog; until the user accepts, binding fails and the audio process falls
+back to terminal keys or open mic.
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ def session_handle_from_results(results: dict[str, object]) -> str:
 
 @final
 class PortalShortcuts:
-    """Hold Space to talk and Escape to stop, system-wide via the desktop portal."""
+    """Hold Meta+Space to talk and Meta+Esc to stop, system-wide via the portal."""
 
     def __init__(self) -> None:
         """Prepare queues; call `start` before reading events."""
@@ -110,8 +112,9 @@ class PortalShortcuts:
         _log.info(
             "audio.shortcuts",
             source="portal",
-            ptt="Space (hold)",
-            stop="Esc",
+            ptt="Meta+Space (hold)",
+            stop="Meta+Esc",
+            dictate="Meta+Shift+Space (hold)",
         )
 
     async def aclose(self) -> None:
@@ -167,26 +170,28 @@ class PortalShortcuts:
 
     async def _bind_shortcuts(self, router: DBusRouter, session_path: str) -> None:
         token = f"orvane_bind_{secrets.token_hex(8)}"
+        # Prefer chords: a bare SPACE/Escape preferred_trigger is installed as a
+        # desktop global accel and blocks those keys in every other app (dogfood).
         shortcuts = [
             (
                 PTT_ID,
                 {
                     "description": ("s", "Hold to talk to Orvane"),
-                    "preferred_trigger": ("s", "SPACE"),
+                    "preferred_trigger": ("s", "<Super>space"),
                 },
             ),
             (
                 DICTATE_ID,
                 {
                     "description": ("s", "Hold to dictate into the focused app"),
-                    "preferred_trigger": ("s", "<Shift>SPACE"),
+                    "preferred_trigger": ("s", "<Super><Shift>space"),
                 },
             ),
             (
                 STOP_ID,
                 {
                     "description": ("s", "Stop Orvane speech and actions"),
-                    "preferred_trigger": ("s", "Escape"),
+                    "preferred_trigger": ("s", "<Super>Escape"),
                 },
             ),
         ]

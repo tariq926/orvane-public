@@ -39,6 +39,7 @@ distribution (ADR 0013).
 
 | Model | Licence | Source | Used for |
 |---|---|---|---|
-| `moonshine-base-en-int8` | MIT (Useful Sensors) | [usefulsensors/moonshine](https://github.com/usefulsensors/moonshine), ONNX export by [k2-fsa/sherpa-onnx](https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8) | Speech to text |
+| `whisper-small-en-int8` | MIT (OpenAI Whisper) | [openai/whisper](https://github.com/openai/whisper), ONNX export by [k2-fsa/sherpa-onnx](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en) | Speech to text (preferred finals) |
+| `moonshine-base-en-int8` | MIT (Useful Sensors) | [usefulsensors/moonshine](https://github.com/usefulsensors/moonshine), ONNX export by [k2-fsa/sherpa-onnx](https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8) | Speech to text (fallback) |
 | `piper-en-us-ljspeech-medium` | MIT (rhasspy/piper-voices); trained on LJ Speech (public domain) | [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/medium) | Text to speech, in the worker |
 | `silero-vad-v6` | MIT (Silero Team) | [snakers4/silero-vad](https://github.com/snakers4/silero-vad) v6.2.3 | Voice activity detection, in the audio process |

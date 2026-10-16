@@ -17,15 +17,17 @@ from typing import Protocol
 
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
-from orvane.models.errors import ModelMissingError, ModelSupplyError
+from orvane.models.errors import ModelMissingError, ModelSupplyError, UnknownModelError
 from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
 from orvane.models.store import MODELS_DIRNAME, ModelStore, VerifiedModel
 from orvane.voice.errors import SpeechEngineError
 from orvane.voice.speech_to_text import (
     MOONSHINE_MODEL_ID,
+    WHISPER_MODEL_ID,
     MoonshineRecognizer,
     OfflineSpeechToText,
     Recognizer,
+    WhisperRecognizer,
 )
 from orvane.voice.streaming_stt import (
     ZIPFORMER_MODEL_ID,
@@ -63,7 +65,8 @@ def _piper(voice: VerifiedModel) -> Synthesizer:
 class SpeechLoaders:
     """How verified models become engines; real ones by default, fakes in tests."""
 
-    recognizer: Callable[[VerifiedModel], Recognizer] = field(default=MoonshineRecognizer.load)
+    whisper: Callable[[VerifiedModel], Recognizer] = field(default=WhisperRecognizer.load)
+    moonshine: Callable[[VerifiedModel], Recognizer] = field(default=MoonshineRecognizer.load)
     streaming: Callable[[VerifiedModel], OnlineEngine] = field(default=ZipformerOnlineEngine.load)
     synthesizer: Callable[[VerifiedModel], Synthesizer] = field(default=_piper)
 
@@ -138,7 +141,14 @@ def _store(config_dir: Path, data_dir: Path) -> ModelStore:
 
 
 def _recognizer(store: ModelStore, loaders: SpeechLoaders) -> Recognizer:
-    return loaders.recognizer(store.verify(MOONSHINE_MODEL_ID))
+    """Prefer Whisper small.en for accuracy; fall back to Moonshine when it is missing."""
+    try:
+        recognizer = loaders.whisper(store.verify(WHISPER_MODEL_ID))
+    except (ModelMissingError, UnknownModelError):
+        _log.info("voice.stt_engine", engine="moonshine", reason="whisper_missing")
+        return loaders.moonshine(store.verify(MOONSHINE_MODEL_ID))
+    _log.info("voice.stt_engine", engine="whisper-small-en")
+    return recognizer
 
 
 def _streaming_optional(store: ModelStore, loaders: SpeechLoaders) -> OnlineEngine | None:

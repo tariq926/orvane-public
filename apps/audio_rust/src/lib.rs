@@ -8,5 +8,6 @@ pub mod client;
 pub mod devices;
 pub mod endpoint;
 pub mod protocol;
+pub mod shortcuts;
 pub mod transport;
 pub mod vad;

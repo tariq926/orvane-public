@@ -14,6 +14,7 @@ listens for push-to-talk and stop keys (ADR 0016).
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import sys
@@ -147,18 +148,26 @@ async def run(
                     yield AudioDevices(microphone, speaker)
 
         mode = mic_mode(dict(environ))
-        async with open_shortcuts(stdin=sys.stdin) as shortcuts:
+        # Open-mic does not need GlobalShortcuts; binding them on KDE steals keys for typing.
+        shortcut_env = dict(environ)
+        if mode is MicMode.OPEN and shortcut_env.get("ORVANE_SHORTCUTS", "auto") == "auto":
+            shortcut_env["ORVANE_SHORTCUTS"] = "terminal"
+        async with open_shortcuts(stdin=sys.stdin, environ=shortcut_env) as shortcuts:
             if mode is MicMode.PTT and shortcuts is None:
                 _log.warning(
                     "audio.ptt_without_keys",
                     advice="falling back to open mic; ambient speech may start turns",
                 )
                 mode = MicMode.OPEN
+            _announce(console, mode=mode, data_dir=data_dir, has_keys=shortcuts is not None)
             with ConsoleWriter(console) as writer:
                 display = TerminalDisplay(writer.write, live=console.isatty(), width=_columns)
                 client = AudioClient(
                     detector,
-                    config=endpoint_config(echo_cancelled=route.echo_cancelled),
+                    config=endpoint_config(
+                        echo_cancelled=route.echo_cancelled,
+                        open_mic=mode is MicMode.OPEN,
+                    ),
                     display=display,
                     mode=mode,
                     shortcuts=shortcuts,
@@ -170,25 +179,55 @@ def _columns() -> int:
     return shutil.get_terminal_size().columns
 
 
+def _announce(console: TextIO, *, mode: MicMode, data_dir: Path, has_keys: bool) -> None:
+    """Tell the operator how to talk; INFO logs alone are easy to miss in a quiet terminal."""
+    if mode is MicMode.PTT and has_keys:
+        how = "focus this terminal, press Space to start, talk, Space again to send; Esc stops"
+    elif mode is MicMode.PTT:
+        how = "push-to-talk has no keys; set ORVANE_MIC_MODE=open or ORVANE_SHORTCUTS=terminal"
+    else:
+        how = "open mic — speak and pause; Esc stops if keys are bound"
+    line = f"orvane-audio ready ({mode.value}): {how}\n"
+    console.write(line)
+    console.flush()
+    _log.info("audio.ready", mode=mode.value, data_dir=str(data_dir), keys=has_keys)
+
+
 def _load_detector(config_dir: Path, data_dir: Path) -> SileroVad:
     store = ModelStore(data_dir / MODELS_DIRNAME, load_manifest(config_dir / MANIFEST_FILENAME))
     return SileroVad.load(store.verify(SILERO_MODEL_ID))
 
 
+def _configure_logging() -> None:
+    """Show structured INFO events on stderr (default root level hides them)."""
+    root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
+    else:
+        root.setLevel(logging.INFO)
+
+
 def main() -> None:
     """CLI entry for `orvane-audio`; Ctrl-C or SIGTERM shuts it down cleanly."""
+    _configure_logging()
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
+    data_dir = default_data_dir()
     try:
         run_until_signalled(
             run(
                 config_dir=config_dir,
-                data_dir=default_data_dir(),
+                data_dir=data_dir,
                 environ=os.environ,
                 console=sys.stdout,
             )
         )
     except (VoiceError, ModelSupplyError) as err:
-        _log.error("audio.failed", reason=type(err).__name__)
+        _log.error(
+            "audio.failed",
+            reason=type(err).__name__,
+            data_dir=str(data_dir),
+            advice=f"orvane models download {SILERO_MODEL_ID}",
+        )
         sys.exit(EXIT_FAILED)
 
 

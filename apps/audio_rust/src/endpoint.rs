@@ -39,6 +39,25 @@ impl EndpointConfig {
             ..Self::default()
         }
     }
+
+    /// Echo-cancelled settings; open mic waits longer after speech and starts a bit firmer.
+    pub fn for_mode(open_mic: bool) -> Self {
+        let base = Self::echo_cancelled();
+        if !open_mic {
+            return base;
+        }
+        let start_frames = 4;
+        Self {
+            start_threshold: 0.55,
+            start_frames,
+            end_frames: 25,
+            preroll_frames: base
+                .preroll_frames
+                .max(base.barge_in_frames as usize)
+                .max(start_frames as usize),
+            ..base
+        }
+    }
 }
 
 #[derive(Debug)]

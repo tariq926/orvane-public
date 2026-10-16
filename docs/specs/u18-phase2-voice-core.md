@@ -227,6 +227,6 @@ progress, partials stopping with the turn, and no reply text for a cancelled rep
 
 ## Follow-ups
 
-- Download `zipformer-en-streaming-int8` for streaming partials (`orvane models download`).
-- Phase 2b: port portal GlobalShortcuts and terminal Space/Esc/d HUD into `orvane-audio-rust`
-  (capture/VAD/AEC/socket already ship in `apps/audio_rust`).
+- Phase 2b remaining: Dictate Anywhere typing and live transcript HUD in `orvane-audio-rust`
+  (portal GlobalShortcuts + terminal Space/Esc/d now ship; Python `orvane-audio` is still the
+  full dogfood path for Whisper/Zipformer/Piper).

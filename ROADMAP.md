@@ -29,7 +29,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Dictate Anywhere [19]; Voice Macros [22]
 - [x] Model scheduler + Battery-Aware Model Swap [72]
 - [x] Echo cancel without PipeWire (in-process NLMS)
-- [x] Phase 2b: Rust audio engine (capture, Silero VAD, endpoint, software AEC, voice socket); portal/terminal shortcuts still Python
+- [x] Phase 2b: Rust audio engine (capture, Silero VAD, endpoint, software AEC, voice socket, portal/terminal shortcuts); Python `orvane-audio` remains full dogfood (STT/TTS/dictate typing)
 
 ## Phase 3: Glass (v0.3)
 - [ ] Verified execution (U5)

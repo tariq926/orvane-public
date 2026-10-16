@@ -25,6 +25,20 @@ class OfflineRecognizer:
         debug: bool = False,
         provider: str = "cpu",
     ) -> Self: ...
+    @classmethod
+    def from_whisper(
+        cls,
+        encoder: str,
+        decoder: str,
+        tokens: str,
+        language: str = "en",
+        task: str = "transcribe",
+        num_threads: int = 1,
+        decoding_method: str = "greedy_search",
+        debug: bool = False,
+        provider: str = "cpu",
+        tail_paddings: int = -1,
+    ) -> Self: ...
     def create_stream(self) -> OfflineStream: ...
     def decode_stream(self, s: OfflineStream) -> None: ...
 

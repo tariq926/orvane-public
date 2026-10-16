@@ -95,7 +95,11 @@ class _Loaders:
         return self.synthesizer
 
     def as_loaders(self) -> SpeechLoaders:
-        return SpeechLoaders(recognizer=self.recognizer, synthesizer=self.synthesize_with)
+        return SpeechLoaders(
+            whisper=self.recognizer,
+            moonshine=self.recognizer,
+            synthesizer=self.synthesize_with,
+        )
 
 
 def _install(tmp_path: Path, *, model_ids: Sequence[str] = tuple(_MODELS)) -> tuple[Path, Path]:

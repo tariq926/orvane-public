@@ -21,8 +21,12 @@ from orvane.models.store import VerifiedModel
 from orvane.voice.errors import SpeechEngineError
 from orvane.voice.speech_to_text import (
     MOONSHINE_MODEL_ID,
+    WHISPER_MODEL_ID,
     MoonshineRecognizer,
     OfflineSpeechToText,
+    WhisperRecognizer,
+    _clean_transcript,
+    prepare_waveform,
 )
 
 _TIMEOUT_S = 5.0
@@ -59,7 +63,22 @@ async def test_wire_pcm_is_decoded_as_full_scale_samples_at_16_khz() -> None:
 
     await OfflineSpeechToText(recognizer).transcribe(_pcm(0, 16384, -32768, 32767))
 
-    assert recognizer.calls == [([0.0, 0.5, -1.0, 32767 / 32768], 16_000)]
+    samples, rate = recognizer.calls[0]
+    assert rate == 16_000
+    assert samples[:4] == [0.0, 0.5, -1.0, 32767 / 32768]
+    assert len(samples) >= 16_000 // 4  # short turns are padded for the encoder
+
+
+def test_quiet_peaks_are_boosted_and_loud_peaks_are_left_alone() -> None:
+    quiet = prepare_waveform(_pcm(100, -100, 50))
+    assert max(abs(sample) for sample in quiet) == pytest.approx(0.9)
+    loud = prepare_waveform(_pcm(0, 16384, -32768, 32767))
+    assert loud[:4] == [0.0, 0.5, -1.0, 32767 / 32768]
+
+
+@pytest.mark.parametrize("raw", ["[BLANK_AUDIO]", "[BLANK_AUDIO", " blank_audio "])
+def test_whisper_blank_audio_placeholder_is_empty(raw: str) -> None:
+    assert _clean_transcript(raw) == ""
 
 
 async def test_the_transcript_is_trimmed_to_single_spaces() -> None:
@@ -90,15 +109,14 @@ async def test_an_engine_failure_is_reported_without_its_message(error: Exceptio
     assert caught.value.__context__ is None
 
 
-async def test_the_wire_byte_order_is_honoured_on_big_endian_hosts(
+def test_the_wire_byte_order_is_honoured_on_big_endian_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    recognizer = _Recognizer()
+    from orvane.voice.speech_to_text import pcm_to_floats
+
     monkeypatch.setattr(sys, "byteorder", "big")
-
-    await OfflineSpeechToText(recognizer).transcribe(_pcm(0x0100))
-
-    assert recognizer.calls[0][0] == [0x0001 / 32768]
+    # Little-endian wire bytes 00 01 become sample 0x0001 after byteswap on a big-endian host.
+    assert pcm_to_floats(_pcm(0x0100)) == [0x0001 / 32768]
 
 
 class _BlockingRecognizer:
@@ -209,14 +227,61 @@ def test_only_the_moonshine_model_is_accepted(tmp_path: Path) -> None:
         MoonshineRecognizer.load(other, factory=lambda **_: _FakeOfflineRecognizer())
 
 
+_WHISPER_FILES = {
+    "small.en-encoder.int8.onnx": ONNX_BYTES,
+    "small.en-decoder.int8.onnx": ONNX_BYTES,
+    "small.en-tokens.txt": TEXT_BYTES,
+}
+
+
+@pytest.fixture
+def whisper(tmp_path: Path) -> VerifiedModel:
+    """A verified model laid out like Whisper small.en, with stand-in bytes."""
+    return verified_stand_in(tmp_path, _WHISPER_FILES, WHISPER_MODEL_ID)
+
+
+def test_whisper_is_loaded_from_the_verified_files(whisper: VerifiedModel) -> None:
+    received: dict[str, object] = {}
+    runtime = _FakeOfflineRecognizer()
+
+    def factory(**kwargs: object) -> _FakeOfflineRecognizer:
+        received.update(kwargs)
+        return runtime
+
+    recognizer = WhisperRecognizer.load(whisper, threads=2, factory=factory)
+
+    assert received == {
+        "encoder": str(whisper.path("small.en-encoder.int8.onnx")),
+        "decoder": str(whisper.path("small.en-decoder.int8.onnx")),
+        "tokens": str(whisper.path("small.en-tokens.txt")),
+        "language": "en",
+        "task": "transcribe",
+        "num_threads": 2,
+    }
+    assert recognizer.recognize([0.1], 16_000) == "lamps light up"
+
+
+def test_only_the_whisper_model_is_accepted(tmp_path: Path) -> None:
+    other = verified_stand_in(tmp_path, {"a.onnx": ONNX_BYTES}, "other")
+
+    with pytest.raises(SpeechEngineError):
+        WhisperRecognizer.load(other, factory=lambda **_: _FakeOfflineRecognizer())
+
+
 # The real model, when downloaded
 
 
 @pytest.mark.real_models
 async def test_the_real_model_hears_nothing_in_silence() -> None:
-    model = await asyncio.to_thread(downloaded_model, MOONSHINE_MODEL_ID)
+    model = await asyncio.to_thread(downloaded_model, WHISPER_MODEL_ID)
     if model is None:
-        pytest.skip("run `orvane models download moonshine-base-en-int8` with ORVANE_DATA set")
-    recognizer = await asyncio.to_thread(MoonshineRecognizer.load, model)
+        model = await asyncio.to_thread(downloaded_model, MOONSHINE_MODEL_ID)
+        if model is None:
+            pytest.skip(
+                "run `orvane models download whisper-small-en-int8` (or moonshine-base-en-int8)"
+            )
+        recognizer = await asyncio.to_thread(MoonshineRecognizer.load, model)
+    else:
+        recognizer = await asyncio.to_thread(WhisperRecognizer.load, model)
 
     assert await OfflineSpeechToText(recognizer).transcribe(bytes(32_000)) == ""

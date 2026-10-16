@@ -1,9 +1,12 @@
 //! Voice client loop: capture → VAD → endpoint → socket; play daemon audio with AEC.
+//!
+//! Push-to-talk and stop keys (ADR 0016) gate turns the same way as Python `orvane-audio`.
 
 use crate::aec::SoftwareEchoCanceller;
 use crate::devices::{Capture, Player};
 use crate::endpoint::{EndpointConfig, EndpointEvent, Endpointer};
 use crate::protocol::{FromAudio, FRAME_BYTES, PROTOCOL_VERSION};
+use crate::shortcuts::{FollowUp, MicMode, ShortcutEvent, ShortcutKind, ShortcutPump};
 use crate::transport::VoiceConnection;
 use crate::vad::SileroVad;
 use std::collections::VecDeque;
@@ -19,20 +22,39 @@ pub struct AudioEngine {
     aec: SoftwareEchoCanceller,
     conn: VoiceConnection,
     turn: i64,
+    /// Whether the current `turn` is open on the voice socket.
+    in_turn: bool,
     reply_turn: Option<i64>,
     preroll: VecDeque<Vec<u8>>,
     preroll_max: usize,
+    mode: MicMode,
+    shortcuts: Option<ShortcutPump>,
+    /// Talk key is down (portal) or toggled on (terminal); kept for parity with Python.
+    #[allow(dead_code)]
+    ptt_held: bool,
+    follow_up: FollowUp,
 }
 
 impl AudioEngine {
     pub fn open(socket: &Path, silero: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let mode = crate::shortcuts::mic_mode();
+        let mut effective = mode;
+        let shortcuts = ShortcutPump::open(mode);
+        if mode == MicMode::Ptt && shortcuts.is_none() {
+            warn!(
+                advice = "falling back to open mic; ambient speech may start turns",
+                "audio.ptt_without_keys"
+            );
+            effective = MicMode::Open;
+        }
         let capture = Capture::open()?;
         let player = Player::open()?;
         let vad = SileroVad::load(silero)?;
-        let config = EndpointConfig::echo_cancelled();
+        let config = EndpointConfig::for_mode(effective == MicMode::Open);
         let preroll_max = config.preroll_frames;
         let conn = VoiceConnection::connect(socket)?;
-        info!(?socket, "connected to daemon voice socket");
+        info!(?socket, ?effective, "connected to daemon voice socket");
+        announce(effective, shortcuts.is_some());
         Ok(Self {
             capture,
             player,
@@ -41,9 +63,14 @@ impl AudioEngine {
             aec: SoftwareEchoCanceller::new(),
             conn,
             turn: 0,
+            in_turn: false,
             reply_turn: None,
             preroll: VecDeque::with_capacity(preroll_max),
             preroll_max,
+            mode: effective,
+            shortcuts,
+            ptt_held: false,
+            follow_up: FollowUp::new(),
         })
     }
 
@@ -51,6 +78,20 @@ impl AudioEngine {
         loop {
             while let Some(msg) = self.conn.try_recv()? {
                 self.on_daemon(msg);
+            }
+            let key_events: Vec<ShortcutEvent> = self
+                .shortcuts
+                .as_ref()
+                .map(|pump| {
+                    let mut batch = Vec::new();
+                    while let Some(event) = pump.try_recv() {
+                        batch.push(event);
+                    }
+                    batch
+                })
+                .unwrap_or_default();
+            for event in key_events {
+                self.on_shortcut(event)?;
             }
             let Some(mut frame) = self.capture.next_frame() else {
                 std::thread::sleep(Duration::from_millis(5));
@@ -60,30 +101,89 @@ impl AudioEngine {
             let probability = self.vad.probability(&frame)?;
             let playing = self.player.playing();
             let event = self.endpointer.push(probability, playing);
-            match event {
-                Some(EndpointEvent::TurnStarted) => {
-                    self.start_turn(playing)?;
-                    self.conn.send_audio(self.turn, &frame)?;
-                }
-                Some(EndpointEvent::TurnEnded { endpoint_us }) => {
-                    self.conn.send_audio(self.turn, &frame)?;
-                    self.end_turn(endpoint_us)?;
-                }
-                None if self.endpointer.speaking() => {
-                    self.conn.send_audio(self.turn, &frame)?;
-                }
-                None => {
-                    self.preroll.push_back(frame);
-                    if self.preroll.len() > self.preroll_max {
-                        self.preroll.pop_front();
+
+            if self.in_turn {
+                self.conn.send_audio(self.turn, &frame)?;
+                if self.mode == MicMode::Open {
+                    if let Some(EndpointEvent::TurnEnded { endpoint_us }) = event {
+                        self.end_turn(endpoint_us)?;
                     }
                 }
+                continue;
+            }
+
+            self.preroll.push_back(frame.clone());
+            if self.preroll.len() > self.preroll_max {
+                self.preroll.pop_front();
+            }
+
+            if let Some(EndpointEvent::TurnStarted) = event {
+                // Push-to-talk: ambient speech starts a turn only to barge in, or in the
+                // follow-up window after a reply (blueprint feature 13).
+                if self.mode == MicMode::Ptt && !playing && !self.follow_up.active() {
+                    continue;
+                }
+                self.start_turn(playing)?;
+                self.conn.send_audio(self.turn, &frame)?;
             }
         }
     }
 
+    fn on_shortcut(&mut self, event: ShortcutEvent) -> Result<(), Box<dyn std::error::Error>> {
+        match event.kind {
+            ShortcutKind::PttDown => {
+                self.ptt_held = true;
+                if !self.in_turn {
+                    self.start_turn(self.player.playing())?;
+                }
+            }
+            ShortcutKind::PttUp => {
+                self.ptt_held = false;
+                if self.in_turn {
+                    self.end_turn(0)?;
+                }
+            }
+            ShortcutKind::DictateDown => {
+                // Dictate Anywhere typing stays Python-side; treat as hold-to-talk for STT.
+                self.ptt_held = true;
+                if !self.in_turn {
+                    self.start_turn(self.player.playing())?;
+                }
+            }
+            ShortcutKind::DictateUp => {
+                self.ptt_held = false;
+                if self.in_turn {
+                    self.end_turn(0)?;
+                }
+            }
+            ShortcutKind::Stop => self.stop()?,
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        self.player.cancel();
+        self.ptt_held = false;
+        self.follow_up.clear();
+        self.endpointer.reset();
+        let turn = if self.in_turn {
+            self.turn
+        } else {
+            self.reply_turn.unwrap_or(0)
+        };
+        self.in_turn = false;
+        self.reply_turn = None;
+        self.conn.send_control(&FromAudio::StopHeard {
+            v: PROTOCOL_VERSION,
+            turn,
+        })?;
+        Ok(())
+    }
+
     fn start_turn(&mut self, barging: bool) -> Result<(), Box<dyn std::error::Error>> {
+        self.follow_up.clear();
         self.turn += 1;
+        self.in_turn = true;
         let turn = self.turn;
         if barging {
             self.player.cancel();
@@ -108,7 +208,11 @@ impl AudioEngine {
     }
 
     fn end_turn(&mut self, endpoint_us: u64) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.in_turn {
+            return Ok(());
+        }
         let turn = self.turn;
+        self.in_turn = false;
         self.reply_turn = Some(turn);
         self.conn.send_control(&FromAudio::SpeechEnded {
             v: PROTOCOL_VERSION,
@@ -140,6 +244,7 @@ impl AudioEngine {
                             turn,
                         });
                         self.reply_turn = None;
+                        self.follow_up.arm();
                     }
                 }
                 crate::protocol::FromDaemon::TranscriptPartial { text, .. }
@@ -150,6 +255,20 @@ impl AudioEngine {
             },
         }
     }
+}
+
+fn announce(mode: MicMode, has_keys: bool) {
+    let how = match (mode, has_keys) {
+        (MicMode::Ptt, true) => {
+            "focus this terminal, press Space to start, talk, Space again to send; Esc stops \
+             (or hold Meta+Space via portal)"
+        }
+        (MicMode::Ptt, false) => {
+            "push-to-talk has no keys; set ORVANE_MIC_MODE=open or ORVANE_SHORTCUTS=terminal"
+        }
+        (MicMode::Open, _) => "open mic — speak and pause; Esc stops if keys are bound",
+    };
+    info!(%how, "audio.ready");
 }
 
 pub fn warn_if_missing_model(path: &Path) {

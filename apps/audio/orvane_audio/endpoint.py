@@ -14,7 +14,7 @@ asks a little more of a barge-in than of a start, for the residue it leaves.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, final
 
 from orvane.voice.protocol import MAX_ENDPOINT_US
@@ -78,10 +78,30 @@ class EndpointConfig:
 ECHO_CANCELLED: Final = EndpointConfig(barge_in_threshold=0.6, barge_in_frames=5)
 """Settings for an echo-cancelled microphone: a barge-in needs 0.6 for 160 ms, not 0.8 for 288."""
 
+# Open-mic dogfood: wait longer after speech (~800 ms) so trailing syllables land in the
+# turn, and require a slightly firmer start so room noise is less likely to open a turn.
+_OPEN_MIC_END_FRAMES: Final = 25
+_OPEN_MIC_START_THRESHOLD: Final = 0.55
+_OPEN_MIC_START_FRAMES: Final = 4
 
-def endpoint_config(*, echo_cancelled: bool) -> EndpointConfig:
-    """The settings for a microphone with or without the reply's echo removed."""
-    return ECHO_CANCELLED if echo_cancelled else EndpointConfig()
+
+def endpoint_config(*, echo_cancelled: bool, open_mic: bool = False) -> EndpointConfig:
+    """The settings for a microphone with or without the reply's echo removed.
+
+    Args:
+        echo_cancelled: Use the softer barge-in bar when PipeWire/software AEC is active.
+        open_mic: Always-on listening; longer end silence and a firmer start than PTT.
+    """
+    base = ECHO_CANCELLED if echo_cancelled else EndpointConfig()
+    if not open_mic:
+        return base
+    return replace(
+        base,
+        start_threshold=_OPEN_MIC_START_THRESHOLD,
+        start_frames=_OPEN_MIC_START_FRAMES,
+        end_frames=_OPEN_MIC_END_FRAMES,
+        preroll_frames=max(base.preroll_frames, base.barge_in_frames, _OPEN_MIC_START_FRAMES),
+    )
 
 
 @dataclass(frozen=True, slots=True)
