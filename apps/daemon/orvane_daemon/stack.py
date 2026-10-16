@@ -9,6 +9,7 @@ from typing import Final
 
 from orvane.action.ledger import ACTION_EVENT_SPECS
 from orvane.common.clock import SystemClock
+from orvane.glassbox.safety import SAFETY_EVENT_SPECS
 from orvane.kernel.events import SessionId
 from orvane.kernel.keychain import MasterKeySource
 from orvane.kernel.ledger import Ledger
@@ -25,6 +26,13 @@ def default_data_dir() -> Path:
     return path
 
 
+def home_trash_dir(home: Path) -> Path:
+    """Return the freedesktop home Trash: `$XDG_DATA_HOME/Trash`, by default under `home`."""
+    data_home = os.environ.get("XDG_DATA_HOME")
+    base = Path(data_home) if data_home and Path(data_home).is_absolute() else home / ".local/share"
+    return base / "Trash"
+
+
 def new_session_id() -> SessionId:
     """Create a new session identifier."""
     return SessionId(f"ses_{secrets.token_hex(8)}")
@@ -38,7 +46,7 @@ def open_ledger(*, data_dir: Path, master_keys: MasterKeySource) -> Ledger:
         master_keys: The OS keychain in the daemon; an in-memory key in tests, so they never
             write to the real keychain.
     """
-    registry = EventRegistry((*ACTION_EVENT_SPECS, *VOICE_EVENT_SPECS))
+    registry = EventRegistry((*ACTION_EVENT_SPECS, *SAFETY_EVENT_SPECS, *VOICE_EVENT_SPECS))
     return Ledger(
         data_dir / "ledger.db",
         master_keys=master_keys,

@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Kill switch and panic phrase (Phase 3.4, catalog 59): "stop" and "cancel", the stop key and
+  `orvane stop` refuse every action asked for before them (a `Brake` stop epoch), cancel
+  everything in the Outbox, revoke capability tokens and silence speech; "panic" or "emergency
+  stop" and `orvane panic` also enter safe mode, which refuses everything but undo, survives a
+  restart (derived from `safety.panic` / `safety.resume` in the Ledger) and is lifted only by a
+  typed `orvane resume`. Control phrases are handled before macros and models, and no model can
+  trigger or lift any of it. Replies: "Stopped.", "Stopped. I cancelled N waiting actions.",
+  "Safe mode is on...". Spec `docs/specs/u08-kill-switch.md`; ADR 0021.
+
+- U19 Outbox (Phase 3.3): delayable (R2) actions wait in the Outbox for `hold_s` (10 s), then
+  commit; "undo that" during the countdown cancels them exactly. Handlers return `ToolEffect`
+  (result, undo, commit); an R2 tool missing either is unverified. The Outbox is the undo
+  projection plus one countdown task per held action; a lock serializes undo and commit, a mode
+  change at commit time cancels, and the daemon cancels everything left held at start-up
+  (`ActionGateway.cancel_held`, the panic hook for 3.4). A committed action stays on the undo
+  stack as "can't be undone". First R2 tool: `files.delete` (tier 3) holds the path in
+  `$ORVANE_DATA/outbox` (`files.release` cancels, `files.purge` commits), never follows a final
+  symlink, and refuses the home folder and the Orvane data and config folders and their
+  ancestors. Replies: "That happens in 10 seconds. Say undo to stop it." `action.executed` gains
+  optional `commits` (meta) and `commit` (payload); older events validate unchanged. Spec
+  `docs/specs/u19-outbox.md`; ADR 0020.
+
+- U19 undo manager (Phase 3.2): the undo stack is now `UndoProjection`, a Ledger projection over
+  every session (`orvane.glassbox.undo`), so undo survives restarts and new sessions and a forget
+  removes what it forgot. Compensations name the action they reverse with `caused_by`. "Undo
+  that" acts only on the most recent action and says when it cannot ("I can't close apps yet",
+  "That can't be undone", "There's nothing to undo") instead of reversing an older one.
+  `orvane undo --list` and `orvane undo <id>` (`GET`/`POST /v1/undo`) reverse older actions
+  through the same policy and verification. `notes.create` is undoable: `notes.trash` moves the
+  note to the freedesktop Trash and refuses anything outside the notes folder. The gateway
+  always records to the Ledger; `ActionJournal` and its rebuild are removed. Spec
+  `docs/specs/u19-undo-manager.md`; ADR 0019.
+
 - U5 verified execution (Phase 3.1): every tool registers an executable `Postcondition`
   (`orvane.action.postconditions`), prepared before the action and checked against the real
   system after it; `ToolRegistry` refuses a tool without one. `ActionRunner` returns

@@ -22,8 +22,8 @@ def test_every_intent_has_a_signature_and_every_slot_type_a_width() -> None:
     assert all(1 <= low <= high for low, high in SLOT_WIDTHS.values())
 
 
-def test_stop_and_cancel_are_the_control_intents_and_take_no_slots() -> None:
-    assert {IntentKind.STOP, IntentKind.CANCEL} == CONTROL_KINDS
+def test_stop_cancel_and_panic_are_the_control_intents_and_take_no_slots() -> None:
+    assert {IntentKind.STOP, IntentKind.CANCEL, IntentKind.PANIC} == CONTROL_KINDS
     assert all(not SIGNATURES[kind] for kind in CONTROL_KINDS)
 
 

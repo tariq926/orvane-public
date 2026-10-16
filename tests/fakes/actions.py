@@ -7,24 +7,32 @@ verified execution exists to catch.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from orvane.action.adapters import LocalHoldingArea
 from orvane.action.builtins import BuiltinTools
 from orvane.action.manifest import ToolManifest
 from orvane.action.ports import LaunchReceipt
 from orvane.action.registry import ToolRegistry, build_registry, load_manifests
 from orvane.action.runner import ActionRunner
 from orvane.action.typing import TextTyper
-from orvane.glassbox.gateway import ActionGateway, ActionJournal
+from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
+from orvane.glassbox.safety import Brake
 from orvane.glassbox.tokens import TokenStore
+from orvane.glassbox.undo import UndoHistory
+from orvane.kernel.bus import EventBus
 from orvane.kernel.events import SessionId
+from orvane.kernel.ledger import Ledger
 from orvane.kernel.risk import RiskTier
 from orvane.kernel.writer import EventWriter
 
+TEST_SESSION = SessionId("ses_test")
+HOLD_S = 10.0
 PHASE1_MODE = ModeDefinition(
     allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL)
 )
@@ -132,7 +140,7 @@ class FakeApps:
 
 @dataclass
 class FakeNotes:
-    """Writes notes as real files under `root`."""
+    """Writes notes as real files under `root` and discards them into `root.parent / "Trash"`."""
 
     root: Path
     skip_effect: bool = False
@@ -143,6 +151,65 @@ class FakeNotes:
             self.root.mkdir(parents=True, exist_ok=True)
             path.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
         return path
+
+    def discard(self, path: Path) -> Path:
+        trashed = self.root.parent / "Trash" / path.name
+        if not self.skip_effect:
+            trashed.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(trashed)
+        return trashed
+
+
+@dataclass
+class FakeHolding:
+    """The real holding area under `home/.orvane/outbox`, which can be told to skip its effect."""
+
+    home: Path
+    skip_effect: bool = False
+    area: LocalHoldingArea = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.area = LocalHoldingArea(
+            self.home / ".orvane" / "outbox", protected=(self.home / ".orvane",)
+        )
+
+    def hold(self, path: Path) -> Path:
+        if self.skip_effect:
+            return self.area.root / "skipped" / path.name
+        return self.area.hold(path)
+
+    def release(self, held: Path, original: Path) -> None:
+        if not self.skip_effect:
+            self.area.release(held, original)
+
+    def purge(self, held: Path) -> None:
+        if not self.skip_effect:
+            self.area.purge(held)
+
+
+class HandFiredTimer:
+    """Stands in for `asyncio.sleep` in the Outbox: every wait ends only when `fire` is called."""
+
+    def __init__(self) -> None:
+        self._waiting: list[asyncio.Future[None]] = []
+
+    async def __call__(self, _seconds: float) -> None:
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiting.append(waiter)
+        await waiter
+
+    async def waiting(self) -> int:
+        """How many countdowns are running, once those just started have begun to wait."""
+        await asyncio.sleep(0)
+        return sum(not waiter.done() for waiter in self._waiting)
+
+    async def fire(self) -> None:
+        """End every running countdown, including ones started just before this call."""
+        await asyncio.sleep(0)  # a countdown task created a moment ago has not reached its wait
+        for waiter in self._waiting:
+            if not waiter.done():
+                waiter.set_result(None)
+        self._waiting.clear()
 
 
 class SilentTyper:
@@ -166,16 +233,19 @@ class Phase1Ports:
     volume: FakeVolume = field(default_factory=FakeVolume)
     processes: FakeProcesses = field(default_factory=FakeProcesses)
     typer: TextTyper = field(default_factory=SilentTyper)
+    timer: HandFiredTimer = field(default_factory=HandFiredTimer)
     apps: FakeApps = field(init=False)
     notes: FakeNotes = field(init=False)
+    holding: FakeHolding = field(init=False)
 
     def __post_init__(self) -> None:
         self.apps = FakeApps(self.processes)
         self.notes = FakeNotes(self.home / "Notes")
+        self.holding = FakeHolding(self.home)
 
     def skip_every_effect(self) -> None:
         """Make every port report success without doing anything."""
-        for port in (self.folders, self.files, self.volume, self.apps, self.notes):
+        for port in (self.folders, self.files, self.volume, self.apps, self.notes, self.holding):
             port.skip_effect = True
 
     def registry(
@@ -183,7 +253,13 @@ class Phase1Ports:
     ) -> ToolRegistry:
         """The Phase 1 registry on these ports, with manifests optionally re-tiered."""
         builtins = BuiltinTools(
-            self.folders, self.files, self.volume, self.apps, self.notes, home=self.home
+            self.folders,
+            self.files,
+            self.volume,
+            self.apps,
+            self.notes,
+            home=self.home,
+            holding=self.holding,
         )
         registry = build_registry(
             builtins, typer=self.typer, processes=self.processes, sleep=no_wait
@@ -199,13 +275,16 @@ class Phase1Ports:
 
     def gateway(
         self,
+        ledger: Ledger,
         *,
         mode: ModeDefinition = PHASE1_MODE,
         retier: Callable[[ToolManifest], ToolManifest] | None = None,
-        session: SessionId | None = None,
-        action_writer: EventWriter | None = None,
+        session: SessionId = TEST_SESSION,
     ) -> ActionGateway:
-        """A gateway over these ports with a fresh journal and token store."""
+        """A gateway over these ports, recording to `ledger`, with a fresh token store.
+
+        Each call builds its own undo history, as a restarted daemon would.
+        """
         registry = self.registry(retier)
         return ActionGateway(
             registry=registry,
@@ -213,9 +292,12 @@ class Phase1Ports:
             policy=PolicyEngine(),
             tokens=TokenStore(),
             mode=mode,
-            journal=ActionJournal(),
+            writer=EventWriter(EventBus(ledger), actor="user"),
             session=session,
-            action_writer=action_writer,
+            history=UndoHistory(ledger),
+            brake=Brake(ledger),
+            hold_s=HOLD_S,
+            sleep=self.timer,
         )
 
 

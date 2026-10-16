@@ -23,7 +23,15 @@ from typing import Final, Protocol, final
 
 from pydantic import ValidationError
 
-from orvane.action.builtins import CreateNoteArgs, MoveFileArgs, SetVolumeArgs, resolve_under
+from orvane.action.builtins import (
+    CreateNoteArgs,
+    DeleteArgs,
+    MoveFileArgs,
+    ReleaseArgs,
+    SetVolumeArgs,
+    resolve_entry,
+    resolve_under,
+)
 from orvane.action.errors import ExecutionError, VerificationError
 from orvane.action.ports import ProcessProbe, VolumeControl
 from orvane.action.types import Args
@@ -172,6 +180,81 @@ class PathMoved:
 
 @final
 @dataclass(frozen=True, slots=True)
+class _RelocatedPending:
+    """The object identified by `before` must have left `from_key` and be at `to_key` now."""
+
+    before: _Identity | None
+    from_key: str
+    to_key: str
+
+    async def confirm(self, result: Result) -> None:
+        if self.before is None:
+            raise VerificationError("there was nothing there to move")
+        if await asyncio.to_thread(os.path.lexists, _result_path(result, self.from_key)):
+            raise VerificationError("it is still where it was")
+        if await asyncio.to_thread(_identity, _result_path(result, self.to_key)) != self.before:
+            raise VerificationError("what arrived is not what left")
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class PathHeld:
+    """`files.delete`: the path is gone and the very same object is in the holding area."""
+
+    home: Path
+
+    async def prepare(self, args: Args) -> PendingCheck:
+        """Record which object is at the path.
+
+        Raises:
+            ExecutionError: The arguments are invalid or the path leaves the home folder.
+        """
+        parsed: DeleteArgs | None = None
+        with suppress(ValidationError):
+            parsed = DeleteArgs.model_validate(args, strict=True)
+        if parsed is None:
+            raise ExecutionError("invalid arguments")
+        target = resolve_entry(self.home, parsed.path)
+        return _RelocatedPending(await asyncio.to_thread(_identity, target), "path", "held")
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class PathReleased:
+    """`files.release`: the held object is back at its path, as itself, and no longer held."""
+
+    async def prepare(self, args: Args) -> PendingCheck:
+        """Record which object is held.
+
+        Raises:
+            ExecutionError: The arguments are invalid.
+        """
+        parsed: ReleaseArgs | None = None
+        with suppress(ValidationError):
+            parsed = ReleaseArgs.model_validate(args, strict=True)
+        if parsed is None:
+            raise ExecutionError("invalid arguments")
+        held = Path(parsed.held)
+        return _RelocatedPending(await asyncio.to_thread(_identity, held), "held", "path")
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class PathPurged:
+    """`files.purge`: nothing of the held path remains."""
+
+    async def prepare(self, args: Args) -> PendingCheck:
+        """See `Postcondition.prepare`; nothing is needed from before."""
+        return _AfterOnly(self._check, args)
+
+    @staticmethod
+    async def _check(_args: Args, result: Result) -> None:
+        if await asyncio.to_thread(os.path.lexists, _result_path(result, "held")):
+            raise VerificationError("the held path is still there")
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class VolumeApplied:
     """`system.set_volume`: reading the mixer back gives the new level or mute state."""
 
@@ -259,6 +342,23 @@ class NoteWritten:
             raise VerificationError("the note file does not hold the note")
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class NoteTrashed:
+    """`notes.trash`: the note is gone from its path and present in the Trash."""
+
+    async def prepare(self, args: Args) -> PendingCheck:
+        """See `Postcondition.prepare`; nothing is needed from before."""
+        return _AfterOnly(self._check, args)
+
+    @staticmethod
+    async def _check(_args: Args, result: Result) -> None:
+        if await asyncio.to_thread(os.path.lexists, _result_path(result, "path")):
+            raise VerificationError("the note is still there")
+        if not await asyncio.to_thread(_result_path(result, "trashed").is_file):
+            raise VerificationError("the note is not in the Trash")
+
+
 def _read_text(path: Path) -> str:
     with path.open("rb") as note:
         return note.read(_NOTE_READ_LIMIT).decode("utf-8")
@@ -299,5 +399,9 @@ def phase1_postconditions(
         "system.set_volume": VolumeApplied(volume),
         "apps.open": AppRunning(processes, sleep=sleep),
         "notes.create": NoteWritten(),
+        "notes.trash": NoteTrashed(),
+        "files.delete": PathHeld(home),
+        "files.release": PathReleased(),
+        "files.purge": PathPurged(),
         "system.type_text": TextTyped(),
     }

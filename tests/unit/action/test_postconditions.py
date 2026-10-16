@@ -13,6 +13,7 @@ from orvane.action.postconditions import (
     AppRunning,
     FolderCreated,
     FolderRemoved,
+    NoteTrashed,
     NoteWritten,
     PathMoved,
     TextTyped,
@@ -249,3 +250,23 @@ async def test_a_move_with_invalid_arguments_is_refused_before_anything_happens(
         await PathMoved(tmp_path).prepare({"source": 3, "destination": "x"})
 
     assert caught.value.__context__ is None
+
+
+async def test_a_trashed_note_is_confirmed_only_when_it_moved_into_the_trash(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "Trash").mkdir()
+    (tmp_path / "Trash" / "n.md").write_text("note")
+    check = await NoteTrashed().prepare({"path": str(tmp_path / "n.md")})
+    await check.confirm({"path": str(tmp_path / "n.md"), "trashed": str(tmp_path / "Trash/n.md")})
+
+    (tmp_path / "n.md").write_text("still here")
+    with pytest.raises(VerificationError, match="still there"):
+        await check.confirm(
+            {"path": str(tmp_path / "n.md"), "trashed": str(tmp_path / "Trash/n.md")}
+        )
+    (tmp_path / "n.md").unlink()
+    with pytest.raises(VerificationError, match="not in the Trash"):
+        await check.confirm(
+            {"path": str(tmp_path / "n.md"), "trashed": str(tmp_path / "Trash/missing.md")}
+        )

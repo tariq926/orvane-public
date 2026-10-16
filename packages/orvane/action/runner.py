@@ -11,6 +11,7 @@ from pydantic import JsonValue
 from orvane.action.errors import ExecutionError, VerificationError
 from orvane.action.registry import ToolRegistry
 from orvane.action.types import RunReport, ToolInvocation, ToolOutcome, Unverified, Verified
+from orvane.kernel.risk import Reversibility
 
 
 class TokenGate(Protocol):
@@ -55,20 +56,28 @@ class ActionRunner:
         except OSError as err:
             raise ExecutionError("the preflight check failed") from err
         try:
-            result, undo = await handler(invocation.args)
+            effect = await handler(invocation.args)
         except (OSError, subprocess.SubprocessError) as err:
             # CalledProcessError is SubprocessError, not OSError — voice turns must not crash.
             raise ExecutionError("the operation failed") from err
         outcome = ToolOutcome(
             manifest=manifest,
             args=invocation.args,
-            result=cast(JsonValue, result),
-            undo=undo,
+            result=cast(JsonValue, effect.result),
+            undo=effect.undo,
+            commit=effect.commit,
         )
         try:
-            await pending.confirm(result)
+            await pending.confirm(effect.result)
         except VerificationError as err:
             return Unverified(outcome, check=str(err))
         except OSError:
             return Unverified(outcome, check="the postcondition could not be read")
+        if manifest.reversibility is Reversibility.DELAYABLE and (
+            effect.undo is None or effect.commit is None
+        ):
+            # Held without a commit it would never finish; without a cancel, never be undone.
+            return Unverified(
+                outcome, check="a delayable action did not say how to finish or cancel it"
+            )
         return Verified(outcome)

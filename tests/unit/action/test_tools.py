@@ -5,11 +5,18 @@ from pathlib import Path
 import pytest
 from fakes.actions import Phase1Ports, retier
 
-from orvane.action.errors import ActionNotVerifiedError, UndoError
-from orvane.action.types import Rollback, ToolInvocation
+from orvane.action.errors import (
+    ActionNotVerifiedError,
+    NothingToUndoError,
+    NotUndoableError,
+    UndoError,
+)
+from orvane.action.types import Args, Rollback, ToolInvocation
 from orvane.glassbox.errors import ConfirmationRequiredError, PolicyDeniedError
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
+from orvane.kernel.events import SessionId
+from orvane.kernel.ledger import Ledger
 from orvane.kernel.risk import Reversibility, RiskTier
 
 CONFIRMING_MODE = ModeDefinition(
@@ -27,8 +34,8 @@ def ports(tmp_path: Path) -> Phase1Ports:
 
 
 @pytest.fixture
-def gateway(ports: Phase1Ports) -> ActionGateway:
-    return ports.gateway()
+async def gateway(ports: Phase1Ports, action_ledger: Ledger) -> ActionGateway:
+    return ports.gateway(action_ledger)
 
 
 async def test_create_folder_and_undo(gateway: ActionGateway, tmp_path: Path) -> None:
@@ -60,10 +67,12 @@ async def test_internal_tools_cannot_be_invoked_directly(gateway: ActionGateway)
 
 
 async def test_asking_to_undo_confirms_an_impactful_compensation(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
     gateway = ports.gateway(
-        mode=CONFIRMING_MODE, retier=retier("files.remove_empty_folder", RiskTier.IMPACTFUL)
+        action_ledger,
+        mode=CONFIRMING_MODE,
+        retier=retier("files.remove_empty_folder", RiskTier.IMPACTFUL),
     )
     await gateway.execute(CREATE, principal="user:voice")
 
@@ -73,10 +82,12 @@ async def test_asking_to_undo_confirms_an_impactful_compensation(
 
 
 async def test_an_unconfirmed_undo_never_runs_a_tier_3_compensation(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
     gateway = ports.gateway(
-        mode=CONFIRMING_MODE, retier=retier("files.remove_empty_folder", RiskTier.DESTRUCTIVE)
+        action_ledger,
+        mode=CONFIRMING_MODE,
+        retier=retier("files.remove_empty_folder", RiskTier.DESTRUCTIVE),
     )
     await gateway.execute(CREATE, principal="user:voice")
 
@@ -87,10 +98,12 @@ async def test_an_unconfirmed_undo_never_runs_a_tier_3_compensation(
 
 
 async def test_a_refused_undo_stays_available_until_it_is_confirmed(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
     gateway = ports.gateway(
-        mode=CONFIRMING_MODE, retier=retier("files.remove_empty_folder", RiskTier.DESTRUCTIVE)
+        action_ledger,
+        mode=CONFIRMING_MODE,
+        retier=retier("files.remove_empty_folder", RiskTier.DESTRUCTIVE),
     )
     await gateway.execute(CREATE, principal="user:local")
     with pytest.raises(ConfirmationRequiredError):
@@ -112,11 +125,11 @@ async def test_undo_with_nothing_to_undo_is_an_error(gateway: ActionGateway) -> 
 
 
 async def test_an_unverified_action_is_rolled_back_and_reported(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
     # The volume is changed but reads back wrong: undo restores the previous level.
     ports.volume.level = 50
-    gateway = ports.gateway()
+    gateway = ports.gateway(action_ledger)
     original_set = ports.volume.set_percent
 
     def set_then_drift(level: int) -> None:
@@ -137,12 +150,13 @@ async def test_an_unverified_action_is_rolled_back_and_reported(
 
 
 async def test_an_unverified_action_without_undo_cannot_be_rolled_back(
+    action_ledger: Ledger,
     ports: Phase1Ports,
 ) -> None:
     ports.apps.skip_effect = True
 
     with pytest.raises(ActionNotVerifiedError) as caught:
-        await ports.gateway().execute(
+        await ports.gateway(action_ledger).execute(
             ToolInvocation("apps.open", {"app_id": "firefox-esr"}), principal="t"
         )
 
@@ -150,11 +164,13 @@ async def test_an_unverified_action_without_undo_cannot_be_rolled_back(
 
 
 async def test_a_rollback_that_needs_a_second_factor_waits_for_undo(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
     (tmp_path / "a.txt").write_text("x")
     ports.files.copy_instead = True  # the move happens, but not as the same file
-    gateway = ports.gateway(mode=CONFIRMING_MODE, retier=retier("files.move", RiskTier.DESTRUCTIVE))
+    gateway = ports.gateway(
+        action_ledger, mode=CONFIRMING_MODE, retier=retier("files.move", RiskTier.DESTRUCTIVE)
+    )
 
     with pytest.raises(ActionNotVerifiedError) as caught:
         await gateway.execute(
@@ -173,13 +189,13 @@ async def test_a_rollback_that_needs_a_second_factor_waits_for_undo(
 
 
 async def test_a_rollback_whose_own_check_fails_is_reported_as_failed(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
     (tmp_path / "a.txt").write_text("x")
     ports.files.copy_instead = True
 
     with pytest.raises(ActionNotVerifiedError) as caught:
-        await ports.gateway().execute(MOVE, principal="t")
+        await ports.gateway(action_ledger).execute(MOVE, principal="t")
 
     assert caught.value.rollback is Rollback.FAILED
     assert (tmp_path / "a.txt").exists()
@@ -187,11 +203,11 @@ async def test_a_rollback_whose_own_check_fails_is_reported_as_failed(
 
 
 async def test_a_rollback_that_cannot_run_keeps_the_action_undoable(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
     (tmp_path / "a.txt").write_text("x")
     ports.files.copy_instead = True
-    gateway = ports.gateway()
+    gateway = ports.gateway(action_ledger)
     copy_move = ports.files.move
     calls = 0
 
@@ -216,9 +232,9 @@ async def test_a_rollback_that_cannot_run_keeps_the_action_undoable(
 
 
 async def test_an_undo_that_cannot_be_confirmed_is_not_rolled_back_again(
-    ports: Phase1Ports, tmp_path: Path
+    action_ledger: Ledger, ports: Phase1Ports, tmp_path: Path
 ) -> None:
-    gateway = ports.gateway()
+    gateway = ports.gateway(action_ledger)
     await gateway.execute(CREATE, principal="t")
     ports.folders.skip_effect = True
 
@@ -229,15 +245,121 @@ async def test_an_undo_that_cannot_be_confirmed_is_not_rolled_back_again(
     assert (tmp_path / "Orvane Test").is_dir()
 
 
-async def test_a_rollback_the_mode_forbids_is_not_attempted(ports: Phase1Ports) -> None:
+async def test_a_rollback_the_mode_forbids_is_not_attempted(
+    action_ledger: Ledger, ports: Phase1Ports
+) -> None:
     # The create does nothing; its undo is tier 3, which the Phase 1 mode never allows.
     ports.folders.skip_effect = True
-    gateway = ports.gateway(retier=retier("files.remove_empty_folder", RiskTier.DESTRUCTIVE))
+    gateway = ports.gateway(
+        action_ledger, retier=retier("files.remove_empty_folder", RiskTier.DESTRUCTIVE)
+    )
 
     with pytest.raises(ActionNotVerifiedError) as caught:
         await gateway.execute(CREATE, principal="t")
 
     assert caught.value.rollback is Rollback.NOT_POSSIBLE
-    assert ports.folders.created  # the create ran...
-    with pytest.raises(UndoError):  # ...and nothing forbidden was left to undo
+    assert ports.folders.created  # the create ran, and its forbidden undo was never attempted
+    with pytest.raises(PolicyDeniedError):  # asking again is refused the same way
+        await gateway.execute(UNDO, principal="t")
+
+
+# The undo stack comes from the Ledger: it survives restarts and sessions
+
+
+VOLUME_40 = ToolInvocation("system.set_volume", {"level": 40})
+OPEN_FIREFOX = ToolInvocation("apps.open", {"app_id": "firefox-esr"})
+
+
+async def test_undo_survives_a_restart_and_a_new_session(
+    ports: Phase1Ports, action_ledger: Ledger, tmp_path: Path
+) -> None:
+    await ports.gateway(action_ledger, session=SessionId("ses_before")).execute(
+        CREATE, principal="t"
+    )
+
+    restarted = ports.gateway(action_ledger, session=SessionId("ses_after"))
+    await restarted.execute(UNDO, principal="t")
+
+    assert not (tmp_path / "Orvane Test").exists()
+
+
+async def test_an_older_action_can_be_undone_by_its_id(
+    ports: Phase1Ports, gateway: ActionGateway, tmp_path: Path
+) -> None:
+    await gateway.execute(CREATE, principal="t")
+    await gateway.execute(VOLUME_40, principal="t")
+    older = (await gateway.history.current()).entries()[-1]
+    assert older.tool == "files.create_folder"
+
+    await gateway.execute(ToolInvocation("__undo__", {"action": older.action}), principal="t")
+
+    assert not (tmp_path / "Orvane Test").exists()
+    assert ports.volume.get_percent() == 40  # the newer action is untouched
+    assert [e.tool for e in (await gateway.history.current()).entries()] == ["system.set_volume"]
+
+
+@pytest.mark.parametrize("args", [{"action": "evt_missing"}, {"action": 7}, {"other": "x"}])
+async def test_an_unknown_or_malformed_action_id_undoes_nothing(
+    gateway: ActionGateway, args: Args
+) -> None:
+    await gateway.execute(CREATE, principal="t")
+
+    with pytest.raises(UndoError):
+        await gateway.execute(ToolInvocation("__undo__", args), principal="t")
+
+    assert len((await gateway.history.current()).entries()) == 1
+
+
+async def test_undo_never_reaches_past_an_opened_app(
+    ports: Phase1Ports, gateway: ActionGateway
+) -> None:
+    await gateway.execute(VOLUME_40, principal="t")
+    await gateway.execute(OPEN_FIREFOX, principal="t")
+
+    with pytest.raises(NotUndoableError) as caught:
+        await gateway.execute(UNDO, principal="t")
+
+    assert caught.value.tool == "apps.open"
+    assert ports.volume.get_percent() == 40
+    assert "firefox-esr" in ports.processes.running_programs
+
+
+async def test_typed_text_is_reported_as_impossible_to_undo(gateway: ActionGateway) -> None:
+    await gateway.execute(
+        ToolInvocation("system.type_text", {"text": "hello"}, confirmed=True), principal="t"
+    )
+
+    with pytest.raises(NotUndoableError) as caught:
+        await gateway.execute(UNDO, principal="t")
+
+    assert caught.value.reversibility is Reversibility.IRREVERSIBLE
+
+
+async def test_with_nothing_done_there_is_nothing_to_undo(gateway: ActionGateway) -> None:
+    with pytest.raises(NothingToUndoError):
+        await gateway.execute(UNDO, principal="t")
+
+
+async def test_undoing_a_note_moves_it_to_the_trash(
+    ports: Phase1Ports, gateway: ActionGateway, tmp_path: Path
+) -> None:
+    await gateway.execute(
+        ToolInvocation("notes.create", {"title": "Groceries", "body": "milk"}), principal="t"
+    )
+
+    await gateway.execute(UNDO, principal="t")
+
+    assert not (tmp_path / "Notes" / "Groceries.md").exists()
+    assert (tmp_path / "Trash" / "Groceries.md").read_text().endswith("milk\n")
+
+
+async def test_unmuting_an_unmuted_output_is_undone_as_a_no_op(
+    ports: Phase1Ports, gateway: ActionGateway
+) -> None:
+    await gateway.execute(ToolInvocation("system.set_volume", {"muted": False}), principal="t")
+
+    await gateway.execute(UNDO, principal="t")
+
+    assert not ports.volume.is_muted()
+    with pytest.raises(NothingToUndoError):
         await gateway.execute(UNDO, principal="t")

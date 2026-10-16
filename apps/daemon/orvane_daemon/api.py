@@ -7,17 +7,20 @@ import json
 from dataclasses import dataclass, field
 from typing import Final
 
-from orvane.action.types import ToolInvocation
+from pydantic import JsonValue
+
+from orvane.action.types import UNDO_TOOL, Args, ToolInvocation
 from orvane.common.errors import OrvaneError
 from orvane.common.loopback import Request, Response
 from orvane.glassbox.errors import ConfirmationRequiredError
+from orvane.glassbox.safety import StopSource
 from orvane.kernel.events import SessionId, SubjectId
 from orvane.kernel.replay import ReplayTape
 from orvane_daemon.auth import authorize
-from orvane_daemon.composition import DaemonServices, refresh_undo_journal
+from orvane_daemon.composition import DaemonServices
 from orvane_daemon.routes import Handler, dispatch
 from orvane_daemon.stack import new_session_id
-from orvane_daemon.utterance import handle_utterance, outcome_body, refusal
+from orvane_daemon.utterance import Stopped, acted, handle_utterance, outcome_body, refusal
 
 PRINCIPAL: Final = "user:daemon-client"
 LEDGER_ACTOR: Final = "user"
@@ -41,6 +44,10 @@ class DaemonApi:
                     ("GET", "/v1/health"): self._health,
                     ("POST", "/v1/utterance"): self._utterance_route,
                     ("POST", "/v1/undo"): self._undo_route,
+                    ("GET", "/v1/undo"): self._undo_list_route,
+                    ("POST", "/v1/stop"): self._stop_route,
+                    ("POST", "/v1/panic"): self._panic_route,
+                    ("POST", "/v1/resume"): self._resume_route,
                     ("POST", "/v1/tool"): self._tool_route,
                     ("POST", "/v1/forget"): self._forget_route,
                     ("POST", "/v1/replay"): self._replay_route,
@@ -61,9 +68,40 @@ class DaemonApi:
     async def _utterance_route(self, request: Request) -> Response:
         return await self._utterance(request.body)
 
-    async def _undo_route(self, _request: Request) -> Response:
+    async def _undo_route(self, request: Request) -> Response:
+        args = _parse_undo_args(request.body)
+        if args is None:
+            return Response.json(400, {"error": "bad request"})
         self._sync_gateway_session()
-        return await self._gateway_action(ToolInvocation("__undo__", {}))
+        return await self._gateway_action(ToolInvocation(UNDO_TOOL, args))
+
+    async def _undo_list_route(self, _request: Request) -> Response:
+        stack = await self.services.gateway.history.current()
+        actions: list[JsonValue] = [
+            {
+                "action": entry.action,
+                "tool": entry.tool,
+                "args": entry.args,
+                "undoable": entry.undo is not None,
+            }
+            for entry in stack.entries()
+        ]
+        return Response.json(200, {"kind": "undo_list", "actions": actions})
+
+    async def _stop_route(self, _request: Request) -> Response:
+        report = await self.services.kill_switch.stop(StopSource.TYPED)
+        stopped = Stopped(cancelled=report.cancelled, safe_mode=report.safe_mode)
+        return Response.json(200, outcome_body(stopped))
+
+    async def _panic_route(self, _request: Request) -> Response:
+        report = await self.services.kill_switch.panic(StopSource.TYPED)
+        stopped = Stopped(cancelled=report.cancelled, safe_mode=report.safe_mode)
+        return Response.json(200, outcome_body(stopped))
+
+    async def _resume_route(self, _request: Request) -> Response:
+        """Leave safe mode. This route is the typed factor: no utterance can reach it."""
+        await self.services.kill_switch.resume(StopSource.TYPED)
+        return Response.json(200, {"kind": "resumed"})
 
     async def _tool_route(self, request: Request) -> Response:
         return await self._tool(request.body)
@@ -89,10 +127,7 @@ class DaemonApi:
             outcome = await self.services.gateway.execute(invocation, principal=PRINCIPAL)
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
-        return Response.json(
-            200,
-            {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},
-        )
+        return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
 
     async def _tool(self, body: bytes) -> Response:
         try:
@@ -111,10 +146,7 @@ class DaemonApi:
             return Response.json(200, {"kind": "confirm", "tool": invocation.tool})
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
-        return Response.json(
-            200,
-            {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},
-        )
+        return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
 
     async def _forget(self, body: bytes) -> Response:
         session_raw = _parse_session(body)
@@ -135,7 +167,6 @@ class DaemonApi:
             keys = await asyncio.to_thread(_forget_sync)
         except OrvaneError as err:
             return Response.json(200, {"kind": "denied", "reason": type(err).__name__})
-        refresh_undo_journal(self.services)
         return Response.json(
             200,
             {"kind": "forgotten", "session": session_raw, "keys_shredded": keys},
@@ -166,7 +197,6 @@ class DaemonApi:
     async def _new_session(self) -> Response:
         self.services.session = new_session_id()
         self._sync_gateway_session()
-        refresh_undo_journal(self.services)
         return Response.json(200, {"kind": "session", "session": self.services.session})
 
     def _sync_gateway_session(self) -> None:
@@ -193,3 +223,23 @@ def _parse_session(body: bytes) -> str | None:
     if not isinstance(session, str):
         return None
     return session
+
+
+def _parse_undo_args(body: bytes) -> Args | None:
+    """Return `__undo__` arguments from an undo request: `{}` for the latest, or one action id.
+
+    An empty body asks for the latest action. Anything but an object holding at most a string
+    `action` is refused, so no other argument can reach the gateway.
+    """
+    if not body.strip():
+        return {}
+    try:
+        payload = json.loads(body.decode())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict) or set(payload) - {"action"}:
+        return None
+    action = payload.get("action")
+    if action is None:
+        return {}
+    return {"action": action} if isinstance(action, str) else None

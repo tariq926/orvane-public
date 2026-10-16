@@ -12,17 +12,17 @@ from orvane.action.errors import ManifestError, UnknownToolError
 from orvane.action.manifest import ToolManifest
 from orvane.action.ports import ProcessProbe
 from orvane.action.postconditions import Postcondition, Sleep, phase1_postconditions
-from orvane.action.types import Args, ToolInvocation
+from orvane.action.types import Args, ToolEffect
 from orvane.action.typing import DesktopTextTyper, TextTyper, parse_type_text_args
 from orvane.common.documents import load_document
 
-Handler = Callable[[Args], Awaitable[tuple[dict[str, object], ToolInvocation | None]]]
+Handler = Callable[[Args], Awaitable[ToolEffect]]
 
 
 class ToolHandler(Protocol):
     """Async handler for one tool id."""
 
-    async def __call__(self, args: Args) -> tuple[dict[str, object], ToolInvocation | None]:
+    async def __call__(self, args: Args) -> ToolEffect:
         """Run the tool."""
         ...
 
@@ -140,10 +140,10 @@ def build_registry(
 
     async def system_type_text(
         args: Args,
-    ) -> tuple[dict[str, object], ToolInvocation | None]:
+    ) -> ToolEffect:
         parsed = parse_type_text_args(args)
         await text_typer.type_text(parsed.text)
-        return {"chars": len(parsed.text)}, None
+        return ToolEffect({"chars": len(parsed.text)})
 
     handlers: dict[str, ToolHandler] = {
         "files.create_folder": builtins.files_create_folder,
@@ -152,6 +152,10 @@ def build_registry(
         "system.set_volume": builtins.system_set_volume,
         "apps.open": builtins.apps_open,
         "notes.create": builtins.notes_create,
+        "notes.trash": builtins.notes_trash,
+        "files.delete": builtins.files_delete,
+        "files.release": builtins.files_release,
+        "files.purge": builtins.files_purge,
         "system.type_text": system_type_text,
     }
     postconditions = phase1_postconditions(

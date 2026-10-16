@@ -11,11 +11,20 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final, final
 
-from orvane.action.reporting import unconfirmed_message
+from orvane.action.reporting import (
+    SAFE_MODE_REFUSAL,
+    STOPPED,
+    cannot_undo_message,
+    held_message,
+    stopped_message,
+    unconfirmed_message,
+)
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
+from orvane.glassbox.safety import StopSource
 from orvane.kernel.writer import EventWriter
 from orvane.voice.errors import TransportError, VoiceUnavailableError
 from orvane.voice.latency import StageMarker
@@ -27,16 +36,19 @@ from orvane.voice.streaming_stt import OnlineEngine
 from orvane.voice.transport import VoiceSocketServer, voice_directory
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.utterance import (
+    VOICE_PRINCIPAL,
     Acted,
+    CannotUndo,
     Denied,
+    Held,
     NoMatch,
     Replied,
+    Stopped,
     Unconfirmed,
     UtteranceOutcome,
     stream_utterance,
 )
 
-VOICE_PRINCIPAL: Final = "user:voice"
 VOICE_LEDGER_ACTOR: Final = "user"
 
 SPOKEN_DONE: Final = "Done."
@@ -45,6 +57,10 @@ SPOKEN_NEEDS_CONFIRMATION: Final = (
     "That needs your confirmation, and I can't take it by voice. Please confirm it on screen."
 )
 SPOKEN_DENIED: Final = "Sorry, I can't do that."
+_SPOKEN_REFUSALS: Final = MappingProxyType(
+    {"SafeModeError": SAFE_MODE_REFUSAL, "StoppedError": STOPPED}
+)
+"""Refusals named by their error type that are worth explaining; the rest are just refused."""
 
 _log = get_logger(__name__)
 
@@ -93,7 +109,16 @@ async def stream_spoken(
             case Replied(text=text) if not spoken_from_model:
                 for sentence in split_sentences(text):
                     yield sentence
-            case Acted() | Denied() | NoMatch() | Replied() | Unconfirmed():
+            case (
+                Acted()
+                | Held()
+                | Stopped()
+                | Denied()
+                | NoMatch()
+                | Replied()
+                | Unconfirmed()
+                | CannotUndo()
+            ):
                 if not spoken_from_model:
                     for sentence in split_sentences(spoken_reply(item)):
                         yield sentence
@@ -104,16 +129,39 @@ def spoken_reply(outcome: UtteranceOutcome) -> str:
     match outcome:
         case Replied(text=text):
             return text
-        case Acted():
-            return SPOKEN_DONE
+        case Acted() | Held() | Stopped():
+            return _done(outcome)
         case NoMatch():
             return SPOKEN_NO_MATCH
-        case Denied(needs_confirmation=True):
-            return SPOKEN_NEEDS_CONFIRMATION
-        case Denied():
-            return SPOKEN_DENIED
-        case Unconfirmed(rollback=rollback):
-            return unconfirmed_message(rollback)
+        case Denied(reason=reason, needs_confirmation=needs_confirmation):
+            return _refused(reason, needs_confirmation=needs_confirmation)
+        case Unconfirmed() | CannotUndo():
+            return _not_done(outcome)
+
+
+def _done(outcome: Acted | Held | Stopped) -> str:
+    """The words for something that happened: done, waiting in the Outbox, or stopped."""
+    match outcome:
+        case Acted():
+            return SPOKEN_DONE
+        case Held(seconds=seconds):
+            return held_message(seconds)
+        case Stopped(cancelled=cancelled, safe_mode=safe_mode):
+            return stopped_message(cancelled, safe_mode=safe_mode)
+
+
+def _refused(reason: str, *, needs_confirmation: bool) -> str:
+    """The words for a refusal: why, when the reason is one the user can act on."""
+    if needs_confirmation:
+        return SPOKEN_NEEDS_CONFIRMATION
+    return _SPOKEN_REFUSALS.get(reason, SPOKEN_DENIED)
+
+
+def _not_done(outcome: Unconfirmed | CannotUndo) -> str:
+    """The words for an action that ran but was not confirmed, or an undo that did not run."""
+    if isinstance(outcome, Unconfirmed):
+        return unconfirmed_message(outcome.rollback)
+    return cannot_undo_message(outcome.tool, outcome.reversibility)
 
 
 @final
@@ -143,14 +191,27 @@ def build_voice(
         EventWriter(services.bus, actor=VOICE_LEDGER_ACTOR),
         session=lambda: services.session,
     )
+
+    async def stop_key() -> None:
+        await services.kill_switch.stop(StopSource.KEY)
+
     engines = VoiceEngines(
         stt=speech.stt,
         tts=speech.tts,
         responder=DaemonTurnResponder(services),
         recorder=recorder,
         streaming=speech.streaming,
+        halt=stop_key,
     )
     session = VoiceSession(engines, clock)
+
+    async def silence(source: StopSource) -> None:
+        # A spoken stop is the current turn, and a key stop already went quiet: only a stop
+        # from elsewhere (typed) still has speech to cut.
+        if source is StopSource.TYPED:
+            await session.stop()
+
+    services.kill_switch.add_listener(silence)
     return VoiceFrontEnd(session, VoiceSocketServer(directory, session.serve))
 
 

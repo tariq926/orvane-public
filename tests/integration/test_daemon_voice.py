@@ -16,6 +16,7 @@ from orvane.action.types import Rollback, ToolInvocation
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
 from orvane.kernel.events import Revealed
+from orvane.kernel.risk import Reversibility
 from orvane.voice.errors import VoiceUnavailableError
 from orvane.voice.event_types import VOICE_TURN_EVENT_TYPE, VoiceTurnPayload
 from orvane.voice.latency import Stage
@@ -35,9 +36,12 @@ from orvane.voice.transport import SOCKET_NAME, read_frame, voice_directory, wri
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.utterance import (
     Acted,
+    CannotUndo,
     Denied,
+    Held,
     NoMatch,
     Replied,
+    Stopped,
     Unconfirmed,
     UtteranceOutcome,
 )
@@ -305,6 +309,22 @@ def test_the_socket_gets_its_own_directory_in_the_runtime_dir(runtime_dir: Path)
             "I couldn't confirm that worked, and undoing it failed too.",
         ),
         (Unconfirmed("apps.open", Rollback.NOT_POSSIBLE), "I couldn't confirm that worked."),
+        (CannotUndo(None, None), "There's nothing to undo."),
+        (Held("files.delete", 10), "That happens in 10 seconds. Say undo to stop it."),
+        (Stopped(0, safe_mode=False), "Stopped."),
+        (Stopped(2, safe_mode=False), "Stopped. I cancelled 2 waiting actions."),
+        (
+            Stopped(0, safe_mode=True),
+            "Safe mode is on. Everything is stopped. Type orvane resume to continue.",
+        ),
+        (
+            Denied("SafeModeError"),
+            "Safe mode is on, so I won't do that. Type orvane resume to continue.",
+        ),
+        (Denied("StoppedError"), "Stopped."),
+        (CannotUndo("apps.open", Reversibility.REVERSIBLE), "I can't close apps yet."),
+        (CannotUndo("system.type_text", Reversibility.IRREVERSIBLE), "That can't be undone."),
+        (CannotUndo("files.move", Reversibility.REVERSIBLE), "I can't undo that yet."),
     ],
 )
 def test_outcomes_are_spoken_without_error_details(outcome: UtteranceOutcome, said: str) -> None:

@@ -1,0 +1,5 @@
+id: notes.trash
+description: Internal compensating action for undoing note creation; moves the note to the Trash.
+risk: 1
+reversibility: R1
+postcondition: the note is no longer at its path and is in the Trash

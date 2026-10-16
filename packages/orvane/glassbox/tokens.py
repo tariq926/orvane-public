@@ -57,6 +57,16 @@ class TokenStore:
         self._tokens[token.token_id] = token
         return token
 
+    def revoke_all(self) -> int:
+        """Revoke every outstanding token, so none minted before now can be used.
+
+        Returns:
+            How many tokens were revoked.
+        """
+        revoked = len(self._tokens)
+        self._tokens.clear()
+        return revoked
+
     def consume(self, invocation: ToolInvocation, *, principal: str, token_id: str) -> None:
         """Consume `token_id` if it authorizes `invocation`.
 
