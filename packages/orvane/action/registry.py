@@ -152,6 +152,7 @@ def build_registry(
         "system.set_volume": builtins.system_set_volume,
         "apps.open": builtins.apps_open,
         "notes.create": builtins.notes_create,
+        "notes.trash": builtins.notes_trash,
         "system.type_text": system_type_text,
     }
     postconditions = phase1_postconditions(

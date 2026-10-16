@@ -15,10 +15,11 @@ from typing import Final
 
 from pydantic import JsonValue
 
-from orvane.action.errors import ActionNotVerifiedError
+from orvane.action.errors import ActionNotVerifiedError, NothingToUndoError, NotUndoableError
 from orvane.action.types import Rollback, ToolInvocation
 from orvane.common.errors import OrvaneError
 from orvane.glassbox.errors import ConfirmationRequiredError
+from orvane.kernel.risk import Reversibility
 from orvane.reflex.intent_tools import invocation_for
 from orvane.reflex.matcher import Unmatched
 from orvane.voice.latency import Stage, StageMarker
@@ -68,7 +69,15 @@ class Unconfirmed:
     rollback: Rollback
 
 
-UtteranceOutcome = Replied | Acted | NoMatch | Denied | Unconfirmed
+@dataclass(frozen=True, slots=True)
+class CannotUndo:
+    """Nothing was undone: nothing is left (`tool` is None), or the latest action has no undo."""
+
+    tool: str | None
+    reversibility: Reversibility | None
+
+
+UtteranceOutcome = Replied | Acted | NoMatch | Denied | Unconfirmed | CannotUndo
 
 
 async def handle_utterance(
@@ -159,6 +168,12 @@ def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
             return {"kind": "denied", "reason": reason}
         case Unconfirmed(tool=tool, rollback=rollback):
             return {"kind": "unconfirmed", "tool": tool, "rollback": rollback.value}
+        case CannotUndo(tool=tool, reversibility=reversibility):
+            return {
+                "kind": "cannot_undo",
+                "tool": tool,
+                "reversibility": None if reversibility is None else reversibility.value,
+            }
 
 
 async def _act(
@@ -209,10 +224,14 @@ def _outcome_from_plan(planned: PlannerResult, *, reason: str) -> UtteranceOutco
     return NoMatch(reason)
 
 
-def refusal(err: OrvaneError) -> Denied | Unconfirmed:
-    """Return how to report `err`: an unconfirmed action, or a refusal naming only its type."""
+def refusal(err: OrvaneError) -> Denied | Unconfirmed | CannotUndo:
+    """Return how to report `err`: unconfirmed, not undone, or refused naming only its type."""
     if isinstance(err, ActionNotVerifiedError):
         return Unconfirmed(tool=err.tool, rollback=err.rollback)
+    if isinstance(err, NotUndoableError):
+        return CannotUndo(tool=err.tool, reversibility=err.reversibility)
+    if isinstance(err, NothingToUndoError):
+        return CannotUndo(tool=None, reversibility=None)
     return Denied(
         reason=type(err).__name__,
         needs_confirmation=isinstance(err, ConfirmationRequiredError),

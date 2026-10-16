@@ -73,4 +73,4 @@ class Rollback(StrEnum):
 
 
 UNDO_TOOL: Final = "__undo__"
-"""Sentinel principal segment for undo-driven executions."""
+"""Invocation name that asks the gateway to undo an action instead of running a tool."""

@@ -1,0 +1,16 @@
+"""The tools a principal may invoke by name; every other tool is internal (a compensation)."""
+
+from __future__ import annotations
+
+from typing import Final
+
+PUBLIC_TOOLS: Final = frozenset(
+    {
+        "files.create_folder",
+        "files.move",
+        "system.set_volume",
+        "apps.open",
+        "notes.create",
+        "system.type_text",
+    }
+)

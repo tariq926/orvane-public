@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import configparser
+import os
 import re
 import shlex
 import subprocess  # nosec B404 — fixed-argv OS helpers; never shell=True (AGENTS.md).
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 from orvane.action.desktop_apps import DESKTOP_DIRS
-from orvane.action.ports import LaunchReceipt
+from orvane.action.ports import LaunchReceipt, Trash
 
 _VOLUME_RE: Final = re.compile(r"(\d+)%")
 # Planner models invent dotted ids (e.g. web_browser.firefox); keep the last segment.
@@ -257,6 +260,7 @@ class LocalNotesStore:
     """Writes one markdown file per note under a directory in the user's home."""
 
     root: Path
+    trash: Trash
 
     def append(self, title: str, body: str) -> Path:
         """Write a markdown note and return its path."""
@@ -266,3 +270,69 @@ class LocalNotesStore:
         path = self.root / f"{stamp}-{safe}.md"
         path.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
         return path
+
+    def discard(self, path: Path) -> Path:
+        """Move one note file to the Trash; see `NotesStore.discard`.
+
+        The path is resolved, following symlinks, before it is checked, so neither `..` nor a
+        link placed in the notes folder can reach a file outside it.
+        """
+        resolved = path.resolve()
+        if resolved.parent != self.root.resolve() or not resolved.is_file():
+            raise PermissionError("only a note file in the notes folder can be discarded")
+        return self.trash.put(resolved)
+
+
+def _local_now() -> datetime:
+    """The local wall-clock time, which the Trash specification records."""
+    return datetime.now().astimezone().replace(tzinfo=None)
+
+
+_TRASH_MODE: Final = 0o700
+_INFO_MODE: Final = 0o600
+_MAX_TRASH_NAMES: Final = 1000
+
+
+@dataclass(frozen=True, slots=True)
+class FreedesktopTrash:
+    """The home Trash of the freedesktop.org Trash specification (1.0).
+
+    A trashed file moves to `files/` and gets a `.trashinfo` in `info/` recording where it came
+    from, so the desktop's file manager can restore it. The info file is created first and
+    exclusively, which reserves the name; if the move then fails, it is removed again.
+    """
+
+    root: Path
+    now: Callable[[], datetime] = field(default=_local_now)
+
+    def put(self, path: Path) -> Path:
+        """Trash `path`; see `Trash.put`."""
+        files, info = self.root / "files", self.root / "info"
+        for folder in (self.root, files, info):
+            folder.mkdir(mode=_TRASH_MODE, parents=True, exist_ok=True)
+        name, record = self._reserve(info, path)
+        try:
+            path.rename(files / name)
+        except OSError:
+            record.unlink(missing_ok=True)
+            raise
+        return files / name
+
+    def _reserve(self, info: Path, path: Path) -> tuple[str, Path]:
+        """Create the `.trashinfo` under the first free name and return the name and the file."""
+        text = (
+            "[Trash Info]\n"
+            f"Path={quote(str(path.absolute()), safe='/')}\n"
+            f"DeletionDate={self.now().strftime('%Y-%m-%dT%H:%M:%S')}\n"
+        )
+        for attempt in range(1, _MAX_TRASH_NAMES + 1):
+            name = path.name if attempt == 1 else f"{path.stem}.{attempt}{path.suffix}"
+            record = info / f"{name}.trashinfo"
+            try:
+                descriptor = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _INFO_MODE)
+            except FileExistsError:
+                continue
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            return name, record
+        raise FileExistsError("no free name in the Trash")

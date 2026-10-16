@@ -15,9 +15,9 @@ from orvane.action.event_types import (
     ActionUnverifiedMeta,
     ActionUnverifiedPayload,
 )
-from orvane.action.types import Rollback, ToolInvocation, ToolOutcome, Unverified
+from orvane.action.types import Rollback, ToolOutcome, Unverified
 from orvane.kernel.data_classes import DataClass
-from orvane.kernel.events import EventDraft, SessionId
+from orvane.kernel.events import EventDraft, EventId, SessionId
 from orvane.kernel.registry import EventSpec
 
 ACTION_EXECUTED_SPEC: Final = EventSpec(
@@ -46,11 +46,19 @@ def action_executed_draft(
     *,
     session: SessionId,
     outcome: ToolOutcome,
-    undo: ToolInvocation | None,
     data_class: DataClass = DataClass.PERSONAL,
     compensating: bool = False,
+    caused_by: EventId | None = None,
 ) -> EventDraft:
-    """Build a draft for one successful tool execution."""
+    """Build a draft for one tool run.
+
+    Args:
+        session: The session the run belongs to.
+        outcome: What ran, what it returned, and its compensating invocation if it has one.
+        data_class: Sensitivity of the arguments and result.
+        compensating: Whether this run reverses an earlier action.
+        caused_by: For a compensation, the event id of the action it reverses (ADR 0019).
+    """
     meta = ActionExecutedMeta(
         tool=outcome.manifest.id,
         risk=outcome.manifest.risk,
@@ -62,6 +70,7 @@ def action_executed_draft(
         args=dict(outcome.args),
         result=outcome.result,
     )
+    undo = outcome.undo
     undo_value: JsonValue = None
     if undo is not None:
         undo_value = ActionUndoRecord.from_invocation(undo.tool, dict(undo.args)).model_dump(
@@ -74,6 +83,7 @@ def action_executed_draft(
         payload=payload.model_dump(mode="json"),
         meta=meta.model_dump(mode="json"),
         undo=undo_value,
+        caused_by=caused_by,
     )
 
 
@@ -83,9 +93,9 @@ def action_unverified_draft(
     report: Unverified,
     rollback: Rollback,
     compensating: bool,
-    data_class: DataClass = DataClass.PERSONAL,
+    caused_by: EventId | None = None,
 ) -> EventDraft:
-    """Build a draft recording that `report`'s action was not confirmed."""
+    """Build a draft recording that `report`'s action, the event `caused_by`, was not confirmed."""
     manifest = report.outcome.manifest
     meta = ActionUnverifiedMeta(
         tool=manifest.id,
@@ -98,7 +108,8 @@ def action_unverified_draft(
     return EventDraft(
         session=session,
         type=ACTION_UNVERIFIED_EVENT_TYPE,
-        data_class=data_class,
+        data_class=DataClass.PERSONAL,
         payload=payload.model_dump(mode="json"),
         meta=meta.model_dump(mode="json"),
+        caused_by=caused_by,
     )

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from fakes import FakeClock, StaticMasterKeySource, freeform_registry
 
+from orvane.action.ledger import ACTION_EVENT_SPECS
 from orvane.kernel.data_classes import RetentionPolicy
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.registry import EventRegistry
@@ -57,3 +58,9 @@ def open_ledger(
 @pytest.fixture
 def ledger(open_ledger: Callable[..., Ledger]) -> Ledger:
     return open_ledger()
+
+
+@pytest.fixture
+def action_ledger(open_ledger: Callable[..., Ledger]) -> Ledger:
+    """A Ledger that accepts the action plane's events, for gateways under test."""
+    return open_ledger(registry=EventRegistry(ACTION_EVENT_SPECS))

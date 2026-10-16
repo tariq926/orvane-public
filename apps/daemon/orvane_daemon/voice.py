@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, final
 
-from orvane.action.reporting import unconfirmed_message
+from orvane.action.reporting import cannot_undo_message, unconfirmed_message
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
 from orvane.kernel.writer import EventWriter
@@ -28,6 +28,7 @@ from orvane.voice.transport import VoiceSocketServer, voice_directory
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.utterance import (
     Acted,
+    CannotUndo,
     Denied,
     NoMatch,
     Replied,
@@ -93,7 +94,7 @@ async def stream_spoken(
             case Replied(text=text) if not spoken_from_model:
                 for sentence in split_sentences(text):
                     yield sentence
-            case Acted() | Denied() | NoMatch() | Replied() | Unconfirmed():
+            case Acted() | Denied() | NoMatch() | Replied() | Unconfirmed() | CannotUndo():
                 if not spoken_from_model:
                     for sentence in split_sentences(spoken_reply(item)):
                         yield sentence
@@ -108,12 +109,17 @@ def spoken_reply(outcome: UtteranceOutcome) -> str:
             return SPOKEN_DONE
         case NoMatch():
             return SPOKEN_NO_MATCH
-        case Denied(needs_confirmation=True):
-            return SPOKEN_NEEDS_CONFIRMATION
-        case Denied():
-            return SPOKEN_DENIED
-        case Unconfirmed(rollback=rollback):
-            return unconfirmed_message(rollback)
+        case Denied(needs_confirmation=needs_confirmation):
+            return SPOKEN_NEEDS_CONFIRMATION if needs_confirmation else SPOKEN_DENIED
+        case Unconfirmed() | CannotUndo():
+            return _not_done(outcome)
+
+
+def _not_done(outcome: Unconfirmed | CannotUndo) -> str:
+    """The words for an action that ran but was not confirmed, or an undo that did not run."""
+    if isinstance(outcome, Unconfirmed):
+        return unconfirmed_message(outcome.rollback)
+    return cannot_undo_message(outcome.tool, outcome.reversibility)
 
 
 @final

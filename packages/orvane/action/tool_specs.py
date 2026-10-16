@@ -6,7 +6,7 @@ from typing import Final
 
 from orvane.action.registry import ToolRegistry
 from orvane.cognition.messages import ToolSpec
-from orvane.glassbox.gateway import PUBLIC_TOOLS
+from orvane.glassbox.public_tools import PUBLIC_TOOLS
 
 _OBJECT: Final = {"type": "object"}
 

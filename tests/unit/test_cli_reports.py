@@ -1,0 +1,87 @@
+"""The CLI reports unconfirmed and undone actions in the words voice uses."""
+
+from __future__ import annotations
+
+import pytest
+
+from orvane.action.reporting import NOTHING_TO_UNDO, UNCONFIRMED_MESSAGES
+from orvane.action.types import Rollback
+from orvane_cli.main import _print_undo_list, _report_cannot_undo, _report_unconfirmed
+
+
+@pytest.mark.parametrize("rollback", list(Rollback))
+def test_each_rollback_is_reported_with_its_message(
+    rollback: Rollback, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        _report_unconfirmed({"kind": "unconfirmed", "tool": "files.move", "rollback": rollback})
+
+    assert exited.value.code == 1
+    assert capsys.readouterr().err.strip() == UNCONFIRMED_MESSAGES[rollback]
+
+
+def test_an_unknown_rollback_is_reported_as_the_most_cautious_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        _report_unconfirmed({"kind": "unconfirmed", "rollback": "rewritten"})
+
+    assert capsys.readouterr().err.strip() == UNCONFIRMED_MESSAGES[Rollback.NOT_POSSIBLE]
+
+
+def test_every_rollback_has_a_message() -> None:
+    assert set(UNCONFIRMED_MESSAGES) == set(Rollback)
+
+
+@pytest.mark.parametrize(
+    ("data", "said"),
+    [
+        ({"tool": None, "reversibility": None}, "There's nothing to undo."),
+        ({"tool": "apps.open", "reversibility": "R0"}, "I can't close apps yet."),
+        ({"tool": "system.type_text", "reversibility": "R3"}, "That can't be undone."),
+        ({"tool": "files.move", "reversibility": "bogus"}, "I can't undo that yet."),
+    ],
+)
+def test_nothing_undone_is_explained_and_exits_nonzero(
+    data: dict[str, object], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        _report_cannot_undo({"kind": "cannot_undo", **data})
+
+    assert exited.value.code == 1
+    assert capsys.readouterr().err.strip() == said
+
+
+def test_the_undo_list_shows_ids_and_marks_what_cannot_be_undone(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _print_undo_list(
+        {
+            "actions": [
+                {
+                    "action": "evt_2",
+                    "tool": "apps.open",
+                    "args": {"app_id": "x"},
+                    "undoable": False,
+                },
+                {
+                    "action": "evt_1",
+                    "tool": "files.create_folder",
+                    "args": {"path": "A"},
+                    "undoable": True,
+                },
+                "not an action",
+            ]
+        }
+    )
+
+    assert capsys.readouterr().out.splitlines() == [
+        'evt_2  apps.open {"app_id": "x"}  (cannot be undone)',
+        'evt_1  files.create_folder {"path": "A"}',
+    ]
+
+
+def test_an_empty_undo_list_says_there_is_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    _print_undo_list({"actions": []})
+
+    assert capsys.readouterr().out.strip() == NOTHING_TO_UNDO

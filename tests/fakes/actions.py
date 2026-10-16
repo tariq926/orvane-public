@@ -17,14 +17,18 @@ from orvane.action.ports import LaunchReceipt
 from orvane.action.registry import ToolRegistry, build_registry, load_manifests
 from orvane.action.runner import ActionRunner
 from orvane.action.typing import TextTyper
-from orvane.glassbox.gateway import ActionGateway, ActionJournal
+from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
 from orvane.glassbox.tokens import TokenStore
+from orvane.glassbox.undo import UndoHistory
+from orvane.kernel.bus import EventBus
 from orvane.kernel.events import SessionId
+from orvane.kernel.ledger import Ledger
 from orvane.kernel.risk import RiskTier
 from orvane.kernel.writer import EventWriter
 
+TEST_SESSION = SessionId("ses_test")
 PHASE1_MODE = ModeDefinition(
     allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL)
 )
@@ -132,7 +136,7 @@ class FakeApps:
 
 @dataclass
 class FakeNotes:
-    """Writes notes as real files under `root`."""
+    """Writes notes as real files under `root` and discards them into `root.parent / "Trash"`."""
 
     root: Path
     skip_effect: bool = False
@@ -143,6 +147,13 @@ class FakeNotes:
             self.root.mkdir(parents=True, exist_ok=True)
             path.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
         return path
+
+    def discard(self, path: Path) -> Path:
+        trashed = self.root.parent / "Trash" / path.name
+        if not self.skip_effect:
+            trashed.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(trashed)
+        return trashed
 
 
 class SilentTyper:
@@ -199,13 +210,16 @@ class Phase1Ports:
 
     def gateway(
         self,
+        ledger: Ledger,
         *,
         mode: ModeDefinition = PHASE1_MODE,
         retier: Callable[[ToolManifest], ToolManifest] | None = None,
-        session: SessionId | None = None,
-        action_writer: EventWriter | None = None,
+        session: SessionId = TEST_SESSION,
     ) -> ActionGateway:
-        """A gateway over these ports with a fresh journal and token store."""
+        """A gateway over these ports, recording to `ledger`, with a fresh token store.
+
+        Each call builds its own undo history, as a restarted daemon would.
+        """
         registry = self.registry(retier)
         return ActionGateway(
             registry=registry,
@@ -213,9 +227,9 @@ class Phase1Ports:
             policy=PolicyEngine(),
             tokens=TokenStore(),
             mode=mode,
-            journal=ActionJournal(),
+            writer=EventWriter(EventBus(ledger), actor="user"),
             session=session,
-            action_writer=action_writer,
+            history=UndoHistory(ledger),
         )
 
 

@@ -44,6 +44,7 @@ async def daemon_url(tmp_path: Path) -> str:
         ledger=ledger,
         session=session,
         data_dir=data_dir,
+        trash=home / ".local/share/Trash",
         model_client=scripted_model_client(backend),
     )
     services, _http = build_services(deps)
@@ -120,6 +121,7 @@ async def test_reasoner_tool_call_create_folder(tmp_path: Path) -> None:
         ledger=ledger,
         session=session,
         data_dir=data_dir,
+        trash=home / ".local/share/Trash",
         model_client=scripted_model_client(backend),
     )
     services, _http = build_services(deps)
@@ -143,3 +145,45 @@ async def test_reasoner_tool_call_create_folder(tmp_path: Path) -> None:
         await server.stop()
         bus.close()
         ledger.close()
+
+
+AUTH = {"Authorization": f"Bearer {TEST_BEARER}"}
+
+
+@pytest.mark.asyncio
+async def test_actions_are_listed_and_undone_by_id_over_http(
+    daemon_url: str, tmp_path: Path
+) -> None:
+    async with httpx.AsyncClient(base_url=daemon_url, timeout=10.0) as client:
+        for name in ("First", "Second"):
+            made = await client.post(
+                "/v1/tool",
+                headers=AUTH,
+                json={"tool": "files.create_folder", "args": {"path": name}},
+            )
+            assert made.json()["kind"] == "action"
+
+        listed = (await client.get("/v1/undo", headers=AUTH)).json()
+        assert listed["kind"] == "undo_list"
+        assert [a["args"] for a in listed["actions"]] == [{"path": "Second"}, {"path": "First"}]
+        first = listed["actions"][1]["action"]
+
+        undone = await client.post("/v1/undo", headers=AUTH, json={"action": first})
+        assert undone.json()["kind"] == "action"
+        assert not (tmp_path / "home" / "First").exists()
+        assert (tmp_path / "home" / "Second").is_dir()
+
+        await client.post("/v1/undo", headers=AUTH)
+        nothing = (await client.post("/v1/undo", headers=AUTH)).json()
+        assert nothing == {"kind": "cannot_undo", "tool": None, "reversibility": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body", [b"[]", b'{"action": 3}', b'{"action": "x", "tool": "files.move"}', b"not json"]
+)
+async def test_a_malformed_undo_request_is_refused(daemon_url: str, body: bytes) -> None:
+    async with httpx.AsyncClient(base_url=daemon_url, timeout=5.0) as client:
+        response = await client.post("/v1/undo", headers=AUTH, content=body)
+
+    assert response.status_code == 400

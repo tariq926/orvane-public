@@ -25,6 +25,13 @@ def default_data_dir() -> Path:
     return path
 
 
+def home_trash_dir(home: Path) -> Path:
+    """Return the freedesktop home Trash: `$XDG_DATA_HOME/Trash`, by default under `home`."""
+    data_home = os.environ.get("XDG_DATA_HOME")
+    base = Path(data_home) if data_home and Path(data_home).is_absolute() else home / ".local/share"
+    return base / "Trash"
+
+
 def new_session_id() -> SessionId:
     """Create a new session identifier."""
     return SessionId(f"ses_{secrets.token_hex(8)}")

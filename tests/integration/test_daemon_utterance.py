@@ -5,13 +5,20 @@ from __future__ import annotations
 import pytest
 from fakes.daemon import OpenDaemon
 
-from orvane.action.errors import ActionNotVerifiedError, ExecutionError
+from orvane.action.errors import (
+    ActionNotVerifiedError,
+    ExecutionError,
+    NotUndoableError,
+    UndoError,
+)
 from orvane.action.types import Rollback
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
+from orvane.kernel.risk import Reversibility
 from orvane.voice.latency import Stage
 from orvane_daemon.utterance import (
     Acted,
+    CannotUndo,
     Denied,
     NoMatch,
     Replied,
@@ -76,12 +83,14 @@ async def test_a_reflex_tool_runs_through_the_gateway(open_daemon: OpenDaemon) -
     assert not (daemon.home / "Plans").exists()
 
 
-async def test_a_refused_reflex_tool_is_denied_by_error_type(open_daemon: OpenDaemon) -> None:
+async def test_undo_with_nothing_done_says_there_is_nothing_to_undo(
+    open_daemon: OpenDaemon,
+) -> None:
     daemon = open_daemon()
 
     outcome = await handle_utterance(daemon.services, "undo", principal=PRINCIPAL)
 
-    assert outcome == Denied("UndoError")
+    assert outcome == CannotUndo(tool=None, reversibility=None)
 
 
 async def test_a_tool_above_the_mode_is_denied_without_asking_for_confirmation(
@@ -143,6 +152,10 @@ async def test_a_model_with_nothing_to_say_is_no_match(open_daemon: OpenDaemon) 
             Unconfirmed(tool="files.move", rollback=Rollback.ROLLED_BACK),
             {"kind": "unconfirmed", "tool": "files.move", "rollback": "rolled_back"},
         ),
+        (
+            CannotUndo(tool="apps.open", reversibility=Reversibility.REVERSIBLE),
+            {"kind": "cannot_undo", "tool": "apps.open", "reversibility": "R0"},
+        ),
     ],
 )
 def test_outcomes_keep_the_http_response_shape(
@@ -159,3 +172,13 @@ def test_an_unconfirmed_action_is_reported_as_unconfirmed_not_denied() -> None:
 
 def test_other_failures_are_denied_by_error_type_only() -> None:
     assert refusal(ExecutionError("/home/u/secret path")) == Denied("ExecutionError")
+
+
+def test_an_action_without_undo_is_reported_as_not_undoable() -> None:
+    err = NotUndoableError("system.type_text", Reversibility.IRREVERSIBLE)
+
+    assert refusal(err) == CannotUndo("system.type_text", Reversibility.IRREVERSIBLE)
+
+
+def test_a_malformed_undo_is_denied_by_error_type() -> None:
+    assert refusal(UndoError("bad")) == Denied("UndoError")

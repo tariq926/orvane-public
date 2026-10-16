@@ -94,8 +94,29 @@ class ProcessProbe(Protocol):
 
 
 class NotesStore(Protocol):
-    """Append short notes to the user's notes location."""
+    """Append short notes to the user's notes location, and discard them again."""
 
     def append(self, title: str, body: str) -> Path:
         """Write a note and return its path."""
+        ...
+
+    def discard(self, path: Path) -> Path:
+        """Move the note at `path` to the Trash and return where it went.
+
+        Raises:
+            PermissionError: `path` is not a note file inside the notes folder.
+            OSError: The note could not be moved.
+        """
+        ...
+
+
+class Trash(Protocol):
+    """The desktop's Trash, from which the user can restore what was put there."""
+
+    def put(self, path: Path) -> Path:
+        """Move `path` into the Trash and return its new location.
+
+        Raises:
+            OSError: The file could not be moved; nothing is left half-trashed.
+        """
         ...

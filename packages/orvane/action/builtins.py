@@ -75,6 +75,14 @@ class OpenAppArgs(BaseModel):
     app_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
+class TrashNoteArgs(BaseModel):
+    """Arguments for `notes.trash`, the undo of `notes.create`."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    path: str = Field(min_length=1, max_length=MAX_PATH_CHARS)
+
+
 class CreateNoteArgs(BaseModel):
     """Arguments for `notes.create`."""
 
@@ -154,9 +162,9 @@ class BuiltinTools:
             if parsed.muted:
                 undo = ToolInvocation("system.set_volume", {"level": previous})
                 return {"muted": True, "previous": previous}, undo
-            unmute_undo: ToolInvocation | None = (
-                ToolInvocation("system.set_volume", {"muted": True}) if was_muted else None
-            )
+            # Unmuting an audible output changes nothing, so its undo changes nothing either; it
+            # still has one, so "undo that" reverses it rather than refusing.
+            unmute_undo = ToolInvocation("system.set_volume", {"muted": was_muted})
             return {"muted": False, "level": self.volume.get_percent()}, unmute_undo
         previous = self.volume.get_percent()
         if parsed.level is not None:
@@ -193,4 +201,18 @@ class BuiltinTools:
         except ValidationError as err:
             raise ExecutionError("invalid arguments") from err
         path = self.notes.append(parsed.title, parsed.body)
-        return {"path": str(path), "title": parsed.title}, None
+        undo = ToolInvocation("notes.trash", {"path": str(path)})
+        return {"path": str(path), "title": parsed.title}, undo
+
+    async def notes_trash(self, args: Args) -> tuple[dict[str, object], ToolInvocation | None]:
+        """Move a note Orvane wrote to the Trash (compensation for create).
+
+        The notes store refuses anything but a note file in its own folder, whatever the
+        arguments say, so a corrupted or forged undo record cannot discard other files.
+        """
+        try:
+            parsed = TrashNoteArgs.model_validate(args, strict=True)
+        except ValidationError as err:
+            raise ExecutionError("invalid arguments") from err
+        trashed = self.notes.discard(Path(parsed.path))
+        return {"path": parsed.path, "trashed": str(trashed)}, None

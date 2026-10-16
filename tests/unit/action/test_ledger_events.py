@@ -39,7 +39,6 @@ def test_action_executed_validates_against_registry() -> None:
     draft = action_executed_draft(
         session=SessionId("ses_test"),
         outcome=outcome,
-        undo=outcome.undo,
     )
     event = draft.attributed_to("user")
     registry.validate(event)

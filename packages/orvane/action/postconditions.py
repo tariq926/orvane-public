@@ -259,6 +259,23 @@ class NoteWritten:
             raise VerificationError("the note file does not hold the note")
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class NoteTrashed:
+    """`notes.trash`: the note is gone from its path and present in the Trash."""
+
+    async def prepare(self, args: Args) -> PendingCheck:
+        """See `Postcondition.prepare`; nothing is needed from before."""
+        return _AfterOnly(self._check, args)
+
+    @staticmethod
+    async def _check(_args: Args, result: Result) -> None:
+        if await asyncio.to_thread(os.path.lexists, _result_path(result, "path")):
+            raise VerificationError("the note is still there")
+        if not await asyncio.to_thread(_result_path(result, "trashed").is_file):
+            raise VerificationError("the note is not in the Trash")
+
+
 def _read_text(path: Path) -> str:
     with path.open("rb") as note:
         return note.read(_NOTE_READ_LIMIT).decode("utf-8")
@@ -299,5 +316,6 @@ def phase1_postconditions(
         "system.set_volume": VolumeApplied(volume),
         "apps.open": AppRunning(processes, sleep=sleep),
         "notes.create": NoteWritten(),
+        "notes.trash": NoteTrashed(),
         "system.type_text": TextTyped(),
     }

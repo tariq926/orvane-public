@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- U19 undo manager (Phase 3.2): the undo stack is now `UndoProjection`, a Ledger projection over
+  every session (`orvane.glassbox.undo`), so undo survives restarts and new sessions and a forget
+  removes what it forgot. Compensations name the action they reverse with `caused_by`. "Undo
+  that" acts only on the most recent action and says when it cannot ("I can't close apps yet",
+  "That can't be undone", "There's nothing to undo") instead of reversing an older one.
+  `orvane undo --list` and `orvane undo <id>` (`GET`/`POST /v1/undo`) reverse older actions
+  through the same policy and verification. `notes.create` is undoable: `notes.trash` moves the
+  note to the freedesktop Trash and refuses anything outside the notes folder. The gateway
+  always records to the Ledger; `ActionJournal` and its rebuild are removed. Spec
+  `docs/specs/u19-undo-manager.md`; ADR 0019.
+
 - U5 verified execution (Phase 3.1): every tool registers an executable `Postcondition`
   (`orvane.action.postconditions`), prepared before the action and checked against the real
   system after it; `ToolRegistry` refuses a tool without one. `ActionRunner` returns
