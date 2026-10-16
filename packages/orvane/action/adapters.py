@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import configparser
 import re
+import shlex
 import subprocess  # nosec B404 — fixed-argv OS helpers; never shell=True (AGENTS.md).
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -10,11 +12,19 @@ from pathlib import Path
 from typing import Final
 
 from orvane.action.desktop_apps import DESKTOP_DIRS
+from orvane.action.ports import LaunchReceipt
 
 _VOLUME_RE: Final = re.compile(r"(\d+)%")
 # Planner models invent dotted ids (e.g. web_browser.firefox); keep the last segment.
 _DOTTED_TAIL: Final = re.compile(r"^[A-Za-z0-9_.-]+$")
 _MIN_FUZZY_NEEDLE: Final = 4
+_ENV_ASSIGNMENT: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Launchers that start some other program: the process to look for is not named in Exec.
+_WRAPPERS: Final = frozenset(
+    {"flatpak", "snap", "sh", "bash", "dash", "zsh", "xdg-open", "gtk-launch", "kioclient5"}
+)
+_COMM_CHARS: Final = 15
+"""The kernel keeps only this many characters of a process name in `/proc/<pid>/comm`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +112,8 @@ class DesktopAppLauncher:
 
     applications: Path
 
-    def launch(self, app_id: str) -> None:
-        """Start the application identified by `app_id`.
+    def launch(self, app_id: str) -> LaunchReceipt:
+        """Start the application identified by `app_id` and name the program it runs.
 
         Resolves planner-invented ids (``web_browser.firefox``) to a real ``.desktop`` stem
         under the configured applications dir and the standard freedesktop locations.
@@ -126,6 +136,66 @@ class DesktopAppLauncher:
             subprocess.run(["xdg-open", str(desktop)], check=True)  # nosec
         except subprocess.CalledProcessError as err:
             raise OSError(f"could not launch {desktop.stem}") from err
+        return LaunchReceipt(desktop_entry=desktop.stem, programs=exec_programs(desktop))
+
+
+def exec_programs(desktop: Path) -> frozenset[str]:
+    """Return the process name a desktop entry's `Exec` line starts, if it names one.
+
+    The line is split like a shell would (it is never run through one), leading `env` and
+    `NAME=value` words are skipped, and the program's base name is returned. Entries that
+    start through a wrapper (flatpak, snap, a shell) name no checkable program and give an
+    empty set, so the launch is reported as unconfirmed rather than wrongly confirmed.
+    """
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(desktop, encoding="utf-8")
+        line = parser["Desktop Entry"].get("Exec", "")
+    except (configparser.Error, KeyError, UnicodeDecodeError):
+        return frozenset()
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        return frozenset()
+    for word in words:
+        if word == "env" or _ENV_ASSIGNMENT.match(word):
+            continue
+        program = Path(word).name
+        return frozenset() if program in _WRAPPERS else frozenset({program})
+    return frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class ProcProcessProbe:
+    """Finds running programs through Linux `/proc`, by process name or first argument."""
+
+    root: Path = Path("/proc")
+
+    def running(self, programs: frozenset[str]) -> bool:
+        """Return whether any process runs one of `programs`; see `ProcessProbe.running`."""
+        if not programs:
+            return False
+        truncated = {program[:_COMM_CHARS] for program in programs}
+        for entry in self.root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            comm, argv0 = _process_names(entry)
+            if comm in truncated or argv0 in programs:
+                return True
+        return False
+
+
+def _process_names(entry: Path) -> tuple[str, str]:
+    """Return a process's kernel name and the base name of its first argument, or empty strings.
+
+    A process can exit, or be another user's, between listing and reading; it is then skipped.
+    """
+    try:
+        comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        argv = (entry / "cmdline").read_bytes().split(b"\0", 1)[0]
+    except OSError:
+        return "", ""
+    return comm, Path(argv.decode("utf-8", errors="replace")).name if argv else ""
 
 
 def resolve_desktop_entry(app_id: str, *, primary: Path | None = None) -> Path | None:

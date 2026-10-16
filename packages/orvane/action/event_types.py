@@ -1,4 +1,4 @@
-"""Ledger schemas for `action.executed` (Phase 1 tools increment)."""
+"""Ledger schemas for `action.executed` (ADR 0008) and `action.unverified` (ADR 0018)."""
 
 from __future__ import annotations
 
@@ -6,9 +6,12 @@ from typing import Annotated, Final, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue, StringConstraints
 
+from orvane.action.types import Rollback
 from orvane.kernel.risk import Reversibility, RiskTier
 
 ACTION_EXECUTED_EVENT_TYPE: Final = "action.executed"
+ACTION_UNVERIFIED_EVENT_TYPE: Final = "action.unverified"
+MAX_CHECK_CHARS: Final = 256
 
 
 def _coerce_tier(value: object) -> RiskTier:
@@ -25,6 +28,14 @@ def _coerce_reversibility(value: object) -> Reversibility:
     if not isinstance(value, str):
         raise TypeError("reversibility must be R0, R1, R2 or R3")
     return Reversibility(value)
+
+
+def _coerce_rollback(value: object) -> Rollback:
+    if isinstance(value, Rollback):
+        return value
+    if not isinstance(value, str):
+        raise TypeError("rollback must be one of the rollback outcomes")
+    return Rollback(value)
 
 
 _TOOL_ID_PATTERN: Final = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
@@ -67,3 +78,24 @@ class ActionUndoRecord(BaseModel):
     def from_invocation(cls, tool: str, args: JsonValue) -> Self:
         """Build the undo record for one tool invocation."""
         return cls(tool=tool, args=args)
+
+
+class ActionUnverifiedMeta(BaseModel):
+    """Plaintext metadata for an action whose postcondition did not hold (structural only)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    tool: ToolIdField
+    risk: Annotated[RiskTier, BeforeValidator(_coerce_tier)]
+    reversibility: Annotated[Reversibility, BeforeValidator(_coerce_reversibility)]
+    compensating: bool
+    rollback: Annotated[Rollback, BeforeValidator(_coerce_rollback)]
+
+
+class ActionUnverifiedPayload(BaseModel):
+    """Encrypted payload: which postcondition failed, in Orvane's own words."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    tool: ToolIdField
+    check: Annotated[str, StringConstraints(min_length=1, max_length=MAX_CHECK_CHARS)]

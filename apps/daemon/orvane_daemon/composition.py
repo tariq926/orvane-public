@@ -10,6 +10,7 @@ from orvane.action.adapters import (
     LocalFileStore,
     LocalFolderStore,
     LocalNotesStore,
+    ProcProcessProbe,
     PulseVolumeControl,
 )
 from orvane.action.builtins import BuiltinTools
@@ -77,8 +78,8 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
     apps = DesktopAppLauncher(deps.applications)
     notes = LocalNotesStore(deps.home / "Notes" / "orvane")
     builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home)
-    registry = build_registry(builtins)
-    runner = ActionRunner(registry, volume)
+    registry = build_registry(builtins, processes=ProcProcessProbe())
+    runner = ActionRunner(registry)
     mode_name = "default"
     action_writer = EventWriter(deps.bus, actor="user")
     journal = rebuild_undo_journal(deps.ledger, deps.session, registry)

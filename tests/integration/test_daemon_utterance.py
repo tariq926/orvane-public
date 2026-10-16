@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from fakes.daemon import OpenDaemon
 
+from orvane.action.errors import ActionNotVerifiedError, ExecutionError
+from orvane.action.types import Rollback
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
 from orvane.voice.latency import Stage
@@ -13,9 +15,11 @@ from orvane_daemon.utterance import (
     Denied,
     NoMatch,
     Replied,
+    Unconfirmed,
     UtteranceOutcome,
     handle_utterance,
     outcome_body,
+    refusal,
 )
 
 PRINCIPAL = "user:test"
@@ -135,9 +139,23 @@ async def test_a_model_with_nothing_to_say_is_no_match(open_daemon: OpenDaemon) 
             Denied("ConfirmationRequiredError", needs_confirmation=True),
             {"kind": "denied", "reason": "ConfirmationRequiredError"},
         ),
+        (
+            Unconfirmed(tool="files.move", rollback=Rollback.ROLLED_BACK),
+            {"kind": "unconfirmed", "tool": "files.move", "rollback": "rolled_back"},
+        ),
     ],
 )
 def test_outcomes_keep_the_http_response_shape(
     outcome: UtteranceOutcome, body: dict[str, object]
 ) -> None:
     assert outcome_body(outcome) == body
+
+
+def test_an_unconfirmed_action_is_reported_as_unconfirmed_not_denied() -> None:
+    err = ActionNotVerifiedError("apps.open", Rollback.NOT_POSSIBLE)
+
+    assert refusal(err) == Unconfirmed(tool="apps.open", rollback=Rollback.NOT_POSSIBLE)
+
+
+def test_other_failures_are_denied_by_error_type_only() -> None:
+    assert refusal(ExecutionError("/home/u/secret path")) == Denied("ExecutionError")

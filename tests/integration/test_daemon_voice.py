@@ -12,7 +12,7 @@ import pytest
 from fakes import FakeMonotonicClock
 from fakes.daemon import OpenDaemon
 
-from orvane.action.types import ToolInvocation
+from orvane.action.types import Rollback, ToolInvocation
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
 from orvane.kernel.events import Revealed
@@ -33,7 +33,14 @@ from orvane.voice.protocol import (
 )
 from orvane.voice.transport import SOCKET_NAME, read_frame, voice_directory, write_frame
 from orvane_daemon.composition import DaemonServices
-from orvane_daemon.utterance import Acted, Denied, NoMatch, Replied, UtteranceOutcome
+from orvane_daemon.utterance import (
+    Acted,
+    Denied,
+    NoMatch,
+    Replied,
+    Unconfirmed,
+    UtteranceOutcome,
+)
 from orvane_daemon.voice import (
     SPOKEN_DENIED,
     SPOKEN_DONE,
@@ -285,6 +292,19 @@ def test_the_socket_gets_its_own_directory_in_the_runtime_dir(runtime_dir: Path)
             SPOKEN_NEEDS_CONFIRMATION,
         ),
         (Denied("PolicyDeniedError"), SPOKEN_DENIED),
+        (
+            Unconfirmed("files.move", Rollback.ROLLED_BACK),
+            "I couldn't confirm that worked, so I undid it.",
+        ),
+        (
+            Unconfirmed("files.move", Rollback.AWAITING_UNDO),
+            "I couldn't confirm that worked. Say undo that to reverse it.",
+        ),
+        (
+            Unconfirmed("files.move", Rollback.FAILED),
+            "I couldn't confirm that worked, and undoing it failed too.",
+        ),
+        (Unconfirmed("apps.open", Rollback.NOT_POSSIBLE), "I couldn't confirm that worked."),
     ],
 )
 def test_outcomes_are_spoken_without_error_details(outcome: UtteranceOutcome, said: str) -> None:

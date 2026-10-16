@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -58,15 +59,37 @@ class VolumeControl(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class LaunchReceipt:
+    """What a launch started, so its postcondition knows what to look for.
+
+    Attributes:
+        desktop_entry: The desktop entry id that was launched.
+        programs: Process names that show the app is running; empty when the entry starts
+            through a wrapper (flatpak, snap, a shell) that names no checkable program.
+    """
+
+    desktop_entry: str
+    programs: frozenset[str]
+
+
 class AppLauncher(Protocol):
     """Launch an installed application by its desktop entry id."""
 
-    def launch(self, app_id: str) -> None:
-        """Start the application.
+    def launch(self, app_id: str) -> LaunchReceipt:
+        """Start the application and say what it started.
 
         Raises:
             OSError: If the app is unknown or cannot be started.
         """
+        ...
+
+
+class ProcessProbe(Protocol):
+    """Looks at the running processes of this machine."""
+
+    def running(self, programs: frozenset[str]) -> bool:
+        """Return whether a process of any of `programs` is running; never for an empty set."""
         ...
 
 

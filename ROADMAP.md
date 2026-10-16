@@ -32,7 +32,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Phase 2b: Rust audio engine (capture, Silero VAD, endpoint, software AEC, voice socket, portal/terminal shortcuts); Python `orvane-audio` remains full dogfood (STT/TTS/dictate typing)
 
 ## Phase 3: Glass (v0.3)
-- [ ] Verified execution (U5)
+- [x] Verified execution (U5): preflight, verify, rollback, `action.unverified`; retry on another rung waits for U4
 - [ ] Undo manager, Outbox [89], R3 path (U19)
 - [ ] Previews and second factor [9]
 - [ ] Panic phrase [59], Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]

@@ -1,4 +1,4 @@
-"""Append `action.executed` events through the kernel Ledger."""
+"""Drafts of the action plane's Ledger events: `action.executed` and `action.unverified`."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ from pydantic import JsonValue
 
 from orvane.action.event_types import (
     ACTION_EXECUTED_EVENT_TYPE,
+    ACTION_UNVERIFIED_EVENT_TYPE,
     ActionExecutedMeta,
     ActionExecutedPayload,
     ActionUndoRecord,
+    ActionUnverifiedMeta,
+    ActionUnverifiedPayload,
 )
-from orvane.action.types import ToolInvocation, ToolOutcome
+from orvane.action.types import Rollback, ToolInvocation, ToolOutcome, Unverified
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import EventDraft, SessionId
 from orvane.kernel.registry import EventSpec
@@ -27,7 +30,16 @@ ACTION_EXECUTED_SPEC: Final = EventSpec(
 )
 """One native tool run, with optional compensating undo for R0 actions."""
 
-ACTION_EVENT_SPECS: Final = (ACTION_EXECUTED_SPEC,)
+ACTION_UNVERIFIED_SPEC: Final = EventSpec(
+    event_type=ACTION_UNVERIFIED_EVENT_TYPE,
+    payload=ActionUnverifiedPayload,
+    meta=ActionUnverifiedMeta,
+    data_classes=frozenset({DataClass.PUBLIC, DataClass.PERSONAL}),
+    actors=r"^(user|system)$",
+)
+"""A tool run whose postcondition did not hold, and what was done about it (ADR 0018)."""
+
+ACTION_EVENT_SPECS: Final = (ACTION_EXECUTED_SPEC, ACTION_UNVERIFIED_SPEC)
 
 
 def action_executed_draft(
@@ -62,4 +74,31 @@ def action_executed_draft(
         payload=payload.model_dump(mode="json"),
         meta=meta.model_dump(mode="json"),
         undo=undo_value,
+    )
+
+
+def action_unverified_draft(
+    *,
+    session: SessionId,
+    report: Unverified,
+    rollback: Rollback,
+    compensating: bool,
+    data_class: DataClass = DataClass.PERSONAL,
+) -> EventDraft:
+    """Build a draft recording that `report`'s action was not confirmed."""
+    manifest = report.outcome.manifest
+    meta = ActionUnverifiedMeta(
+        tool=manifest.id,
+        risk=manifest.risk,
+        reversibility=manifest.reversibility,
+        compensating=compensating,
+        rollback=rollback,
+    )
+    payload = ActionUnverifiedPayload(tool=manifest.id, check=report.check)
+    return EventDraft(
+        session=session,
+        type=ACTION_UNVERIFIED_EVENT_TYPE,
+        data_class=data_class,
+        payload=payload.model_dump(mode="json"),
+        meta=meta.model_dump(mode="json"),
     )

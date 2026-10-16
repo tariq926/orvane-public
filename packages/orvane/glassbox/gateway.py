@@ -1,18 +1,25 @@
-"""Planner-facing entry: policy, token, action, verify, journal."""
+"""Planner-facing entry: policy, token, action, verify, then commit or roll back (U5)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Final, final
 
-from orvane.action.errors import UndoError
-from orvane.action.ledger import action_executed_draft
+from orvane.action.errors import ActionError, ActionNotVerifiedError, UndoError
+from orvane.action.ledger import action_executed_draft, action_unverified_draft
 from orvane.action.registry import ToolRegistry
 from orvane.action.runner import ActionRunner
-from orvane.action.types import ToolInvocation, ToolOutcome
+from orvane.action.types import (
+    Rollback,
+    RunReport,
+    ToolInvocation,
+    ToolOutcome,
+    Unverified,
+    Verified,
+)
 from orvane.glassbox.errors import PolicyDeniedError
 from orvane.glassbox.modes import ModeDefinition
-from orvane.glassbox.policy import PolicyEngine
+from orvane.glassbox.policy import PolicyDecision, PolicyEngine
 from orvane.glassbox.tokens import BoundTokenGate, TokenStore
 from orvane.kernel.events import SessionId
 from orvane.kernel.risk import Reversibility, RiskTier
@@ -84,7 +91,19 @@ class ActionGateway:
         *,
         principal: str,
     ) -> ToolOutcome:
-        """Preflight, mint a token, run the tool, verify, and journal undo."""
+        """Check policy, mint a token, run and verify the tool, then journal its undo.
+
+        Returns:
+            The outcome of an action whose postcondition held.
+
+        Raises:
+            PolicyDeniedError: The tool is internal, or the mode does not allow it.
+            ConfirmationRequiredError: The tool's tier needs confirmation first.
+            ExecutionError: The tool failed without reporting success.
+            ActionNotVerifiedError: The tool ran but its effect could not be confirmed; the
+                error says whether it was rolled back.
+            UndoError: Asked to undo with nothing to undo.
+        """
         if invocation.tool == "__undo__":
             outcome = await self.undo_last(principal=principal, confirmed=invocation.confirmed)
             if outcome is None:
@@ -125,14 +144,68 @@ class ActionGateway:
     async def _run_allowed(
         self, invocation: ToolInvocation, *, principal: str, compensating: bool
     ) -> ToolOutcome:
-        """Mint a token, run, journal and record an invocation policy has already allowed."""
+        """Run an invocation policy has already allowed; commit it, or roll it back and raise.
+
+        An undo that cannot be confirmed is not undone in turn: rolling back a rollback has no
+        end, so it is reported as `NOT_POSSIBLE` and left to the user.
+        """
+        report = await self._run_and_record(
+            invocation, principal=principal, compensating=compensating
+        )
+        if isinstance(report, Verified):
+            if not compensating:
+                self._journal_public(report.outcome)
+            return report.outcome
+        rollback = (
+            Rollback.NOT_POSSIBLE
+            if compensating
+            else await self._roll_back(report.outcome, principal=principal)
+        )
+        await self._record_unverified(report, rollback=rollback, compensating=compensating)
+        raise ActionNotVerifiedError(report.outcome.manifest.id, rollback)
+
+    async def _run_and_record(
+        self, invocation: ToolInvocation, *, principal: str, compensating: bool
+    ) -> RunReport:
+        """Mint a token, run and verify, and record the run: it happened, confirmed or not."""
         token = self.tokens.mint(invocation, principal=principal)
         gate = BoundTokenGate(self.tokens, token.token_id)
-        outcome = await self.runner.run(invocation, principal=principal, token_gate=gate)
-        if invocation.tool in PUBLIC_TOOLS and not compensating:
+        report = await self.runner.run(invocation, principal=principal, token_gate=gate)
+        await self._record(report.outcome, compensating=compensating)
+        return report
+
+    async def _roll_back(self, outcome: ToolOutcome, *, principal: str) -> Rollback:
+        """Undo an unconfirmed action where policy allows it without a second factor.
+
+        The compensation goes through policy and a fresh token like any other action. When it
+        needs confirmation, or could not run at all, the action stays on the undo stack so "undo
+        that" can still reverse it; the Ledger agrees, since no compensating event was written.
+        """
+        undo = outcome.undo
+        if undo is None:
+            return Rollback.NOT_POSSIBLE
+        manifest = self.registry.manifest(undo.tool)
+        decision = self.policy.evaluate(
+            manifest, self.mode, confirmed=manifest.risk < SELF_CONFIRMING_UNDO_BELOW
+        )
+        if decision is PolicyDecision.DENY:
+            return Rollback.NOT_POSSIBLE
+        if decision is PolicyDecision.CONFIRM:
+            self._journal_public(outcome)
+            return Rollback.AWAITING_UNDO
+        try:
+            report = await self._run_and_record(undo, principal=principal, compensating=True)
+        except ActionError:
+            self._journal_public(outcome)
+            return Rollback.FAILED
+        if isinstance(report, Unverified):
+            await self._record_unverified(report, rollback=Rollback.NOT_POSSIBLE, compensating=True)
+            return Rollback.FAILED
+        return Rollback.ROLLED_BACK
+
+    def _journal_public(self, outcome: ToolOutcome) -> None:
+        if outcome.manifest.id in PUBLIC_TOOLS:
             self.journal.push(outcome)
-        await self._record(outcome, compensating=compensating)
-        return outcome
 
     async def _record(self, outcome: ToolOutcome, *, compensating: bool = False) -> None:
         if self.action_writer is None or self.session is None:
@@ -142,6 +215,16 @@ class ActionGateway:
             outcome=outcome,
             undo=outcome.undo,
             compensating=compensating,
+        )
+        await self.action_writer.append(draft)
+
+    async def _record_unverified(
+        self, report: Unverified, *, rollback: Rollback, compensating: bool
+    ) -> None:
+        if self.action_writer is None or self.session is None:
+            return
+        draft = action_unverified_draft(
+            session=self.session, report=report, rollback=rollback, compensating=compensating
         )
         await self.action_writer.append(draft)
 

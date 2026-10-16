@@ -15,7 +15,8 @@ from typing import Final
 
 from pydantic import JsonValue
 
-from orvane.action.types import ToolInvocation
+from orvane.action.errors import ActionNotVerifiedError
+from orvane.action.types import Rollback, ToolInvocation
 from orvane.common.errors import OrvaneError
 from orvane.glassbox.errors import ConfirmationRequiredError
 from orvane.reflex.intent_tools import invocation_for
@@ -59,7 +60,15 @@ class Denied:
     needs_confirmation: bool = False
 
 
-UtteranceOutcome = Replied | Acted | NoMatch | Denied
+@dataclass(frozen=True, slots=True)
+class Unconfirmed:
+    """A tool ran but its effect could not be confirmed, so it is not reported as done."""
+
+    tool: str
+    rollback: Rollback
+
+
+UtteranceOutcome = Replied | Acted | NoMatch | Denied | Unconfirmed
 
 
 async def handle_utterance(
@@ -148,6 +157,8 @@ def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
             return {"kind": "no_match", "reason": reason}
         case Denied(reason=reason):
             return {"kind": "denied", "reason": reason}
+        case Unconfirmed(tool=tool, rollback=rollback):
+            return {"kind": "unconfirmed", "tool": tool, "rollback": rollback.value}
 
 
 async def _act(
@@ -156,7 +167,7 @@ async def _act(
     try:
         outcome = await services.gateway.execute(invocation, principal=principal)
     except OrvaneError as err:
-        return _denied(err)
+        return refusal(err)
     return Acted(tool=outcome.manifest.id, result=outcome.result)
 
 
@@ -187,7 +198,7 @@ async def _stream_plan(
                 continue
             yield _outcome_from_plan(item, reason=reason)
     except OrvaneError as err:
-        yield _denied(err)
+        yield refusal(err)
 
 
 def _outcome_from_plan(planned: PlannerResult, *, reason: str) -> UtteranceOutcome:
@@ -198,7 +209,10 @@ def _outcome_from_plan(planned: PlannerResult, *, reason: str) -> UtteranceOutco
     return NoMatch(reason)
 
 
-def _denied(err: OrvaneError) -> Denied:
+def refusal(err: OrvaneError) -> Denied | Unconfirmed:
+    """Return how to report `err`: an unconfirmed action, or a refusal naming only its type."""
+    if isinstance(err, ActionNotVerifiedError):
+        return Unconfirmed(tool=err.tool, rollback=err.rollback)
     return Denied(
         reason=type(err).__name__,
         needs_confirmation=isinstance(err, ConfirmationRequiredError),

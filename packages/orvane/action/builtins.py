@@ -17,7 +17,12 @@ MAX_NOTE_TITLE_CHARS: Final = 200
 MAX_NOTE_BODY_CHARS: Final = 32_768
 
 
-def _resolve_under(root: Path, raw: str) -> Path:
+def resolve_under(root: Path, raw: str) -> Path:
+    """Resolve `raw` (absolute, `~`-relative or relative to `root`) and require it under `root`.
+
+    Raises:
+        ExecutionError: The path is too long or resolves outside `root`.
+    """
     if len(raw) > MAX_PATH_CHARS:
         raise ExecutionError("path is too long")
     candidate = Path(raw).expanduser() if raw.startswith(("/", "~")) else (root / raw)
@@ -98,7 +103,7 @@ class BuiltinTools:
             parsed = CreateFolderArgs.model_validate(args, strict=True)
         except ValidationError as err:
             raise ExecutionError("invalid arguments") from err
-        target = _resolve_under(self.home, parsed.path)
+        target = resolve_under(self.home, parsed.path)
         if target.exists():
             raise ExecutionError("a file or folder already exists at that path")
         self.folders.create_folder(target)
@@ -113,7 +118,7 @@ class BuiltinTools:
             parsed = CreateFolderArgs.model_validate(args, strict=True)
         except ValidationError as err:
             raise ExecutionError("invalid arguments") from err
-        target = _resolve_under(self.home, parsed.path)
+        target = resolve_under(self.home, parsed.path)
         self.folders.remove_folder(target)
         return {"path": str(target), "removed": True}, None
 
@@ -123,8 +128,8 @@ class BuiltinTools:
             parsed = MoveFileArgs.model_validate(args, strict=True)
         except ValidationError as err:
             raise ExecutionError("invalid arguments") from err
-        source = _resolve_under(self.home, parsed.source)
-        destination = _resolve_under(self.home, parsed.destination)
+        source = resolve_under(self.home, parsed.source)
+        destination = resolve_under(self.home, parsed.destination)
         if not source.exists():
             raise ExecutionError("source does not exist")
         self.files.move(source, destination)
@@ -171,10 +176,15 @@ class BuiltinTools:
         except ValidationError as err:
             raise ExecutionError("invalid arguments") from err
         try:
-            self.apps.launch(parsed.app_id)
+            receipt = self.apps.launch(parsed.app_id)
         except OSError as err:
             raise ExecutionError("could not open that application") from err
-        return {"app_id": parsed.app_id}, None
+        result: dict[str, object] = {
+            "app_id": parsed.app_id,
+            "desktop_entry": receipt.desktop_entry,
+            "programs": sorted(receipt.programs),
+        }
+        return result, None
 
     async def notes_create(self, args: Args) -> tuple[dict[str, object], ToolInvocation | None]:
         """Write a note file under the Orvane notes directory."""

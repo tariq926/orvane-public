@@ -10,14 +10,14 @@ from typing import Final
 from orvane.action.types import ToolInvocation
 from orvane.common.errors import OrvaneError
 from orvane.common.loopback import Request, Response
-from orvane.glassbox.errors import ConfirmationRequiredError, PolicyDeniedError
+from orvane.glassbox.errors import ConfirmationRequiredError
 from orvane.kernel.events import SessionId, SubjectId
 from orvane.kernel.replay import ReplayTape
 from orvane_daemon.auth import authorize
 from orvane_daemon.composition import DaemonServices, refresh_undo_journal
 from orvane_daemon.routes import Handler, dispatch
 from orvane_daemon.stack import new_session_id
-from orvane_daemon.utterance import handle_utterance, outcome_body
+from orvane_daemon.utterance import handle_utterance, outcome_body, refusal
 
 PRINCIPAL: Final = "user:daemon-client"
 LEDGER_ACTOR: Final = "user"
@@ -88,7 +88,7 @@ class DaemonApi:
         try:
             outcome = await self.services.gateway.execute(invocation, principal=PRINCIPAL)
         except OrvaneError as err:
-            return Response.json(200, {"kind": "denied", "reason": type(err).__name__})
+            return Response.json(200, outcome_body(refusal(err)))
         return Response.json(
             200,
             {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},
@@ -109,8 +109,8 @@ class DaemonApi:
             outcome = await self.services.gateway.execute(invocation, principal=PRINCIPAL)
         except ConfirmationRequiredError:
             return Response.json(200, {"kind": "confirm", "tool": invocation.tool})
-        except (PolicyDeniedError, OrvaneError) as err:
-            return Response.json(200, {"kind": "denied", "reason": type(err).__name__})
+        except OrvaneError as err:
+            return Response.json(200, outcome_body(refusal(err)))
         return Response.json(
             200,
             {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},

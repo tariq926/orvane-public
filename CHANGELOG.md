@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- U5 verified execution (Phase 3.1): every tool registers an executable `Postcondition`
+  (`orvane.action.postconditions`), prepared before the action and checked against the real
+  system after it; `ToolRegistry` refuses a tool without one. `ActionRunner` returns
+  `Verified | Unverified`. The gateway rolls back an unconfirmed action through policy and a
+  token, keeps it undoable when the rollback needs confirmation, and records `action.unverified`.
+  Voice and the CLI say "I couldn't confirm that worked" instead of "Done." `apps.open` now checks
+  the started process through `/proc`, `notes.create` checks the file holds the note, volume
+  `delta` changes are read back, and `files.move` checks the destination is the same filesystem
+  object. Safety suite `tests/safety/test_false_done.py` holds the false-done rate at 0. Spec
+  `docs/specs/u05-verified-execution.md`; ADR 0018.
+- Voice: Whisper no longer hears words in amplified noise (capped boost, rumble high-pass,
+  filler filter, `voice.input_clipped` warning).
+
 ## 0.1.0 — 2026-10-15 (Spark)
 
 Phase 1 Spark: five native tools with manifests and R0 undo; `ActionGateway` (policy → token →

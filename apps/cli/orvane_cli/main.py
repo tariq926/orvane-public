@@ -13,6 +13,8 @@ from typing import Final, NoReturn
 import httpx
 import keyring
 
+from orvane.action.reporting import unconfirmed_message
+from orvane.action.types import Rollback
 from orvane.models.manifest import ModelFile
 from orvane.models.store import ModelStore
 from orvane_daemon.auth import load_or_create_client_token
@@ -103,13 +105,27 @@ def cmd_chat(args: argparse.Namespace) -> None:
     elif kind == "no_match":
         print("No match.", file=sys.stderr)
         raise SystemExit(1)
+    elif kind == "unconfirmed":
+        _report_unconfirmed(data)
     else:
         print(json.dumps(data, allow_nan=False))
+
+
+def _report_unconfirmed(data: dict[str, object]) -> NoReturn:
+    """Say an action could not be confirmed, in the words voice uses, and exit nonzero."""
+    try:
+        rollback = Rollback(str(data.get("rollback")))
+    except ValueError:
+        rollback = Rollback.NOT_POSSIBLE
+    print(unconfirmed_message(rollback), file=sys.stderr)
+    raise SystemExit(1)
 
 
 def cmd_undo(_: argparse.Namespace) -> None:
     """Undo the last R0 action."""
     data = _post("/v1/undo", {})
+    if data.get("kind") == "unconfirmed":
+        _report_unconfirmed(data)
     print(json.dumps(data, allow_nan=False))
 
 
