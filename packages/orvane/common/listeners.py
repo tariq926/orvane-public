@@ -35,7 +35,8 @@ _HOST_BYTE_ORDER: Final = sys.byteorder
 
 _ROW: Final = re.compile(
     r"\s*\d+:\s+(?P<address>[0-9A-F]{8}|[0-9A-F]{32}):(?P<port>[0-9A-F]{4})"
-    r"\s+\S+\s+(?P<state>[0-9A-F]{2})\s+\S+\s+\S+\s+\S+\s+(?P<uid>\d+)(?:\s.*)?"
+    r"\s+\S+\s+(?P<state>[0-9A-F]{2})\s+\S+\s+\S+\s+\S+\s+(?P<uid>\d+)"
+    r"(?:\s+\d+\s+(?P<inode>\d+))?(?:\s.*)?"
 )
 
 
@@ -44,10 +45,28 @@ class ListenerLookupError(OrvaneError):
 
 
 @dataclass(frozen=True, slots=True)
-class _Socket:
+class ListeningSocket:
+    """One listening TCP socket: where, whose, and its inode (to match a process's sockets)."""
+
     address: IPv4Address | IPv6Address
     port: int
     uid: int
+    inode: int | None
+
+
+def listening_sockets(*, proc_net: Path = PROC_NET) -> list[ListeningSocket]:
+    """Return every listening TCP socket in this network namespace, mapped addresses unmapped.
+
+    Blocking file I/O, like `listening_uids`.
+
+    Raises:
+        ListenerLookupError: If a table cannot be read or is malformed.
+    """
+    return [
+        socket
+        for name in ("tcp", "tcp6")
+        for socket in _all_listeners(proc_net / name, required=name == "tcp")
+    ]
 
 
 def listening_uids(
@@ -90,7 +109,7 @@ def listening_uids(
 
 
 def _owners(
-    listeners: list[_Socket],
+    listeners: list[ListeningSocket],
     family: type[IPv4Address] | type[IPv6Address],
     target: IPv4Address | IPv6Address | None,
 ) -> frozenset[int]:
@@ -109,8 +128,13 @@ def _unmapped(address: IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:
     return address
 
 
-def _listeners(table: Path, port: int, *, required: bool) -> list[_Socket]:
+def _listeners(table: Path, port: int, *, required: bool) -> list[ListeningSocket]:
     """Return the sockets in `table` listening on `port`, with mapped addresses unmapped."""
+    return [socket for socket in _all_listeners(table, required=required) if socket.port == port]
+
+
+def _all_listeners(table: Path, *, required: bool) -> list[ListeningSocket]:
+    """Return every socket in `table` that is listening, with mapped addresses unmapped."""
     text: str | None = None
     with suppress(OSError, UnicodeDecodeError):
         text = table.read_text(encoding="ascii")
@@ -119,20 +143,21 @@ def _listeners(table: Path, port: int, *, required: bool) -> list[_Socket]:
             return []
         raise ListenerLookupError(f"the kernel socket table {table.name} cannot be read")
     sockets = (_parse(line, table.name) for line in text.splitlines()[1:] if line.strip())
-    return [socket for socket in sockets if socket is not None and socket.port == port]
+    return [socket for socket in sockets if socket is not None]
 
 
-def _parse(line: str, table: str) -> _Socket | None:
+def _parse(line: str, table: str) -> ListeningSocket | None:
     """Parse one row; `None` if the socket is not listening."""
     match = _ROW.fullmatch(line)
     if match is None:
         raise ListenerLookupError(f"the kernel socket table {table} is malformed")
     if int(match["state"], 16) != _LISTEN:
         return None
-    return _Socket(
+    return ListeningSocket(
         address=_unmapped(_decode_address(match["address"])),
         port=int(match["port"], 16),
         uid=int(match["uid"]),
+        inode=int(match["inode"]) if match["inode"] else None,
     )
 
 

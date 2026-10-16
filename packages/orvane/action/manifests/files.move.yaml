@@ -3,3 +3,5 @@ description: Move a file or folder within the user's home directory.
 risk: 2
 reversibility: R0
 postcondition: the destination path exists and the source path does not
+spend:
+  kind: none

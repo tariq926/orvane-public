@@ -11,6 +11,7 @@ from orvane.action.ledger import (
 )
 from orvane.action.manifest import ToolManifest
 from orvane.action.registry import load_manifests
+from orvane.action.spend import SpendDeclaration, SpendKind
 from orvane.action.types import Rollback, RunRole, ToolInvocation, ToolOutcome, Unverified
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.errors import EventSchemaError
@@ -26,6 +27,7 @@ def _manifest() -> ToolManifest:
         risk=RiskTier.REVERSIBLE,
         reversibility=Reversibility.REVERSIBLE,
         postcondition="folder exists",
+        spend=SpendDeclaration(kind=SpendKind.NONE),
     )
 
 
@@ -143,3 +145,39 @@ def test_a_held_action_records_its_commit_and_a_commit_run_says_so() -> None:
     assert draft.payload["commit"] == {"tool": "files.purge", "args": {"held": "/h"}}
     assert commit.meta["commits"] is True
     assert commit.meta["compensating"] is False
+
+
+def test_events_written_before_spending_was_recorded_still_validate() -> None:
+    registry = EventRegistry((ACTION_EXECUTED_SPEC,))
+    legacy = {
+        "session": "ses_1",
+        "actor": "user",
+        "data_class": DataClass.PERSONAL,
+        "type": ACTION_EXECUTED_EVENT_TYPE,
+        "payload": {"tool": "files.move", "args": {}, "result": {}},
+        "meta": {"tool": "files.move", "risk": 2, "reversibility": "R0", "commits": False},
+    }
+
+    registry.validate(NewEvent.model_validate(legacy))
+
+
+@pytest.mark.parametrize("currency", ["usd", "US", "DOLLARS", "€€€"])
+def test_spend_metadata_holds_only_a_currency_code(currency: str) -> None:
+    registry = EventRegistry((ACTION_EXECUTED_SPEC,))
+    case = {
+        "session": "ses_1",
+        "actor": "user",
+        "data_class": DataClass.PERSONAL,
+        "type": ACTION_EXECUTED_EVENT_TYPE,
+        "payload": {"tool": "test.buy", "args": {}, "result": {}},
+        "meta": {
+            "tool": "test.buy",
+            "risk": 2,
+            "reversibility": "R3",
+            "spent_minor": 100,
+            "currency": currency,
+        },
+    }
+
+    with pytest.raises(EventSchemaError):
+        registry.validate(NewEvent.model_validate(case))

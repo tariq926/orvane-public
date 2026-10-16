@@ -16,6 +16,10 @@ phrases:
   panic:
     - "panic now"
     - "emergency stop now"
+  why:
+    - "why did you do (that|it)"
+    - "why [was that|that]"
+    - "explain (that|it|yourself)"
   confirm:
     - "yes [please]"
     - "confirm [it|that]"

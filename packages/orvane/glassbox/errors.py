@@ -87,3 +87,28 @@ class WrongCodeError(ApprovalError):
         """Record how many attempts remain; the message never quotes either code."""
         super().__init__("that code does not match")
         self.attempts_left = attempts_left
+
+
+class NothingToExplainError(GlassBoxError):
+    """No action has this id, or none has been done, so there is nothing to explain."""
+
+
+class SpendingError(GlassBoxError):
+    """A spend cannot be checked against the budget: an unreadable amount or another currency."""
+
+
+class SpendingCapError(SpendingError):
+    """A spend would go over a cap; it is refused whatever the tier, mode or approval.
+
+    Attributes:
+        period: Which cap: "day" or "month".
+    """
+
+    def __init__(self, period: str) -> None:
+        """Name the cap that would be exceeded."""
+        super().__init__(f"that would go over the {period}ly spending cap")
+        self.period = period
+
+
+class SelfAuditFailedError(GlassBoxError):
+    """The security self-audit found a failure, so the daemon will not serve (ADR 0024)."""

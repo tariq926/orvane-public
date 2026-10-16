@@ -8,7 +8,7 @@ verified execution exists to catch.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,16 +16,21 @@ from orvane.action.adapters import LocalHoldingArea
 from orvane.action.builtins import BuiltinTools
 from orvane.action.manifest import ToolManifest
 from orvane.action.ports import LaunchReceipt
+from orvane.action.postconditions import PendingCheck
 from orvane.action.registry import ToolRegistry, build_registry, load_manifests
 from orvane.action.runner import ActionRunner
+from orvane.action.types import Args, ToolEffect
 from orvane.action.typing import TextTyper
+from orvane.common.clock import Clock, SystemClock
 from orvane.glassbox.approvals import ApprovalBook, ApprovalCard
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
+from orvane.glassbox.public_tools import PUBLIC_TOOLS
 from orvane.glassbox.safety import Brake
+from orvane.glassbox.spending import NO_BUDGET, SpendingConfig, SpendingGuard
 from orvane.glassbox.tokens import TokenStore
-from orvane.glassbox.undo import UndoHistory
+from orvane.glassbox.undo import UndoHistory, UndoProjection
 from orvane.kernel.bus import EventBus
 from orvane.kernel.events import SessionId
 from orvane.kernel.ledger import Ledger
@@ -234,6 +239,33 @@ async def no_wait(_seconds: float) -> None:
     """Stands in for `asyncio.sleep` so polling postconditions run without real time."""
 
 
+NO_SPENDING = SpendingConfig.model_validate(NO_BUDGET)
+SYSTEM_CLOCK = SystemClock()
+PAID_TOOLS = frozenset({"test.lookup", "test.buy"})
+_PAID_MANIFESTS = (
+    ToolManifest.model_validate(
+        {
+            "id": "test.lookup",
+            "description": "A paid lookup, for spending tests.",
+            "risk": 1,
+            "reversibility": "R0",
+            "postcondition": "the lookup returned",
+            "spend": {"kind": "metered", "currency": "USD", "unit_cost_minor": 25},
+        }
+    ),
+    ToolManifest.model_validate(
+        {
+            "id": "test.buy",
+            "description": "A purchase, for spending tests.",
+            "risk": 2,
+            "reversibility": "R3",
+            "postcondition": "the purchase went through",
+            "spend": {"kind": "payment", "currency": "USD", "amount_arg": "amount_minor"},
+        }
+    ),
+)
+
+
 @dataclass
 class Phase1Ports:
     """Every port the Phase 1 tools use, as fakes."""
@@ -285,19 +317,27 @@ class Phase1Ports:
             {m.id: registry.postcondition(m.id) for m in manifests},
         )
 
-    def gateway(
+    def gateway(  # noqa: PLR0913 - a test builder; every option but the Ledger has a default
         self,
         ledger: Ledger,
         *,
         mode: ModeDefinition = PHASE1_MODE,
         retier: Callable[[ToolManifest], ToolManifest] | None = None,
         session: SessionId = TEST_SESSION,
+        spending: SpendingConfig = NO_SPENDING,
+        clock: Clock = SYSTEM_CLOCK,
+        paid: bool = False,
     ) -> ActionGateway:
         """A gateway over these ports, recording to `ledger`, with a fresh token store.
 
-        Each call builds its own undo history, as a restarted daemon would.
+        Each call builds its own undo history, as a restarted daemon would. With `paid`, two
+        tools that spend money are added: `test.lookup` (metered) and `test.buy` (a payment).
         """
         registry = self.registry(retier)
+        public = PUBLIC_TOOLS
+        if paid:
+            registry = _with_paid_tools(registry)
+            public = PUBLIC_TOOLS | PAID_TOOLS
         return ActionGateway(
             registry=registry,
             runner=ActionRunner(registry),
@@ -306,12 +346,14 @@ class Phase1Ports:
             mode=mode,
             writer=EventWriter(EventBus(ledger), actor="user"),
             session=session,
-            history=UndoHistory(ledger),
+            history=UndoHistory(ledger, projection=lambda: UndoProjection(public_tools=public)),
             brake=Brake(ledger),
             approvals=ApprovalBook(self.screen),
             home=self.home,
+            spending=SpendingGuard(spending, ledger, clock=clock),
             hold_s=HOLD_S,
             sleep=self.timer,
+            public_tools=public,
         )
 
 
@@ -322,3 +364,29 @@ def retier(tool: str, risk: RiskTier) -> Callable[[ToolManifest], ToolManifest]:
         return manifest.model_copy(update={"risk": risk}) if manifest.id == tool else manifest
 
     return apply
+
+
+async def _paid(_args: Args) -> ToolEffect:
+    return ToolEffect({"ok": True})
+
+
+class _Holds:
+    """A postcondition that holds: the paid test tools have no effect to check."""
+
+    async def prepare(self, args: Args) -> PendingCheck:
+        return self
+
+    async def confirm(self, result: Mapping[str, object]) -> None:
+        return None
+
+
+def _with_paid_tools(registry: ToolRegistry) -> ToolRegistry:
+    manifests = (*(registry.manifest(tool) for tool in sorted(registry.tool_ids)), *_PAID_MANIFESTS)
+    handlers = {m.id: registry.handler(m.id) for m in manifests if m.id not in PAID_TOOLS}
+    postconditions = {
+        m.id: registry.postcondition(m.id) for m in manifests if m.id not in PAID_TOOLS
+    }
+    for manifest in _PAID_MANIFESTS:
+        handlers[manifest.id] = _paid
+        postconditions[manifest.id] = _Holds()
+    return ToolRegistry(manifests, handlers, postconditions)

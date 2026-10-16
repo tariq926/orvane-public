@@ -24,6 +24,7 @@ from orvane.action.reporting import (
 )
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
+from orvane.common.secrets_shield import SPOKEN_SECRET, shield
 from orvane.glassbox.approvals import Factor
 from orvane.glassbox.safety import StopSource
 from orvane.kernel.writer import EventWriter
@@ -100,9 +101,13 @@ class DaemonTurnResponder:
         self._services = services
 
     async def stream(self, transcript: str, marker: StageMarker) -> AsyncIterator[str]:
-        """Carry out `transcript` and yield sentences as soon as each is ready."""
+        """Carry out `transcript` and yield sentences as soon as each is ready.
+
+        Every sentence passes the Secrets Shield here, the one way to the speaker, so a secret
+        in a reply (a model echoing a password, say) is never read aloud.
+        """
         async for sentence in stream_spoken(self._services, transcript, marker):
-            yield sentence
+            yield shield(sentence, replacement=SPOKEN_SECRET)
 
 
 async def stream_spoken(

@@ -174,8 +174,14 @@ class UndoHistory:
         projection: Callable[[], UndoProjection] = UndoProjection,
     ) -> None:
         """Follow `ledger` with a fresh view of its own; nothing is read until `current`."""
+        self._ledger = ledger
         self._view: View[UndoProjection] = View(projection)
         self._runner = ProjectionRunner(ledger, [self._view])
+
+    @property
+    def ledger(self) -> Ledger:
+        """The Ledger the stack is read from, for reading the records behind an entry."""
+        return self._ledger
 
     async def current(self) -> UndoProjection:
         """Apply every event committed since the last read, then return the stack.

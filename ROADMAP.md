@@ -38,9 +38,9 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [ ] R3 "cannot be undone" preview path (with previews, 3.5)
 - [x] Previews and second factor [9]: preview cards, typed approval, out-of-band 6-digit code for tier 3; polkit next
 - [x] Kill switch and panic phrase [59]: stop/cancel/panic control phrases, stop key, `orvane stop|panic|resume`, Ledger-backed safe mode
-- [ ] Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]
-- [ ] `orvane doctor` [8] and `--security` [94]
-- [ ] Red-team suite, exposure test, threat model
+- [x] Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]
+- [x] `orvane doctor` [8] and `--security` [94]: hardware tier, model choice, benchmark, `--apply`; self-audit at every start, failing closed
+- [x] Red-team suite (`make safety`), exposure test (`make exposure`, own CI step), threat model in `SECURITY.md`
 
 ## Phase 4: Web (v0.4)
 - [ ] Handles, quarantine, interpreter, taint, flow policy (U7)
