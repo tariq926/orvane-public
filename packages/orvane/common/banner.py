@@ -12,7 +12,6 @@ in logs or pipes), not in terminals too small to hold it, and not with `ORVANE_N
 from __future__ import annotations
 
 import os
-import random
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -26,8 +25,6 @@ MIN_COLUMNS: Final = 40
 MIN_ROWS: Final = 20
 RESERVED_ROWS: Final = 4
 """Rows left free under the portrait for the name and the first lines of output."""
-SEED: Final = 1186
-"""Fixes which digit each cell shows, so the portrait is the same at every start."""
 _PORTRAIT_FILE: Final = "portrait.txt"
 _CUTOFF: Final = 0.16
 _LIFT: Final = 0.72
@@ -115,25 +112,29 @@ def _area_resize(grid: Brightness, width: int, height: int) -> Brightness:
 
 def render(brightness: Brightness, *, color: ColorMode, indent: int = 0) -> str:
     """Draw `brightness` as lines of digits, coloured unless `color` is `NONE`."""
-    rng = random.Random(SEED)  # noqa: S311 - picks decorative glyphs, nothing secret
     pad = " " * indent
-    lines = [pad + _render_row(row, color, rng) for row in brightness]
+    lines = [pad + _render_row(y, row, color) for y, row in enumerate(brightness)]
     name_pad = " " * (indent + max(0, (brightness.shape[1] - len(_NAME)) // 2))
     lines.append("")
     lines.append(name_pad + _paint(_NAME, 0.95, color))
     return "\n".join(lines) + "\n"
 
 
-def _render_row(row: Brightness, color: ColorMode, rng: random.Random) -> str:
+def _render_row(y: int, row: Brightness, color: ColorMode) -> str:
     cells: list[str] = []
-    for raw in row:
+    for x, raw in enumerate(row):
         level = float(raw) ** _LIFT
         if level < _CUTOFF:
             cells.append(" ")
             continue
-        glyph = rng.choice(_TIERS[min(len(_TIERS) - 1, int(level * len(_TIERS)))])
-        cells.append(_paint(glyph, level, color))
+        tier = _TIERS[min(len(_TIERS) - 1, int(level * len(_TIERS)))]
+        cells.append(_paint(tier[_scatter(x, y) % len(tier)], level, color))
     return "".join(cells).rstrip()
+
+
+def _scatter(x: int, y: int) -> int:
+    """A fixed, irregular number per cell, so the digits look scattered but never change."""
+    return (x * 73_856_093) ^ (y * 19_349_663) ^ (x * y * 83_492_791)
 
 
 def _paint(text: str, level: float, color: ColorMode) -> str:
