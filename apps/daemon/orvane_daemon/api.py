@@ -13,13 +13,14 @@ from orvane.action.types import UNDO_TOOL, Args, ToolInvocation
 from orvane.common.errors import OrvaneError
 from orvane.common.loopback import Request, Response
 from orvane.glassbox.errors import ConfirmationRequiredError
+from orvane.glassbox.safety import StopSource
 from orvane.kernel.events import SessionId, SubjectId
 from orvane.kernel.replay import ReplayTape
 from orvane_daemon.auth import authorize
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.routes import Handler, dispatch
 from orvane_daemon.stack import new_session_id
-from orvane_daemon.utterance import handle_utterance, outcome_body, refusal
+from orvane_daemon.utterance import Stopped, acted, handle_utterance, outcome_body, refusal
 
 PRINCIPAL: Final = "user:daemon-client"
 LEDGER_ACTOR: Final = "user"
@@ -44,6 +45,9 @@ class DaemonApi:
                     ("POST", "/v1/utterance"): self._utterance_route,
                     ("POST", "/v1/undo"): self._undo_route,
                     ("GET", "/v1/undo"): self._undo_list_route,
+                    ("POST", "/v1/stop"): self._stop_route,
+                    ("POST", "/v1/panic"): self._panic_route,
+                    ("POST", "/v1/resume"): self._resume_route,
                     ("POST", "/v1/tool"): self._tool_route,
                     ("POST", "/v1/forget"): self._forget_route,
                     ("POST", "/v1/replay"): self._replay_route,
@@ -84,6 +88,21 @@ class DaemonApi:
         ]
         return Response.json(200, {"kind": "undo_list", "actions": actions})
 
+    async def _stop_route(self, _request: Request) -> Response:
+        report = await self.services.kill_switch.stop(StopSource.TYPED)
+        stopped = Stopped(cancelled=report.cancelled, safe_mode=report.safe_mode)
+        return Response.json(200, outcome_body(stopped))
+
+    async def _panic_route(self, _request: Request) -> Response:
+        report = await self.services.kill_switch.panic(StopSource.TYPED)
+        stopped = Stopped(cancelled=report.cancelled, safe_mode=report.safe_mode)
+        return Response.json(200, outcome_body(stopped))
+
+    async def _resume_route(self, _request: Request) -> Response:
+        """Leave safe mode. This route is the typed factor: no utterance can reach it."""
+        await self.services.kill_switch.resume(StopSource.TYPED)
+        return Response.json(200, {"kind": "resumed"})
+
     async def _tool_route(self, request: Request) -> Response:
         return await self._tool(request.body)
 
@@ -108,10 +127,7 @@ class DaemonApi:
             outcome = await self.services.gateway.execute(invocation, principal=PRINCIPAL)
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
-        return Response.json(
-            200,
-            {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},
-        )
+        return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
 
     async def _tool(self, body: bytes) -> Response:
         try:
@@ -130,10 +146,7 @@ class DaemonApi:
             return Response.json(200, {"kind": "confirm", "tool": invocation.tool})
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
-        return Response.json(
-            200,
-            {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},
-        )
+        return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
 
     async def _forget(self, body: bytes) -> Response:
         session_raw = _parse_session(body)

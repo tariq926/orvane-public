@@ -34,6 +34,13 @@ def _parameters_for(tool_id: str) -> dict[str, object]:  # noqa: PLR0911
             "required": ["path"],
             "additionalProperties": False,
         }
+    if tool_id == "files.delete":
+        return {
+            **_OBJECT,
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+            "additionalProperties": False,
+        }
     if tool_id == "files.move":
         return {
             **_OBJECT,

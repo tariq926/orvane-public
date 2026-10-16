@@ -53,6 +53,8 @@ class PlannerDeps:
     principal: str = PRINCIPAL_DAEMON
     marker: StageMarker | None = None
     """Receives `FIRST_MODEL_TEXT` when the model's first output arrives (voice latency)."""
+    since: int | None = None
+    """The stop epoch when the request began; a stop while the model thinks refuses its call."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -98,7 +100,9 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
     response = completion.response
     if response.tool_calls:
         call = response.tool_calls[0]
-        outcome = await deps.gateway.execute(_invocation_from_call(call), principal=deps.principal)
+        outcome = await deps.gateway.execute(
+            _invocation_from_call(call), principal=deps.principal, since=deps.since
+        )
         yield PlannerResult(kind="action", outcome=outcome)
         return
     for sentence in buffer.flush():

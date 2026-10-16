@@ -6,7 +6,13 @@ import pytest
 
 from orvane.action.reporting import NOTHING_TO_UNDO, UNCONFIRMED_MESSAGES
 from orvane.action.types import Rollback
-from orvane_cli.main import _print_undo_list, _report_cannot_undo, _report_unconfirmed
+from orvane_cli.main import (
+    _print_stopped,
+    _print_undo_list,
+    _report_cannot_undo,
+    _report_held,
+    _report_unconfirmed,
+)
 
 
 @pytest.mark.parametrize("rollback", list(Rollback))
@@ -85,3 +91,30 @@ def test_an_empty_undo_list_says_there_is_nothing(capsys: pytest.CaptureFixture[
     _print_undo_list({"actions": []})
 
     assert capsys.readouterr().out.strip() == NOTHING_TO_UNDO
+
+
+@pytest.mark.parametrize(("seconds", "said"), [(10, "10 seconds"), ("ten", "0 seconds")])
+def test_a_held_action_is_announced_with_its_countdown(
+    seconds: object, said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _report_held({"kind": "held", "tool": "files.delete", "seconds": seconds})
+
+    assert said in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("data", "said"),
+    [
+        ({"cancelled": 0, "safe_mode": False}, "Stopped."),
+        ({"cancelled": 1, "safe_mode": False}, "Stopped. I cancelled 1 waiting action."),
+        ({"cancelled": 3, "safe_mode": False}, "Stopped. I cancelled 3 waiting actions."),
+        ({"cancelled": 2, "safe_mode": True}, "Safe mode is on."),
+        ({"cancelled": "x"}, "Stopped."),
+    ],
+)
+def test_a_stop_is_reported_in_the_words_voice_uses(
+    data: dict[str, object], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _print_stopped(data)
+
+    assert capsys.readouterr().out.startswith(said)

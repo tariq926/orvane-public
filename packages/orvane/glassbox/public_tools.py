@@ -8,6 +8,7 @@ PUBLIC_TOOLS: Final = frozenset(
     {
         "files.create_folder",
         "files.move",
+        "files.delete",
         "system.set_volume",
         "apps.open",
         "notes.create",

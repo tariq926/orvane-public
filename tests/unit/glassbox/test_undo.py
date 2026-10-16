@@ -6,7 +6,7 @@ import pytest
 
 from orvane.action.ledger import action_executed_draft, action_unverified_draft
 from orvane.action.registry import load_manifests
-from orvane.action.types import Rollback, ToolInvocation, ToolOutcome, Unverified
+from orvane.action.types import Rollback, RunRole, ToolInvocation, ToolOutcome, Unverified
 from orvane.glassbox.undo import UndoHistory, UndoProjection
 from orvane.kernel.events import EventId, LedgerRecord, SessionId, SubjectId
 from orvane.kernel.ledger import Ledger
@@ -30,7 +30,7 @@ def _compensated(ledger: Ledger, *, reverses: EventId | None) -> LedgerRecord:
         manifest=MANIFESTS["files.remove_empty_folder"], args={}, result={}, undo=None
     )
     draft = action_executed_draft(
-        session=SessionId("ses_a"), outcome=outcome, compensating=True, caused_by=reverses
+        session=SessionId("ses_a"), outcome=outcome, role=RunRole.UNDO, caused_by=reverses
     )
     return ledger.append(draft.attributed_to("user"))
 

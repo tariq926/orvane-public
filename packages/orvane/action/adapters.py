@@ -5,7 +5,9 @@ from __future__ import annotations
 import configparser
 import os
 import re
+import secrets
 import shlex
+import shutil
 import subprocess  # nosec B404 — fixed-argv OS helpers; never shell=True (AGENTS.md).
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -336,3 +338,68 @@ class FreedesktopTrash:
                 handle.write(text)
             return name, record
         raise FileExistsError("no free name in the Trash")
+
+
+@dataclass(frozen=True, slots=True)
+class LocalHoldingArea:
+    """A private folder that holds deleted paths until they are purged or released.
+
+    Each held path gets its own randomly named slot (`root/<slot>/<name>`), so names never
+    collide and a slot is exactly one held object. Holding is a rename, which keeps the object
+    whole, keeps its identity and never copies data; it fails, harmlessly, across filesystems.
+
+    `protected` paths (the Orvane data and config folders, holding the Ledger) can be neither
+    held themselves nor emptied by holding a folder that contains them. Release and purge act
+    only on slots of this area, whatever they are given.
+    """
+
+    root: Path
+    protected: tuple[Path, ...] = ()
+
+    def hold(self, path: Path) -> Path:
+        """See `HoldingArea.hold`."""
+        target = path.parent.resolve() / path.name
+        self._refuse_protected(target)
+        self.root.mkdir(mode=_TRASH_MODE, parents=True, exist_ok=True)
+        slot = self.root / secrets.token_hex(8)
+        slot.mkdir(mode=_TRASH_MODE)
+        try:
+            target.rename(slot / target.name)
+        except OSError:
+            slot.rmdir()
+            raise
+        return slot / target.name
+
+    def release(self, held: Path, original: Path) -> None:
+        """See `HoldingArea.release`."""
+        inside = self._inside(held)
+        if os.path.lexists(original):
+            raise FileExistsError("something new is at the original path")
+        inside.rename(original)
+        inside.parent.rmdir()
+
+    def purge(self, held: Path) -> None:
+        """See `HoldingArea.purge`."""
+        inside = self._inside(held)
+        if inside.is_dir() and not inside.is_symlink():
+            shutil.rmtree(inside)
+        else:
+            inside.unlink()
+        inside.parent.rmdir()
+
+    def _refuse_protected(self, target: Path) -> None:
+        guarded = (self.root, *self.protected)
+        for protected in (guarded_path.resolve() for guarded_path in guarded):
+            if target == protected or protected in target.parents or target in protected.parents:
+                raise PermissionError("that path is protected from deletion")
+
+    def _inside(self, held: Path) -> Path:
+        """Return `held` as the one object in a slot of this area, or refuse it.
+
+        The slot is resolved before it is compared, so neither `..` nor a symlinked slot can
+        point release or purge anywhere else; the object itself is never followed.
+        """
+        slot = held.parent.resolve()
+        if held.name in {"", ".", ".."} or slot.parent != self.root.resolve():
+            raise PermissionError("that path is not in the holding area")
+        return slot / held.name

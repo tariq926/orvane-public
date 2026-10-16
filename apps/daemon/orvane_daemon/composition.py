@@ -10,6 +10,7 @@ from orvane.action.adapters import (
     FreedesktopTrash,
     LocalFileStore,
     LocalFolderStore,
+    LocalHoldingArea,
     LocalNotesStore,
     ProcProcessProbe,
     PulseVolumeControl,
@@ -24,6 +25,7 @@ from orvane.common.log import get_logger
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModesConfig
 from orvane.glassbox.policy import PolicyEngine
+from orvane.glassbox.safety import Brake, KillSwitch
 from orvane.glassbox.tokens import TokenStore
 from orvane.glassbox.undo import UndoHistory
 from orvane.kernel.bus import EventBus
@@ -58,6 +60,7 @@ class DaemonServices:
     """Handles the daemon exposes through its API."""
 
     gateway: ActionGateway
+    kill_switch: KillSwitch
     reflex: Reflex
     modes: ModesConfig
     mode_name: str
@@ -79,7 +82,8 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
     volume = PulseVolumeControl()
     apps = DesktopAppLauncher(deps.applications)
     notes = LocalNotesStore(deps.home / "Notes" / "orvane", trash=FreedesktopTrash(deps.trash))
-    builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home)
+    holding = LocalHoldingArea(deps.data_dir / "outbox", protected=(deps.data_dir, deps.config_dir))
+    builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home, holding)
     registry = build_registry(builtins, processes=ProcProcessProbe())
     runner = ActionRunner(registry)
     mode_name = "default"
@@ -92,6 +96,10 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         writer=EventWriter(deps.bus, actor="user"),
         session=deps.session,
         history=UndoHistory(deps.ledger),
+        brake=Brake(deps.ledger),
+    )
+    kill_switch = KillSwitch(
+        gateway, writer=EventWriter(deps.bus, actor="user"), session=lambda: gateway.session
     )
     reflex = Reflex(trusted=bundled_packs(), apps=load_desktop_apps())
     macros = _load_macros(deps.config_dir / "voice-macros.yaml")
@@ -103,6 +111,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         model_client, http = build_model_client(deps.config_dir, deps.bus)
     services = DaemonServices(
         gateway=gateway,
+        kill_switch=kill_switch,
         reflex=reflex,
         modes=modes,
         mode_name=mode_name,

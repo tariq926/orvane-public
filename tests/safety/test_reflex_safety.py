@@ -1,10 +1,10 @@
-"""The reflex safety net: stop and cancel never depend on a model or on a language pack."""
+"""The reflex safety net: stop, cancel and panic never depend on a model or a language pack."""
 
 import pytest
 from pydantic import JsonValue
 
 from orvane.reflex.apps import AppEntry, AppResolver
-from orvane.reflex.catalog import AppId, Cancel, Intent, IntentKind, Stop, VolumeUp
+from orvane.reflex.catalog import AppId, Cancel, Intent, IntentKind, Panic, Stop, VolumeUp
 from orvane.reflex.errors import GrammarError
 from orvane.reflex.grammar import parse_template
 from orvane.reflex.matcher import PackRejection, Reflex, ReflexMatch
@@ -147,3 +147,26 @@ def test_a_pack_cannot_invent_an_intent() -> None:
 def test_a_pack_cannot_widen_a_slot() -> None:
     with pytest.raises(GrammarError, match="slot its intent does not take"):
         pack({"volume.up": ["louder {app}"]})
+
+
+@pytest.mark.parametrize("packs", [[], bundled_packs()])
+@pytest.mark.parametrize("utterance", ["panic", "PANIC!", "emergency stop", "Emergency stop."])
+def test_the_panic_phrase_works_with_or_without_packs(
+    packs: list[GrammarPack], utterance: str
+) -> None:
+    assert intent_of(Reflex(trusted=packs, apps=APPS), utterance) == Panic()
+
+
+@pytest.mark.parametrize("utterance", ["don't panic", "panic button settings", "stop panicking"])
+def test_panic_inside_another_sentence_is_not_the_panic_phrase(utterance: str) -> None:
+    result = Reflex(trusted=bundled_packs(), apps=APPS).match(utterance)
+
+    assert not (isinstance(result, ReflexMatch) and result.intent == Panic())
+
+
+@pytest.mark.parametrize("phrases", [{"volume.up": ["panic"]}, {"undo": ["emergency stop"]}])
+def test_a_pack_cannot_take_over_the_panic_phrase(phrases: JsonValue) -> None:
+    reflex = Reflex(trusted=bundled_packs(), community=[pack(phrases)], apps=APPS)
+
+    assert intent_of(reflex, "panic") == Panic()
+    assert intent_of(reflex, "emergency stop") == Panic()

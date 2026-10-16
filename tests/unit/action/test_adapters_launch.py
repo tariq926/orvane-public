@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fakes.actions import FakeFiles, FakeFolders, FakeNotes, FakeVolume
+from fakes.actions import FakeFiles, FakeFolders, FakeHolding, FakeNotes, FakeVolume
 
 from orvane.action.adapters import (
     DesktopAppLauncher,
@@ -137,6 +137,7 @@ async def test_apps_open_maps_launch_failure_to_execution_error(tmp_path: Path) 
         BoomApps(),
         FakeNotes(tmp_path),
         home=tmp_path,
+        holding=FakeHolding(tmp_path),
     )
     with pytest.raises(ExecutionError, match="could not open"):
         await tools.apps_open({"app_id": "web_browser.firefox"})

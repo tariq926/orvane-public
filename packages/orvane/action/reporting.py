@@ -48,3 +48,23 @@ def cannot_undo_message(tool: str | None, reversibility: Reversibility | None) -
     if tool == "apps.open":
         return CANNOT_CLOSE_APPS
     return CANNOT_UNDO_YET
+
+
+def held_message(seconds: int) -> str:
+    """Return what to say when a delayable action waits in the Outbox for `seconds`."""
+    return f"That happens in {seconds} seconds. Say undo to stop it."
+
+
+SAFE_MODE_ON: Final = "Safe mode is on. Everything is stopped. Type orvane resume to continue."
+SAFE_MODE_REFUSAL: Final = "Safe mode is on, so I won't do that. Type orvane resume to continue."
+STOPPED: Final = "Stopped."
+
+
+def stopped_message(cancelled: int, *, safe_mode: bool) -> str:
+    """Return what to say after a stop or panic that put back `cancelled` held actions."""
+    if safe_mode:
+        return SAFE_MODE_ON
+    if cancelled == 0:
+        return STOPPED
+    noun = "action" if cancelled == 1 else "actions"
+    return f"{STOPPED} I cancelled {cancelled} waiting {noun}."

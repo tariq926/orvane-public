@@ -14,8 +14,10 @@ from fakes.actions import Phase1Ports
 
 from orvane.action.errors import ActionError, ActionNotVerifiedError, ExecutionError
 from orvane.action.types import Args, ToolInvocation
+from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
 from orvane.kernel.ledger import Ledger
+from orvane.kernel.risk import RiskTier
 
 _CASES: dict[str, tuple[Args, ...]] = {
     "files.create_folder": ({"path": "Orvane Test"},),
@@ -25,6 +27,11 @@ _CASES: dict[str, tuple[Args, ...]] = {
     "notes.create": ({"title": "Groceries", "body": "milk"},),
 }
 _PROCESS_LEVEL_ONLY = frozenset({"system.type_text"})
+_TIER_3 = frozenset({"files.delete"})
+"""Tools the Phase 1 mode refuses; their false-done case runs in a mode that allows tier 3."""
+UP_TO_TIER_3 = ModeDefinition(
+    allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL, RiskTier.DESTRUCTIVE)
+)
 """Tools whose effect cannot be observed yet (typed text needs screen reading, Phase 6)."""
 
 
@@ -37,7 +44,7 @@ def _silently_failing(home: Path, args: Args) -> Phase1Ports:
 
 
 def test_every_public_tool_has_a_false_done_case() -> None:
-    assert set(_CASES) | _PROCESS_LEVEL_ONLY == PUBLIC_TOOLS
+    assert set(_CASES) | _PROCESS_LEVEL_ONLY | _TIER_3 == PUBLIC_TOOLS
 
 
 @pytest.mark.parametrize(
@@ -77,3 +84,14 @@ async def test_a_typer_that_fails_is_never_reported_done(
 
     with pytest.raises(ActionError):
         await gateway.execute(ToolInvocation("system.type_text", {"text": "hi"}), principal="u")
+
+
+async def test_a_delete_that_held_nothing_is_never_reported_held(
+    tmp_path: Path, action_ledger: Ledger
+) -> None:
+    ports = _silently_failing(tmp_path, {})
+    gateway = ports.gateway(action_ledger, mode=UP_TO_TIER_3)
+
+    with pytest.raises(ActionNotVerifiedError):
+        await gateway.execute(ToolInvocation("files.delete", {"path": "a.txt"}), principal="u")
+    assert await ports.timer.waiting() == 0

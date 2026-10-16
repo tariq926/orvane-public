@@ -1,13 +1,19 @@
-"""Planner-facing entry: policy, token, action, verify, then commit or roll back (U5, U19).
+"""Planner-facing entry: policy, token, action, verify, then commit, hold or roll back (U5, U19).
 
 Every run is recorded in the Ledger, verified or not, and the undo stack is the Ledger's own
 projection (`UndoHistory`, ADR 0019). A compensation, whether "undo that" or a rollback, names
 the action it reverses through `caused_by`, which is how the stack learns it was reversed.
+
+A verified delayable (R2) action is held in the Outbox (ADR 0020): a countdown task commits it
+after `hold_s` unless it is undone first. One lock serializes undo, commit and cancel, and each
+re-reads the stack under it, so a held action is either committed or cancelled, never both.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Final, final
 
 from pydantic import JsonValue
@@ -26,19 +32,23 @@ from orvane.action.types import (
     UNDO_TOOL,
     Rollback,
     RunReport,
+    RunRole,
     ToolInvocation,
     ToolOutcome,
     Unverified,
     Verified,
 )
-from orvane.glassbox.errors import PolicyDeniedError
+from orvane.common.errors import OrvaneError
+from orvane.common.log import get_logger
+from orvane.glassbox.errors import GlassBoxError, PolicyDeniedError
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyDecision, PolicyEngine
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
+from orvane.glassbox.safety import Brake
 from orvane.glassbox.tokens import BoundTokenGate, TokenStore
 from orvane.glassbox.undo import UndoEntry, UndoHistory
 from orvane.kernel.events import EventId, LedgerRecord, SessionId
-from orvane.kernel.risk import RiskTier
+from orvane.kernel.risk import Reversibility, RiskTier
 from orvane.kernel.writer import EventWriter
 
 SELF_CONFIRMING_UNDO_BELOW: Final = RiskTier.DESTRUCTIVE
@@ -46,6 +56,14 @@ SELF_CONFIRMING_UNDO_BELOW: Final = RiskTier.DESTRUCTIVE
 needed, as for any tier 3 action, and voice can never give it (AGENTS.md invariant 8)."""
 UNDO_ACTION_ARG: Final = "action"
 """`__undo__` argument naming the action to undo; without it, the most recent one is undone."""
+DEFAULT_HOLD_S: Final = 10.0
+"""How long a delayable action waits in the Outbox before it commits (blueprint U19)."""
+OUTBOX_PRINCIPAL: Final = "system:outbox"
+"""Who commits and cancels held actions when no user is asking."""
+
+Sleep = Callable[[float], Awaitable[None]]
+
+_log = get_logger(__name__)
 
 
 @final
@@ -61,17 +79,29 @@ class ActionGateway:
     writer: EventWriter
     session: SessionId
     history: UndoHistory
+    brake: Brake
+    hold_s: float = DEFAULT_HOLD_S
+    sleep: Sleep = asyncio.sleep
+    _settle: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
+    _timers: dict[EventId, asyncio.Task[None]] = field(init=False, default_factory=dict)
 
     async def execute(
         self,
         invocation: ToolInvocation,
         *,
         principal: str,
+        since: int | None = None,
     ) -> ToolOutcome:
         """Check policy, mint a token, run and verify the tool, and record it.
 
         `__undo__` reverses the most recent action, or with an `action` argument the action with
-        that event id.
+        that event id. A verified delayable action is returned as held: it commits after
+        `hold_s` unless undone first.
+
+        Args:
+            invocation: The tool and arguments, or `__undo__`.
+            principal: Who asks.
+            since: The `Brake` epoch when the request began; a stop since then refuses it.
 
         Returns:
             The outcome of an action whose postcondition held.
@@ -83,16 +113,72 @@ class ActionGateway:
             ActionNotVerifiedError: The tool ran but its effect could not be confirmed; the
                 error says whether it was rolled back.
             NothingToUndoError: Asked to undo, with nothing (or no such action) to undo.
-            NotUndoableError: Asked to undo an action that has no undo.
+            NotUndoableError: Asked to undo an action that has no undo, or has committed.
             UndoError: The undo request carried arguments other than an action id.
+            StoppedError: A stop came after the request began.
+            SafeModeError: Safe mode is on and this is not an undo.
         """
+        await self.brake.admit(since=since, undo=invocation.tool == UNDO_TOOL)
         if invocation.tool == UNDO_TOOL:
             return await self._undo(invocation, principal=principal)
         if invocation.tool not in PUBLIC_TOOLS:
             raise PolicyDeniedError("this tool cannot be invoked directly")
         manifest = self.registry.manifest(invocation.tool)
         self.policy.require_allow(manifest, self.mode, confirmed=invocation.confirmed)
-        return await self._run_allowed(invocation, principal=principal, reverses=None)
+        return await self._run_allowed(invocation, principal=principal)
+
+    async def commit_held(self, action: EventId) -> None:
+        """Finish the held action `action` now, unless it was undone or already finished.
+
+        The original confirmation carries over to the commit, but safe mode and the mode are
+        checked again: in safe mode, or if the mode no longer allows the commit, the action is
+        cancelled instead. Failures are logged, not raised: no one is waiting on a countdown, and
+        a held action that could not commit stays held until it is cancelled.
+        """
+        async with self._settle:
+            entry = (await self.history.current()).find(action)
+            if entry is None or entry.commit is None:
+                return
+            if await self.brake.safe_mode():
+                _log.info("outbox.commit_refused_in_safe_mode", tool=entry.tool)
+                await self._cancel_locked(entry)
+                return
+            manifest = self.registry.manifest(entry.commit.tool)
+            if (
+                self.policy.evaluate(manifest, self.mode, confirmed=True)
+                is not PolicyDecision.ALLOW
+            ):
+                _log.info("outbox.commit_refused_by_mode", tool=entry.tool)
+                await self._cancel_locked(entry)
+                return
+            await self._commit_locked(entry, entry.commit)
+
+    async def cancel_held(self) -> int:
+        """Cancel every action waiting in the Outbox and return how many were put back.
+
+        Run at start-up, where a countdown that was not seen through must not end in an
+        irreversible commit, and by the panic phrase. An action whose cancel fails stays held and
+        is logged.
+        """
+        cancelled = 0
+        async with self._settle:
+            for entry in (await self.history.current()).entries():
+                if entry.held and await self._cancel_locked(entry):
+                    cancelled += 1
+        return cancelled
+
+    async def join_outbox(self) -> None:
+        """Wait until every countdown has ended, by committing, being cancelled or stopping."""
+        # Only running countdowns are awaited: a finished one may stay listed until its done
+        # callback runs, and awaiting finished tasks would never yield to let it run.
+        while running := [timer for timer in self._timers.values() if not timer.done()]:
+            await asyncio.gather(*running, return_exceptions=True)
+
+    async def aclose(self) -> None:
+        """Stop every countdown without committing; the next start cancels what is held."""
+        for timer in self._timers.values():
+            timer.cancel()
+        await self.join_outbox()
 
     async def _undo(self, invocation: ToolInvocation, *, principal: str) -> ToolOutcome:
         """Reverse one action that has not been reversed yet.
@@ -103,16 +189,19 @@ class ActionGateway:
         """
         if set(invocation.args) - {UNDO_ACTION_ARG}:
             raise UndoError("an undo takes only the id of the action to undo")
-        entry = await self._entry_to_undo(invocation.args.get(UNDO_ACTION_ARG))
-        if entry.undo is None:
-            raise NotUndoableError(entry.tool, entry.reversibility)
-        manifest = self.registry.manifest(entry.undo.tool)
-        self.policy.require_allow(
-            manifest,
-            self.mode,
-            confirmed=invocation.confirmed or manifest.risk < SELF_CONFIRMING_UNDO_BELOW,
-        )
-        return await self._run_allowed(entry.undo, principal=principal, reverses=entry.action)
+        async with self._settle:
+            entry = await self._entry_to_undo(invocation.args.get(UNDO_ACTION_ARG))
+            if entry.undo is None:
+                raise NotUndoableError(entry.tool, entry.reversibility)
+            manifest = self.registry.manifest(entry.undo.tool)
+            self.policy.require_allow(
+                manifest,
+                self.mode,
+                confirmed=invocation.confirmed or manifest.risk < SELF_CONFIRMING_UNDO_BELOW,
+            )
+            outcome = await self._run_allowed(entry.undo, principal=principal, reverses=entry)
+            self._stop_countdown(entry.action)
+            return outcome
 
     async def _entry_to_undo(self, action: JsonValue) -> UndoEntry:
         stack = await self.history.current()
@@ -127,42 +216,47 @@ class ActionGateway:
         return entry
 
     async def _run_allowed(
-        self, invocation: ToolInvocation, *, principal: str, reverses: EventId | None
+        self, invocation: ToolInvocation, *, principal: str, reverses: UndoEntry | None = None
     ) -> ToolOutcome:
-        """Run an invocation policy has already allowed; commit it, or roll it back and raise.
+        """Run an invocation policy has already allowed; commit or hold it, or roll it back.
 
-        `reverses` is the action a compensation undoes. A compensation that cannot be confirmed
-        is not undone in turn: rolling back a rollback has no end, so it is reported as
-        `NOT_POSSIBLE` and left to the user.
+        `reverses` is the action an undo reverses. An undo that cannot be confirmed is not undone
+        in turn: rolling back a rollback has no end, so it is reported as `NOT_POSSIBLE` and left
+        to the user.
         """
+        role = RunRole.ACTION if reverses is None else RunRole.UNDO
+        caused_by = None if reverses is None else reverses.action
         report, record = await self._run_and_record(
-            invocation, principal=principal, reverses=reverses
+            invocation, principal=principal, role=role, caused_by=caused_by
         )
         if isinstance(report, Verified):
+            if role is RunRole.ACTION and _is_delayable(report.outcome):
+                self._start_countdown(record.event.id)
             return report.outcome
-        compensating = reverses is not None
         rollback = (
             Rollback.NOT_POSSIBLE
-            if compensating
+            if role is RunRole.UNDO
             else await self._roll_back(report.outcome, record.event.id, principal=principal)
         )
         await self._record_unverified(
-            report, rollback=rollback, compensating=compensating, about=record.event.id
+            report, rollback=rollback, compensating=role is RunRole.UNDO, about=record.event.id
         )
         raise ActionNotVerifiedError(report.outcome.manifest.id, rollback)
 
     async def _run_and_record(
-        self, invocation: ToolInvocation, *, principal: str, reverses: EventId | None
+        self,
+        invocation: ToolInvocation,
+        *,
+        principal: str,
+        role: RunRole,
+        caused_by: EventId | None,
     ) -> tuple[RunReport, LedgerRecord]:
         """Mint a token, run and verify, and record the run: it happened, confirmed or not."""
         token = self.tokens.mint(invocation, principal=principal)
         gate = BoundTokenGate(self.tokens, token.token_id)
         report = await self.runner.run(invocation, principal=principal, token_gate=gate)
         draft = action_executed_draft(
-            session=self.session,
-            outcome=report.outcome,
-            compensating=reverses is not None,
-            caused_by=reverses,
+            session=self.session, outcome=report.outcome, role=role, caused_by=caused_by
         )
         return report, await self.writer.append(draft)
 
@@ -187,7 +281,9 @@ class ActionGateway:
         if decision is PolicyDecision.CONFIRM:
             return Rollback.AWAITING_UNDO
         try:
-            report, record = await self._run_and_record(undo, principal=principal, reverses=action)
+            report, record = await self._run_and_record(
+                undo, principal=principal, role=RunRole.UNDO, caused_by=action
+            )
         except ActionError:
             return Rollback.FAILED
         if isinstance(report, Unverified):
@@ -196,6 +292,60 @@ class ActionGateway:
             )
             return Rollback.FAILED
         return Rollback.ROLLED_BACK
+
+    async def _commit_locked(self, entry: UndoEntry, commit: ToolInvocation) -> None:
+        """Run `entry`'s `commit`; the caller holds the lock and has checked policy."""
+        try:
+            report, record = await self._run_and_record(
+                commit, principal=OUTBOX_PRINCIPAL, role=RunRole.COMMIT, caused_by=entry.action
+            )
+        except ActionError as err:
+            _log.warning("outbox.commit_failed", tool=entry.tool, reason=type(err).__name__)
+            return
+        if isinstance(report, Unverified):
+            await self._record_unverified(
+                report, rollback=Rollback.NOT_POSSIBLE, compensating=False, about=record.event.id
+            )
+            _log.warning("outbox.commit_unverified", tool=entry.tool)
+
+    async def _cancel_locked(self, entry: UndoEntry) -> bool:
+        """Put a held action back; the caller holds the lock. Return whether it was put back."""
+        self._stop_countdown(entry.action)
+        undo = entry.undo
+        if undo is None:
+            return False
+        manifest = self.registry.manifest(undo.tool)
+        try:
+            self.policy.require_allow(
+                manifest, self.mode, confirmed=manifest.risk < SELF_CONFIRMING_UNDO_BELOW
+            )
+            await self._run_allowed(undo, principal=OUTBOX_PRINCIPAL, reverses=entry)
+        except (ActionError, GlassBoxError) as err:
+            _log.warning("outbox.cancel_failed", tool=entry.tool, reason=type(err).__name__)
+            return False
+        return True
+
+    def _start_countdown(self, action: EventId) -> None:
+        timer = asyncio.get_running_loop().create_task(self._commit_when_due(action))
+        self._timers[action] = timer
+        timer.add_done_callback(lambda done: self._forget_countdown(action, done))
+
+    async def _commit_when_due(self, action: EventId) -> None:
+        await self.sleep(self.hold_s)
+        try:
+            await self.commit_held(action)
+        except OrvaneError as err:
+            # A countdown task has no caller to raise to; the action stays held and is logged.
+            _log.warning("outbox.countdown_failed", reason=type(err).__name__)
+
+    def _stop_countdown(self, action: EventId) -> None:
+        timer = self._timers.get(action)
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
+
+    def _forget_countdown(self, action: EventId, done: asyncio.Task[None]) -> None:
+        if self._timers.get(action) is done:
+            del self._timers[action]
 
     async def _record_unverified(
         self, report: Unverified, *, rollback: Rollback, compensating: bool, about: EventId
@@ -208,3 +358,7 @@ class ActionGateway:
             caused_by=about,
         )
         await self.writer.append(draft)
+
+
+def _is_delayable(outcome: ToolOutcome) -> bool:
+    return outcome.manifest.reversibility is Reversibility.DELAYABLE

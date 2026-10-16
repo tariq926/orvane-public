@@ -25,6 +25,22 @@ class ToolInvocation:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolEffect:
+    """What a tool handler did, as it reports it; the runner then verifies it.
+
+    Attributes:
+        result: What the tool returns, checked by its postcondition.
+        undo: The invocation that reverses it; for a delayable tool, the cancel.
+        commit: For a delayable (R2) tool only, the invocation that finishes it when its
+            Outbox countdown ends (ADR 0020).
+    """
+
+    result: dict[str, object]
+    undo: ToolInvocation | None = None
+    commit: ToolInvocation | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ToolOutcome:
     """What happened when a tool ran."""
 
@@ -32,7 +48,20 @@ class ToolOutcome:
     args: Args
     result: JsonValue
     undo: ToolInvocation | None
-    """Compensating invocation for R0 actions, if any."""
+    """The invocation that reverses it, if any; for a delayable action, its cancel."""
+    commit: ToolInvocation | None = None
+    """For a delayable action, the invocation that finishes it after its countdown."""
+
+
+class RunRole(StrEnum):
+    """Why a tool ran, as the Ledger records it."""
+
+    ACTION = "action"
+    """Asked for by a principal."""
+    UNDO = "undo"
+    """Reversing an earlier action: "undo that", a rollback, or cancelling a held action."""
+    COMMIT = "commit"
+    """Finishing a held action whose Outbox countdown ended."""
 
 
 @dataclass(frozen=True, slots=True)

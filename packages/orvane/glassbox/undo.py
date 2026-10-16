@@ -15,7 +15,7 @@ can no longer be decrypted, can never be run. `UndoHistory` keeps it current for
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, final
 
 from pydantic import JsonValue
@@ -23,7 +23,8 @@ from pydantic import JsonValue
 from orvane.action.event_types import (
     ACTION_EXECUTED_EVENT_TYPE,
     ActionExecutedMeta,
-    ActionUndoRecord,
+    ActionExecutedPayload,
+    InvocationRecord,
 )
 from orvane.action.types import Args, ToolInvocation
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
@@ -46,6 +47,7 @@ class UndoEntry:
         reversibility: Its declared class.
         args: What it was asked to do, for listing to the user.
         undo: Its compensating invocation, or None when it has none.
+        commit: For an action waiting in the Outbox, what finishes it; None otherwise.
     """
 
     action: EventId
@@ -53,6 +55,12 @@ class UndoEntry:
     reversibility: Reversibility
     args: Args
     undo: ToolInvocation | None
+    commit: ToolInvocation | None = None
+
+    @property
+    def held(self) -> bool:
+        """Whether it is waiting in the Outbox for its countdown to end."""
+        return self.commit is not None
 
 
 @final
@@ -89,18 +97,21 @@ class UndoProjection:
         if meta.compensating:
             self._reverse(sealed.caused_by)
             return
+        if meta.commits:
+            self._commit(sealed.caused_by)
+            return
         if meta.tool not in self._public:
             return
-        payload = event.content.payload
-        raw_args = payload.get("args") if isinstance(payload, dict) else None
-        args: Args = dict(raw_args) if isinstance(raw_args, dict) else {}
+        payload = ActionExecutedPayload.model_validate(event.content.payload)
+        args: Args = dict(payload.args) if isinstance(payload.args, dict) else {}
         self._entries.append(
             UndoEntry(
                 action=sealed.id,
                 tool=meta.tool,
                 reversibility=meta.reversibility,
                 args=args,
-                undo=_undo_invocation(event.content.undo),
+                undo=_invocation(event.content.undo),
+                commit=_from_record(payload.commit),
             )
         )
         if len(self._entries) > self._max:
@@ -121,6 +132,15 @@ class UndoProjection:
         """Return every entry, most recent first."""
         return tuple(reversed(self._entries))
 
+    def _commit(self, action: EventId | None) -> None:
+        """A held action finished: it stays as the latest action, but can never be undone now."""
+        for index, entry in enumerate(self._entries):
+            if entry.action == action:
+                self._entries[index] = replace(
+                    entry, reversibility=Reversibility.IRREVERSIBLE, undo=None, commit=None
+                )
+                return
+
     def _reverse(self, action: EventId | None) -> None:
         if action is not None:
             self._entries = [entry for entry in self._entries if entry.action != action]
@@ -131,11 +151,14 @@ class UndoProjection:
                 return
 
 
-def _undo_invocation(raw: JsonValue) -> ToolInvocation | None:
-    """Decode a stored undo record; the Ledger validated its shape when it was appended."""
-    if raw is None:
+def _invocation(raw: JsonValue) -> ToolInvocation | None:
+    """Decode a stored invocation record; the Ledger validated its shape when it was appended."""
+    return None if raw is None else _from_record(InvocationRecord.model_validate(raw))
+
+
+def _from_record(record: InvocationRecord | None) -> ToolInvocation | None:
+    if record is None:
         return None
-    record = ActionUndoRecord.model_validate(raw)
     args: Args = dict(record.args) if isinstance(record.args, dict) else {}
     return ToolInvocation(record.tool, args)
 

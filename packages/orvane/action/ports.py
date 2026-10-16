@@ -120,3 +120,35 @@ class Trash(Protocol):
             OSError: The file could not be moved; nothing is left half-trashed.
         """
         ...
+
+
+class HoldingArea(Protocol):
+    """Where deleted paths wait, whole, until their Outbox countdown ends (ADR 0020)."""
+
+    def hold(self, path: Path) -> Path:
+        """Move `path` (a file, folder or link, never followed) here; return where it went.
+
+        Raises:
+            PermissionError: `path` is protected, or contains or lies inside a protected path.
+            OSError: It could not be moved; nothing is left half-held.
+        """
+        ...
+
+    def release(self, held: Path, original: Path) -> None:
+        """Move `held` back to `original`.
+
+        Raises:
+            PermissionError: `held` is not something this area holds.
+            FileExistsError: Something new is at `original`; it is never overwritten.
+            OSError: It could not be moved back.
+        """
+        ...
+
+    def purge(self, held: Path) -> None:
+        """Permanently delete `held`.
+
+        Raises:
+            PermissionError: `held` is not something this area holds.
+            OSError: It could not be deleted.
+        """
+        ...
