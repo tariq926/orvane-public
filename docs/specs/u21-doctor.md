@@ -47,15 +47,18 @@ running, it runs the checks that need no daemon, and says which it skipped.
   | Floor | 8 GB RAM or more |
   | Below floor | anything less (warned) |
 
-- **Recommendation.** Among the models installed in Ollama, it recommends the largest that fits:
-  - on CPU, at most half the available RAM;
+- **Recommendation.** The planner model is chosen from the models installed in Ollama that
+  report the `tools` capability, since the planner calls tools. It is the largest that fits:
+  - on CPU, a tier size limit (Floor 2 GB, Standard 3 GB, Enthusiast 8 GB) and half the
+    available RAM;
   - on a discrete GPU, 90% of VRAM.
 
-  It also recommends a speech-to-text model: Whisper small for Standard and above, Moonshine
-  base on Floor. It never recommends a model that is not installed.
+  Sizes within 0.1 GB count as a tie, and the model already configured wins it, so a working
+  setup is not churned. The speech-to-text model is Whisper small for Standard and above, and
+  Moonshine base on Floor. A model that is not installed is never recommended.
 - **`--benchmark`** times the configured reasoner on Ollama: tokens per second, and an estimated
-  time to the first spoken sentence. It also measures Whisper's real-time factor when Whisper is
-  installed.
+  time to the first spoken sentence. It says plainly when that misses the tier's latency goal.
+  (Measuring speech-to-text speed is a follow-up.)
 - **`--apply`** writes the recommended model into `config/models.yaml`, changing only the
   `default_model` line. It refuses if that line is not found exactly once. It never downloads
   anything.

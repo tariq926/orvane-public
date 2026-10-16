@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `orvane doctor` (Phase 3.7, catalog 8 and 94).
+  - **Security self-audit**: the daemon audits itself at every start and refuses to serve on any
+    failure. It checks for root, any non-loopback listener, a Ledger or data folder others can
+    read, config others can change (a user's own private group is fine), a mode running tier 3
+    unconfirmed, and tampered models. It warns about missing keys, restrictive licences, safe
+    mode and Outbox orphans. `GET /v1/health` carries the badge; `orvane doctor --security` and
+    `GET /v1/doctor/security` run the full audit.
+  - **Hardware check**: `orvane doctor` reports the tier (Floor, Standard, Enthusiast) and picks
+    the largest tool-calling model installed in Ollama that this machine runs well.
+    `--benchmark` times it, and `--apply` writes it to `config/models.yaml`.
+  - Spec `docs/specs/u21-doctor.md`; ADR 0024.
+
 - Phase 3.6: Explain-Why [57], Secrets Shield [60], Spending Guardrails [63].
   - **Secrets Shield** (`orvane.common.secrets_shield`): finds passwords, keys, tokens and
     Luhn-valid card numbers by known shapes and hides them from speech ("a secret"),

@@ -197,11 +197,20 @@ def _report_cannot_undo(data: dict[str, object]) -> NoReturn:
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
-    """Check this installation: `--security` audits it (the daemon runs the full audit)."""
+    """Check this machine and its models, or with `--security` audit the installation."""
     if args.security:
         _security_audit()
         return
-    print("Use `orvane doctor --security` for the security self-audit.")
+    from orvane_cli import doctor
+    from orvane_daemon.stack import default_data_dir
+
+    status = doctor.run(
+        config_dir=Path(os.environ.get("ORVANE_CONFIG", "config")).resolve(),
+        data_dir=default_data_dir(),
+        benchmark_speed=args.benchmark,
+        apply=args.apply,
+    )
+    raise SystemExit(status)
 
 
 def _security_audit() -> None:
@@ -474,6 +483,12 @@ def _add_safety_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser
     doctor = sub.add_parser("doctor", help="Check this installation")
     doctor.add_argument(
         "--security", action="store_true", help="Run the security self-audit (fails on problems)"
+    )
+    doctor.add_argument(
+        "--benchmark", action="store_true", help="Time the configured model on this machine"
+    )
+    doctor.add_argument(
+        "--apply", action="store_true", help="Write the recommended model to config/models.yaml"
     )
     doctor.set_defaults(func=cmd_doctor)
     why = sub.add_parser("why", help="Explain why an action happened (the latest by default)")
