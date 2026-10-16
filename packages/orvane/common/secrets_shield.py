@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-SECRET_MARK: Final = "[secret]"  # noqa: S105  # nosec B105 - the mark that replaces a secret
-SPOKEN_SECRET: Final = "a secret"  # noqa: S105  # nosec B105 - what is said in its place
+SECRET_MARK: Final = "[secret]"  # noqa: S105 - the mark that replaces a secret
+SPOKEN_SECRET: Final = "a secret"  # noqa: S105 - what is said in its place
 
 
 class SecretKind(StrEnum):

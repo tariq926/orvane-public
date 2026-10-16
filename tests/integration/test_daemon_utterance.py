@@ -22,6 +22,7 @@ from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.safety import StopSource
 from orvane.kernel.risk import Reversibility, RiskTier
 from orvane.voice.latency import Stage
+from orvane.voice.macros import VoiceMacro
 from orvane_daemon.utterance import (
     Acted,
     CannotUndo,
@@ -364,3 +365,41 @@ async def test_no_declines_and_yes_with_nothing_waiting_says_so(open_daemon: Ope
     assert declined == Declined()
     assert nothing == Denied("NoSuchApprovalError")
     assert (daemon.home / "a.txt").exists()
+
+
+# Explain-Why: every action can say what was asked and how it was decided
+
+
+async def test_why_explains_the_last_action_from_its_spoken_request(
+    open_daemon: OpenDaemon,
+) -> None:
+    daemon = open_daemon(_create_folder("Plans"))
+    await handle_utterance(daemon.services, "make a folder called Plans", principal="user:voice")
+
+    why = await handle_utterance(daemon.services, "why did you do that", principal="user:voice")
+
+    assert isinstance(why, Replied)
+    assert why.text.startswith('You asked "make a folder called Plans" by voice at ')
+    assert "The planner model chose this action." in why.text
+    assert "It did this: Create the folder ~/Plans." in why.text
+
+
+async def test_why_with_nothing_done_says_so(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon()
+
+    why = await handle_utterance(daemon.services, "why", principal="user:voice")
+
+    assert why == Replied("I haven't done anything to explain yet.")
+
+
+async def test_a_macro_step_is_explained_by_the_macro_request(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon(_create_folder("Plans"))
+    daemon.services.macros = (
+        VoiceMacro(id="plan_day", trigger="plan my day", steps=("make a folder called Plans",)),
+    )
+
+    await handle_utterance(daemon.services, "plan my day", principal="user:voice")
+    why = await daemon.services.gateway.explain(None)
+
+    assert why.startswith('You asked "plan my day" by voice at ')
+    assert "It was a step of one of your voice macros." in why

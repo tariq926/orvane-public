@@ -198,7 +198,7 @@ def test_the_latest_open_approval_of_a_principal_is_found(
 def test_a_card_can_be_looked_at_while_open(book: ApprovalBook) -> None:
     card = _open(book, MOVE)
 
-    assert book.peek(card.approval) == card
+    assert book.peek(card.approval) == (card, None)
     book.decline(card.approval)
     assert book.peek(card.approval) is None
 

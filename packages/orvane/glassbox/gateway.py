@@ -27,13 +27,11 @@ from orvane.action.errors import (
     UndoError,
 )
 from orvane.action.ledger import action_executed_draft, action_unverified_draft
-from orvane.action.manifest import ToolManifest
 from orvane.action.previews import preview
 from orvane.action.registry import ToolRegistry
 from orvane.action.runner import ActionRunner
 from orvane.action.types import (
     UNDO_TOOL,
-    Args,
     Rollback,
     RunReport,
     RunRole,
@@ -55,9 +53,11 @@ from orvane.glassbox.errors import (
     ApprovalExpiredError,
     ConfirmationRequiredError,
     GlassBoxError,
+    NothingToExplainError,
     PolicyDeniedError,
     WrongCodeError,
 )
+from orvane.glassbox.explain import explain
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyDecision, PolicyEngine
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
@@ -111,6 +111,7 @@ class ActionGateway:
         *,
         principal: str,
         since: int | None = None,
+        cause: EventId | None = None,
     ) -> ToolOutcome:
         """Check policy, mint a token, run and verify the tool, and record it.
 
@@ -122,6 +123,7 @@ class ActionGateway:
             invocation: The tool and arguments, or `__undo__`.
             principal: Who asks.
             since: The `Brake` epoch when the request began; a stop since then refuses it.
+            cause: The `request.received` event that asked for it, for Explain-Why.
 
         Returns:
             The outcome of an action whose postcondition held.
@@ -140,18 +142,13 @@ class ActionGateway:
         """
         await self.brake.admit(since=since, undo=invocation.tool == UNDO_TOOL)
         if invocation.tool == UNDO_TOOL:
-            return await self._undo(invocation, principal=principal)
+            return await self._undo(invocation, principal=principal, cause=cause)
         if invocation.tool not in PUBLIC_TOOLS:
             raise PolicyDeniedError("this tool cannot be invoked directly")
-        manifest = self.registry.manifest(invocation.tool)
         await self._allow_or_ask(
-            manifest,
-            invocation,
-            args=invocation.args,
-            principal=principal,
-            confirmed=invocation.confirmed,
+            invocation, invocation, principal=principal, confirmed=invocation.confirmed, cause=cause
         )
-        return await self._run_allowed(invocation, principal=principal)
+        return await self._run_allowed(invocation, principal=principal, cause=cause)
 
     async def approve(
         self, approval: str, *, approver: Approver, principal: str, code: str | None = None
@@ -165,19 +162,39 @@ class ActionGateway:
             WrongCodeError: The code is wrong.
             StoppedError, SafeModeError, PolicyDeniedError: As for `execute`, checked again now.
         """
-        card = self.approvals.peek(approval)
+        opened = self.approvals.peek(approval)
         try:
             granted = self.approvals.take(approval, approver=approver, code=code)
         except ApprovalExpiredError:
-            if card is not None:
-                await self._record_decision(card, Decision.EXPIRED)
+            if opened is not None:
+                await self._record_decision(*opened, Decision.EXPIRED)
             raise
         except WrongCodeError as err:
-            if card is not None and err.attempts_left == 0:
-                await self._record_decision(card, Decision.WRONG_CODE)
+            if opened is not None and err.attempts_left == 0:
+                await self._record_decision(*opened, Decision.WRONG_CODE)
             raise
-        await self._record_decision(granted.card, Decision.APPROVED)
-        return await self.execute(granted.invocation, principal=principal)
+        await self._record_decision(granted.card, granted.cause, Decision.APPROVED)
+        return await self.execute(granted.invocation, principal=principal, cause=granted.cause)
+
+    async def explain(self, action: EventId | None) -> str:
+        """Explain why `action` happened, or the most recent action when None (Explain-Why).
+
+        Raises:
+            NothingToExplainError: No action has this id, or none has been done.
+        """
+        if action is None:
+            latest = (await self.history.current()).latest()
+            if latest is None:
+                raise NothingToExplainError("nothing has been done yet")
+            action = latest.action
+        return await asyncio.to_thread(
+            explain,
+            self.history.ledger,
+            action,
+            registry=self.registry,
+            home=self.home,
+            hold_s=self.hold_s,
+        )
 
     async def decline(self, approval: str) -> ApprovalCard:
         """Close `approval` without running it.
@@ -186,48 +203,52 @@ class ActionGateway:
             NoSuchApprovalError: It is not open.
         """
         card = self.approvals.decline(approval)
-        await self._record_decision(card, Decision.DECLINED)
+        await self._record_decision(card, None, Decision.DECLINED)
         return card
 
     async def void_approvals(self) -> int:
         """Close every open approval, as a stop does; return how many there were."""
         voided = self.approvals.void_all()
         for card in voided:
-            await self._record_decision(card, Decision.VOIDED)
+            await self._record_decision(card, None, Decision.VOIDED)
         return len(voided)
 
     async def _allow_or_ask(
         self,
-        manifest: ToolManifest,
-        invocation: ToolInvocation,
+        runs: ToolInvocation,
+        granted: ToolInvocation,
         *,
-        args: Args,
         principal: str,
         confirmed: bool,
+        cause: EventId | None,
     ) -> None:
         """Let an allowed action through, refuse a denied one, and preview one that needs a yes.
 
-        `manifest` and `args` are what runs (for an undo, its compensation); `invocation` is what
-        granting the approval re-submits.
+        `runs` is what will run and be previewed (for an undo, its compensation); `granted` is
+        what granting the approval re-submits.
 
         Raises:
             PolicyDeniedError: The mode does not allow it.
             ConfirmationRequiredError: It needs confirmation; the error carries the card.
         """
+        manifest = self.registry.manifest(runs.tool)
         decision = self.policy.evaluate(manifest, self.mode, confirmed=confirmed)
         if decision is PolicyDecision.DENY:
             raise PolicyDeniedError("the policy engine denied this action")
         if decision is PolicyDecision.ALLOW:
             return
-        shown = preview(manifest, args, home=self.home, hold_s=self.hold_s)
+        shown = preview(manifest, runs.args, home=self.home, hold_s=self.hold_s)
         card = self.approvals.open(
-            invocation, manifest=manifest, principal=principal, preview=shown
+            granted, manifest=manifest, principal=principal, preview=shown, cause=cause
         )
-        await self.writer.append(approval_draft(card, session=self.session))
+        await self.writer.append(approval_draft(card, session=self.session, cause=cause))
         raise ConfirmationRequiredError("this action needs confirmation", card=card)
 
-    async def _record_decision(self, card: ApprovalCard, outcome: Decision) -> None:
-        await self.writer.append(approval_draft(card, session=self.session, outcome=outcome))
+    async def _record_decision(
+        self, card: ApprovalCard, cause: EventId | None, outcome: Decision
+    ) -> None:
+        draft = approval_draft(card, session=self.session, outcome=outcome, cause=cause)
+        await self.writer.append(draft)
 
     async def commit_held(self, action: EventId) -> None:
         """Finish the held action `action` now, unless it was undone or already finished.
@@ -282,7 +303,9 @@ class ActionGateway:
             timer.cancel()
         await self.join_outbox()
 
-    async def _undo(self, invocation: ToolInvocation, *, principal: str) -> ToolOutcome:
+    async def _undo(
+        self, invocation: ToolInvocation, *, principal: str, cause: EventId | None
+    ) -> ToolOutcome:
         """Reverse one action that has not been reversed yet.
 
         Asking to undo stands in for confirming the compensation unless it is tier 3 or above
@@ -297,11 +320,11 @@ class ActionGateway:
                 raise NotUndoableError(entry.tool, entry.reversibility)
             manifest = self.registry.manifest(entry.undo.tool)
             await self._allow_or_ask(
-                manifest,
+                entry.undo,
                 ToolInvocation(UNDO_TOOL, {UNDO_ACTION_ARG: entry.action}),
-                args=entry.undo.args,
                 principal=principal,
                 confirmed=invocation.confirmed or manifest.risk < SELF_CONFIRMING_UNDO_BELOW,
+                cause=cause,
             )
             outcome = await self._run_allowed(entry.undo, principal=principal, reverses=entry)
             self._stop_countdown(entry.action)
@@ -320,16 +343,22 @@ class ActionGateway:
         return entry
 
     async def _run_allowed(
-        self, invocation: ToolInvocation, *, principal: str, reverses: UndoEntry | None = None
+        self,
+        invocation: ToolInvocation,
+        *,
+        principal: str,
+        reverses: UndoEntry | None = None,
+        cause: EventId | None = None,
     ) -> ToolOutcome:
         """Run an invocation policy has already allowed; commit or hold it, or roll it back.
 
-        `reverses` is the action an undo reverses. An undo that cannot be confirmed is not undone
-        in turn: rolling back a rollback has no end, so it is reported as `NOT_POSSIBLE` and left
-        to the user.
+        `reverses` is the action an undo reverses; `cause` is the request an action answers.
+        Either becomes the run's `caused_by`. An undo that cannot be confirmed is not undone in
+        turn: rolling back a rollback has no end, so it is reported as `NOT_POSSIBLE` and left to
+        the user.
         """
         role = RunRole.ACTION if reverses is None else RunRole.UNDO
-        caused_by = None if reverses is None else reverses.action
+        caused_by = cause if reverses is None else reverses.action
         report, record = await self._run_and_record(
             invocation, principal=principal, role=role, caused_by=caused_by
         )

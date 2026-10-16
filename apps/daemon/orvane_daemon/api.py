@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, Literal
 
 from pydantic import JsonValue
 
@@ -13,14 +13,17 @@ from orvane.action.types import UNDO_TOOL, Args, ToolInvocation
 from orvane.common.errors import OrvaneError
 from orvane.common.loopback import Request, Response
 from orvane.glassbox.approvals import Approver
+from orvane.glassbox.errors import NothingToExplainError
+from orvane.glassbox.explain import Channel, Route, request_draft
 from orvane.glassbox.safety import StopSource
-from orvane.kernel.events import SessionId, SubjectId
+from orvane.kernel.events import EventId, SessionId, SubjectId
 from orvane.kernel.replay import ReplayTape
 from orvane_daemon.auth import authorize
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.routes import Handler, dispatch
 from orvane_daemon.stack import new_session_id
 from orvane_daemon.utterance import (
+    NOTHING_TO_EXPLAIN,
     Declined,
     Stopped,
     acted,
@@ -59,6 +62,7 @@ class DaemonApi:
                     ("GET", "/v1/approvals"): self._approvals_route,
                     ("POST", "/v1/approve"): self._approve_route,
                     ("POST", "/v1/decline"): self._decline_route,
+                    ("POST", "/v1/why"): self._why_route,
                     ("POST", "/v1/tool"): self._tool_route,
                     ("POST", "/v1/forget"): self._forget_route,
                     ("POST", "/v1/replay"): self._replay_route,
@@ -133,9 +137,13 @@ class DaemonApi:
         outcome = await handle_utterance(self.services, text, principal=PRINCIPAL)
         return Response.json(200, outcome_body(outcome))
 
-    async def _gateway_action(self, invocation: ToolInvocation) -> Response:
+    async def _gateway_action(
+        self, invocation: ToolInvocation, *, cause: EventId | None = None
+    ) -> Response:
         try:
-            outcome = await self.services.gateway.execute(invocation, principal=PRINCIPAL)
+            outcome = await self.services.gateway.execute(
+                invocation, principal=PRINCIPAL, cause=cause
+            )
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
         return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
@@ -145,7 +153,25 @@ class DaemonApi:
         if invocation is None:
             return Response.json(400, {"error": "bad request"})
         self._sync_gateway_session()
-        return await self._gateway_action(invocation)
+        draft = request_draft(
+            invocation.tool,
+            channel=Channel.TYPED,
+            route=Route.DIRECT,
+            session=self.services.session,
+        )
+        cause = (await self.services.gateway.writer.append(draft)).event.id
+        return await self._gateway_action(invocation, cause=cause)
+
+    async def _why_route(self, request: Request) -> Response:
+        """Explain an action by id, or the most recent one for an empty body."""
+        action = _parse_why(request.body)
+        if action is False:
+            return Response.json(400, {"error": "bad request"})
+        try:
+            text = await self.services.gateway.explain(action)
+        except NothingToExplainError:
+            return Response.json(200, {"kind": "why", "text": NOTHING_TO_EXPLAIN})
+        return Response.json(200, {"kind": "why", "text": text})
 
     async def _approvals_route(self, _request: Request) -> Response:
         cards: list[JsonValue] = [card_body(c) for c in self.services.gateway.approvals.cards()]
@@ -308,3 +334,19 @@ def _parse_grant(body: bytes, *, allow_code: bool) -> tuple[str, str | None] | N
     if not isinstance(approval, str) or not (code is None or isinstance(code, str)):
         return None
     return approval, code
+
+
+def _parse_why(body: bytes) -> EventId | Literal[False] | None:
+    """Return the action to explain, None for the most recent, or False for a bad body."""
+    if not body.strip():
+        return None
+    try:
+        payload = json.loads(body.decode())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    if not isinstance(payload, dict) or set(payload) - {"action"}:
+        return False
+    action = payload.get("action")
+    if action is None:
+        return None
+    return EventId(action) if isinstance(action, str) else False

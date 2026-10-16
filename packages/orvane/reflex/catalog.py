@@ -21,6 +21,7 @@ class IntentKind(StrEnum):
     CANCEL = "cancel"
     PANIC = "panic"
     UNDO = "undo"
+    WHY = "why"
     CONFIRM = "confirm"
     DECLINE = "decline"
     TELL_TIME = "time.tell"
@@ -114,6 +115,13 @@ class Panic:
 
 
 @dataclass(frozen=True, slots=True)
+class Why:
+    """Explain why the most recent action happened (Explain-Why)."""
+
+    kind: ClassVar = IntentKind.WHY
+
+
+@dataclass(frozen=True, slots=True)
 class Confirm:
     """Grant the action waiting for a yes."""
 
@@ -189,6 +197,7 @@ Intent: TypeAlias = (
     Stop
     | Cancel
     | Panic
+    | Why
     | Confirm
     | Decline
     | Undo
@@ -207,6 +216,7 @@ _WITHOUT_SLOTS: Final[Mapping[IntentKind, Intent]] = MappingProxyType(
         IntentKind.CANCEL: Cancel(),
         IntentKind.PANIC: Panic(),
         IntentKind.UNDO: Undo(),
+        IntentKind.WHY: Why(),
         IntentKind.CONFIRM: Confirm(),
         IntentKind.DECLINE: Decline(),
         IntentKind.TELL_TIME: TellTime(),

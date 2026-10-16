@@ -87,3 +87,7 @@ class WrongCodeError(ApprovalError):
         """Record how many attempts remain; the message never quotes either code."""
         super().__init__("that code does not match")
         self.attempts_left = attempts_left
+
+
+class NothingToExplainError(GlassBoxError):
+    """No action has this id, or none has been done, so there is nothing to explain."""

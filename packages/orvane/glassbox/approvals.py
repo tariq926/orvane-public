@@ -41,7 +41,7 @@ from orvane.glassbox.errors import (
 )
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.event_types import Empty
-from orvane.kernel.events import EventDraft, SessionId
+from orvane.kernel.events import EventDraft, EventId, SessionId
 from orvane.kernel.registry import EventSpec
 from orvane.kernel.risk import Reversibility, RiskTier
 
@@ -106,10 +106,17 @@ class ApprovalCard:
 
 @dataclass(frozen=True, slots=True)
 class Granted:
-    """An approval that was granted: the exact invocation to run, now confirmed."""
+    """An approval that was granted: the exact invocation to run, now confirmed.
+
+    Attributes:
+        invocation: What runs.
+        card: What the user saw.
+        cause: The request it came from, so the action still points back to it.
+    """
 
     invocation: ToolInvocation
     card: ApprovalCard
+    cause: EventId | None
 
 
 class CodeDisplay(Protocol):
@@ -126,6 +133,7 @@ class _Open:
     invocation: ToolInvocation
     principal: str
     deadline: float
+    cause: EventId | None
     code: str | None = field(repr=False)
     attempts_left: int = MAX_CODE_ATTEMPTS
 
@@ -158,8 +166,9 @@ class ApprovalBook:
         manifest: ToolManifest,
         principal: str,
         preview: Preview,
+        cause: EventId | None = None,
     ) -> ApprovalCard:
-        """Open an approval for exactly `invocation`, asked for by `principal`."""
+        """Open an approval for exactly `invocation`, asked by `principal` in request `cause`."""
         factor = Factor.CODE if manifest.risk >= CODE_FROM_TIER else Factor.ASK
         card = ApprovalCard(
             approval=f"apr_{secrets.token_hex(8)}",
@@ -177,6 +186,7 @@ class ApprovalBook:
             invocation=replace(invocation, confirmed=False),
             principal=principal,
             deadline=self._clock() + self._ttl_s,
+            cause=cause,
             code=code,
         )
         if code is not None:
@@ -204,7 +214,7 @@ class ApprovalBook:
         if entry.code is not None:
             self._check_code(approval, entry, entry.code, code)
         del self._open[approval]
-        return Granted(replace(entry.invocation, confirmed=True), entry.card)
+        return Granted(replace(entry.invocation, confirmed=True), entry.card, entry.cause)
 
     def decline(self, approval: str) -> ApprovalCard:
         """Close `approval` without running it, and return its card.
@@ -230,10 +240,10 @@ class ApprovalBook:
         self._drop_expired()
         return tuple(entry.card for entry in reversed(self._open.values()))
 
-    def peek(self, approval: str) -> ApprovalCard | None:
-        """Return the card of `approval` while it is open, expired or not; None otherwise."""
+    def peek(self, approval: str) -> tuple[ApprovalCard, EventId | None] | None:
+        """Return the card and request of `approval` while it is open, expired or not."""
         entry = self._open.get(approval)
-        return None if entry is None else entry.card
+        return None if entry is None else (entry.card, entry.cause)
 
     def void_all(self) -> tuple[ApprovalCard, ...]:
         """Close every approval, as a stop does, and return their cards."""
@@ -320,9 +330,13 @@ APPROVAL_EVENT_SPECS: Final = (
 
 
 def approval_draft(
-    card: ApprovalCard, *, session: SessionId, outcome: Decision | None = None
+    card: ApprovalCard,
+    *,
+    session: SessionId,
+    outcome: Decision | None = None,
+    cause: EventId | None = None,
 ) -> EventDraft:
-    """Record that `card` was asked for, or with `outcome`, how it was decided."""
+    """Record that `card` was asked for in request `cause`, or with `outcome`, how it ended."""
     if outcome is None:
         event_type = APPROVAL_REQUESTED_EVENT_TYPE
         meta: BaseModel = ApprovalRequestedMeta(tool=card.tool, risk=card.risk, factor=card.factor)
@@ -337,4 +351,5 @@ def approval_draft(
         data_class=DataClass.PUBLIC,
         payload={},
         meta=meta.model_dump(mode="json"),
+        caused_by=cause,
     )

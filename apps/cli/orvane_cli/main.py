@@ -184,6 +184,12 @@ def _report_cannot_undo(data: dict[str, object]) -> NoReturn:
     raise SystemExit(1)
 
 
+def cmd_why(args: argparse.Namespace) -> None:
+    """Explain why an action happened: the most recent, or one from `orvane undo --list`."""
+    data = _post("/v1/why", {} if args.action is None else {"action": args.action})
+    print(data.get("text", ""))
+
+
 def cmd_approvals(_: argparse.Namespace) -> None:
     """List the actions waiting for approval, newest first."""
     cards = _approval_cards()
@@ -408,6 +414,9 @@ def main() -> NoReturn:
     sub.add_parser("stop", help="Stop everything and cancel the Outbox").set_defaults(func=cmd_stop)
     sub.add_parser("panic", help="Stop everything and enter safe mode").set_defaults(func=cmd_panic)
     sub.add_parser("resume", help="Leave safe mode").set_defaults(func=cmd_resume)
+    why = sub.add_parser("why", help="Explain why an action happened (the latest by default)")
+    why.add_argument("action", nargs="?", help="Action id from `orvane undo --list`")
+    why.set_defaults(func=cmd_why)
     sub.add_parser("approvals", help="List actions waiting for approval").set_defaults(
         func=cmd_approvals
     )
