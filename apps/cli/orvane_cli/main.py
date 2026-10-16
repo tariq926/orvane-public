@@ -13,7 +13,12 @@ from typing import Final, NoReturn
 import httpx
 import keyring
 
-from orvane.action.reporting import NOTHING_TO_UNDO, cannot_undo_message, unconfirmed_message
+from orvane.action.reporting import (
+    NOTHING_TO_UNDO,
+    cannot_undo_message,
+    held_message,
+    unconfirmed_message,
+)
 from orvane.action.types import Rollback
 from orvane.kernel.risk import Reversibility
 from orvane.models.manifest import ModelFile
@@ -108,8 +113,16 @@ def cmd_chat(args: argparse.Namespace) -> None:
         raise SystemExit(1)
     elif kind == "unconfirmed":
         _report_unconfirmed(data)
+    elif kind == "held":
+        _report_held(data)
     else:
         print(json.dumps(data, allow_nan=False))
+
+
+def _report_held(data: dict[str, object]) -> None:
+    """Say a delayable action is waiting in the Outbox, in the words voice uses."""
+    seconds = data.get("seconds")
+    print(held_message(seconds if isinstance(seconds, int) else 0))
 
 
 def _report_unconfirmed(data: dict[str, object]) -> NoReturn:

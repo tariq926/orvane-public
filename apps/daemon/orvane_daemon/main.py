@@ -56,6 +56,10 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         trash=paths.trash,
     )
     services, http = build_services(deps)
+    cancelled = await services.gateway.cancel_held()
+    if cancelled:
+        # Countdowns from the last run were never seen through: nothing irreversible happens.
+        _log.info("outbox.cancelled_on_start", actions=cancelled)
     api = DaemonApi(services, token)
     host = os.environ.get("ORVANE_DAEMON_HOST", DEFAULT_HOST)
     port = int(os.environ.get("ORVANE_DAEMON_PORT", str(DEFAULT_PORT)))
@@ -75,6 +79,7 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
     finally:
         voice.cancel()
         await asyncio.wait({voice})
+        await services.gateway.aclose()
         if http is not None:
             await http.aclose()
         bus.close()

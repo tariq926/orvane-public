@@ -10,10 +10,11 @@ from orvane.action.ledger import (
     action_unverified_draft,
 )
 from orvane.action.manifest import ToolManifest
-from orvane.action.types import Rollback, ToolInvocation, ToolOutcome, Unverified
+from orvane.action.registry import load_manifests
+from orvane.action.types import Rollback, RunRole, ToolInvocation, ToolOutcome, Unverified
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.errors import EventSchemaError
-from orvane.kernel.events import NewEvent, SessionId
+from orvane.kernel.events import EventId, NewEvent, SessionId
 from orvane.kernel.registry import EventRegistry
 from orvane.kernel.risk import Reversibility, RiskTier
 
@@ -101,3 +102,44 @@ def test_action_unverified_metadata_holds_no_free_text() -> None:
 
     with pytest.raises(EventSchemaError, match=r"action\.unverified meta"):
         registry.validate(NewEvent.model_validate(case))
+
+
+def test_events_written_before_the_outbox_still_validate() -> None:
+    # Phase 1 and 3.1/3.2 Ledgers hold `action.executed` without `commits` or `commit`.
+    registry = EventRegistry((ACTION_EXECUTED_SPEC,))
+    legacy = {
+        "session": "ses_1",
+        "actor": "user",
+        "data_class": DataClass.PERSONAL,
+        "type": ACTION_EXECUTED_EVENT_TYPE,
+        "payload": {"tool": "files.move", "args": {}, "result": {}},
+        "meta": {"tool": "files.move", "risk": 2, "reversibility": "R0", "compensating": True},
+    }
+
+    registry.validate(NewEvent.model_validate(legacy))
+
+
+def test_a_held_action_records_its_commit_and_a_commit_run_says_so() -> None:
+    registry = EventRegistry((ACTION_EXECUTED_SPEC,))
+    delete = {m.id: m for m in load_manifests()}["files.delete"]
+    held = ToolOutcome(
+        manifest=delete,
+        args={"path": "a.txt"},
+        result={},
+        undo=ToolInvocation("files.release", {"held": "/h", "path": "/p"}),
+        commit=ToolInvocation("files.purge", {"held": "/h"}),
+    )
+
+    draft = action_executed_draft(session=SessionId("ses_1"), outcome=held)
+    commit = action_executed_draft(
+        session=SessionId("ses_1"),
+        outcome=held,
+        role=RunRole.COMMIT,
+        caused_by=EventId("evt_" + "1" * 32),
+    )
+
+    registry.validate(draft.attributed_to("user"))
+    registry.validate(commit.attributed_to("user"))
+    assert draft.payload["commit"] == {"tool": "files.purge", "args": {"held": "/h"}}
+    assert commit.meta["commits"] is True
+    assert commit.meta["compensating"] is False

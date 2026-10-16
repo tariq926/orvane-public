@@ -8,6 +8,7 @@ authorizing tier 2 and 3 actions (AGENTS.md invariant 8).
 
 from __future__ import annotations
 
+import math
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,7 +17,7 @@ from typing import Final
 from pydantic import JsonValue
 
 from orvane.action.errors import ActionNotVerifiedError, NothingToUndoError, NotUndoableError
-from orvane.action.types import Rollback, ToolInvocation
+from orvane.action.types import Rollback, ToolInvocation, ToolOutcome
 from orvane.common.errors import OrvaneError
 from orvane.glassbox.errors import ConfirmationRequiredError
 from orvane.kernel.risk import Reversibility
@@ -44,6 +45,14 @@ class Acted:
 
     tool: str
     result: JsonValue
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    """A delayable action is waiting in the Outbox; it happens in `seconds` unless undone."""
+
+    tool: str
+    seconds: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +86,7 @@ class CannotUndo:
     reversibility: Reversibility | None
 
 
-UtteranceOutcome = Replied | Acted | NoMatch | Denied | Unconfirmed | CannotUndo
+UtteranceOutcome = Replied | Acted | Held | NoMatch | Denied | Unconfirmed | CannotUndo
 
 
 async def handle_utterance(
@@ -162,8 +171,17 @@ def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
             return {"kind": "reply", "text": text}
         case Acted(tool=tool, result=result):
             return {"kind": "action", "tool": tool, "result": result}
+        case Held(tool=tool, seconds=seconds):
+            return {"kind": "held", "tool": tool, "seconds": seconds}
         case NoMatch(reason=reason):
             return {"kind": "no_match", "reason": reason}
+        case Denied() | Unconfirmed() | CannotUndo():
+            return _not_done_body(outcome)
+
+
+def _not_done_body(outcome: Denied | Unconfirmed | CannotUndo) -> dict[str, JsonValue]:
+    """The body for a refusal, an unconfirmed action, or an undo that did not run."""
+    match outcome:
         case Denied(reason=reason):
             return {"kind": "denied", "reason": reason}
         case Unconfirmed(tool=tool, rollback=rollback):
@@ -183,6 +201,13 @@ async def _act(
         outcome = await services.gateway.execute(invocation, principal=principal)
     except OrvaneError as err:
         return refusal(err)
+    return acted(outcome, hold_s=services.gateway.hold_s)
+
+
+def acted(outcome: ToolOutcome, *, hold_s: float) -> Acted | Held:
+    """Report a verified action: done, or for a delayable one, held for `hold_s` seconds."""
+    if outcome.manifest.reversibility is Reversibility.DELAYABLE:
+        return Held(tool=outcome.manifest.id, seconds=math.ceil(hold_s))
     return Acted(tool=outcome.manifest.id, result=outcome.result)
 
 
@@ -211,14 +236,14 @@ async def _stream_plan(
             if isinstance(item, str):
                 yield item
                 continue
-            yield _outcome_from_plan(item, reason=reason)
+            yield _outcome_from_plan(item, reason=reason, hold_s=services.gateway.hold_s)
     except OrvaneError as err:
         yield refusal(err)
 
 
-def _outcome_from_plan(planned: PlannerResult, *, reason: str) -> UtteranceOutcome:
+def _outcome_from_plan(planned: PlannerResult, *, reason: str, hold_s: float) -> UtteranceOutcome:
     if planned.kind == "action" and planned.outcome is not None:
-        return Acted(tool=planned.outcome.manifest.id, result=planned.outcome.result)
+        return acted(planned.outcome, hold_s=hold_s)
     if planned.kind == "reply" and planned.text:
         return Replied(planned.text)
     return NoMatch(reason)

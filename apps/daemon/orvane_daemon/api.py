@@ -19,7 +19,7 @@ from orvane_daemon.auth import authorize
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.routes import Handler, dispatch
 from orvane_daemon.stack import new_session_id
-from orvane_daemon.utterance import handle_utterance, outcome_body, refusal
+from orvane_daemon.utterance import acted, handle_utterance, outcome_body, refusal
 
 PRINCIPAL: Final = "user:daemon-client"
 LEDGER_ACTOR: Final = "user"
@@ -108,10 +108,7 @@ class DaemonApi:
             outcome = await self.services.gateway.execute(invocation, principal=PRINCIPAL)
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
-        return Response.json(
-            200,
-            {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},
-        )
+        return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
 
     async def _tool(self, body: bytes) -> Response:
         try:
@@ -130,10 +127,7 @@ class DaemonApi:
             return Response.json(200, {"kind": "confirm", "tool": invocation.tool})
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
-        return Response.json(
-            200,
-            {"kind": "action", "tool": outcome.manifest.id, "result": outcome.result},
-        )
+        return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
 
     async def _forget(self, body: bytes) -> Response:
         session_raw = _parse_session(body)

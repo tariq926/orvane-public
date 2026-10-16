@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- U19 Outbox (Phase 3.3): delayable (R2) actions wait in the Outbox for `hold_s` (10 s), then
+  commit; "undo that" during the countdown cancels them exactly. Handlers return `ToolEffect`
+  (result, undo, commit); an R2 tool missing either is unverified. The Outbox is the undo
+  projection plus one countdown task per held action; a lock serializes undo and commit, a mode
+  change at commit time cancels, and the daemon cancels everything left held at start-up
+  (`ActionGateway.cancel_held`, the panic hook for 3.4). A committed action stays on the undo
+  stack as "can't be undone". First R2 tool: `files.delete` (tier 3) holds the path in
+  `$ORVANE_DATA/outbox` (`files.release` cancels, `files.purge` commits), never follows a final
+  symlink, and refuses the home folder and the Orvane data and config folders and their
+  ancestors. Replies: "That happens in 10 seconds. Say undo to stop it." `action.executed` gains
+  optional `commits` (meta) and `commit` (payload); older events validate unchanged. Spec
+  `docs/specs/u19-outbox.md`; ADR 0020.
+
 - U19 undo manager (Phase 3.2): the undo stack is now `UndoProjection`, a Ledger projection over
   every session (`orvane.glassbox.undo`), so undo survives restarts and new sessions and a forget
   removes what it forgot. Compensations name the action they reverse with `caused_by`. "Undo

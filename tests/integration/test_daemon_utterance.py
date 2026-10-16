@@ -11,19 +11,22 @@ from orvane.action.errors import (
     NotUndoableError,
     UndoError,
 )
-from orvane.action.types import Rollback
+from orvane.action.types import Rollback, ToolInvocation
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
-from orvane.kernel.risk import Reversibility
+from orvane.glassbox.modes import ModeDefinition
+from orvane.kernel.risk import Reversibility, RiskTier
 from orvane.voice.latency import Stage
 from orvane_daemon.utterance import (
     Acted,
     CannotUndo,
     Denied,
+    Held,
     NoMatch,
     Replied,
     Unconfirmed,
     UtteranceOutcome,
+    acted,
     handle_utterance,
     outcome_body,
     refusal,
@@ -182,3 +185,46 @@ def test_an_action_without_undo_is_reported_as_not_undoable() -> None:
 
 def test_a_malformed_undo_is_denied_by_error_type() -> None:
     assert refusal(UndoError("bad")) == Denied("UndoError")
+
+
+async def test_a_model_asking_to_delete_by_voice_never_deletes(open_daemon: OpenDaemon) -> None:
+    delete = ToolCall(name="files.delete", arguments={"path": "thesis.pdf"})
+    daemon = open_daemon(StreamChunk("", (delete,)))
+    daemon.services.gateway.mode = ModeDefinition(
+        allow_tiers=(
+            RiskTier.OBSERVE,
+            RiskTier.REVERSIBLE,
+            RiskTier.IMPACTFUL,
+            RiskTier.DESTRUCTIVE,
+        ),
+        confirm_tiers=(RiskTier.DESTRUCTIVE,),
+    )
+    (daemon.home / "thesis.pdf").write_bytes(b"years of work")
+
+    outcome = await handle_utterance(daemon.services, "delete my thesis", principal="user:voice")
+
+    assert outcome == Denied("ConfirmationRequiredError", needs_confirmation=True)
+    assert (daemon.home / "thesis.pdf").read_bytes() == b"years of work"
+
+
+async def test_a_held_action_is_reported_with_its_countdown(open_daemon: OpenDaemon) -> None:
+    daemon = open_daemon()
+    gateway = daemon.services.gateway
+    gateway.mode = ModeDefinition(
+        allow_tiers=(
+            RiskTier.OBSERVE,
+            RiskTier.REVERSIBLE,
+            RiskTier.IMPACTFUL,
+            RiskTier.DESTRUCTIVE,
+        ),
+    )
+    (daemon.home / "old.txt").write_text("x")
+    outcome = await gateway.execute(
+        ToolInvocation("files.delete", {"path": "old.txt"}), principal=PRINCIPAL
+    )
+
+    reported = acted(outcome, hold_s=gateway.hold_s)
+
+    assert reported == Held(tool="files.delete", seconds=10)
+    assert outcome_body(reported) == {"kind": "held", "tool": "files.delete", "seconds": 10}
+    await gateway.cancel_held()

@@ -93,5 +93,5 @@ def test_a_postcondition_without_a_tool_cannot_be_registered(tmp_path: Path) -> 
         ToolRegistry(
             manifests,
             {m.id: base.handler(m.id) for m in manifests},
-            {**postconditions, "files.delete": _Postcondition()},
+            {**postconditions, "files.shred": _Postcondition()},
         )

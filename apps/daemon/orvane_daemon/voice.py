@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, final
 
-from orvane.action.reporting import cannot_undo_message, unconfirmed_message
+from orvane.action.reporting import cannot_undo_message, held_message, unconfirmed_message
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
 from orvane.kernel.writer import EventWriter
@@ -30,6 +30,7 @@ from orvane_daemon.utterance import (
     Acted,
     CannotUndo,
     Denied,
+    Held,
     NoMatch,
     Replied,
     Unconfirmed,
@@ -94,7 +95,7 @@ async def stream_spoken(
             case Replied(text=text) if not spoken_from_model:
                 for sentence in split_sentences(text):
                     yield sentence
-            case Acted() | Denied() | NoMatch() | Replied() | Unconfirmed() | CannotUndo():
+            case Acted() | Held() | Denied() | NoMatch() | Replied() | Unconfirmed() | CannotUndo():
                 if not spoken_from_model:
                     for sentence in split_sentences(spoken_reply(item)):
                         yield sentence
@@ -107,6 +108,8 @@ def spoken_reply(outcome: UtteranceOutcome) -> str:
             return text
         case Acted():
             return SPOKEN_DONE
+        case Held(seconds=seconds):
+            return held_message(seconds)
         case NoMatch():
             return SPOKEN_NO_MATCH
         case Denied(needs_confirmation=needs_confirmation):

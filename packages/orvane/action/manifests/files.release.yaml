@@ -1,0 +1,5 @@
+id: files.release
+description: Internal cancel of a held delete; moves the held path back where it was.
+risk: 1
+reversibility: R0
+postcondition: the path is back as the same object and nothing of it is held

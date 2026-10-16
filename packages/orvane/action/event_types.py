@@ -46,7 +46,12 @@ ToolIdField = Annotated[
 
 
 class ActionExecutedMeta(BaseModel):
-    """Plaintext metadata for an executed action (structural only)."""
+    """Plaintext metadata for an executed action (structural only).
+
+    `compensating` and `commits` say why it ran (`RunRole`); both are false for a requested
+    action. `commits` was added for the Outbox (ADR 0020) and defaults to false, so events
+    written before it validate unchanged.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -54,20 +59,11 @@ class ActionExecutedMeta(BaseModel):
     risk: Annotated[RiskTier, BeforeValidator(_coerce_tier)]
     reversibility: Annotated[Reversibility, BeforeValidator(_coerce_reversibility)]
     compensating: bool = False
+    commits: bool = False
 
 
-class ActionExecutedPayload(BaseModel):
-    """Encrypted payload: what ran and what it returned."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
-
-    tool: ToolIdField
-    args: JsonValue
-    result: JsonValue
-
-
-class ActionUndoRecord(BaseModel):
-    """Encrypted compensating invocation stored on the event."""
+class InvocationRecord(BaseModel):
+    """An encrypted invocation stored on an event: an undo, or a held action's commit."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -76,8 +72,22 @@ class ActionUndoRecord(BaseModel):
 
     @classmethod
     def from_invocation(cls, tool: str, args: JsonValue) -> Self:
-        """Build the undo record for one tool invocation."""
+        """Build the record of one tool invocation."""
         return cls(tool=tool, args=args)
+
+
+class ActionExecutedPayload(BaseModel):
+    """Encrypted payload: what ran, what it returned, and for a held action its commit.
+
+    `commit` was added for the Outbox (ADR 0020); events written before it have none.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    tool: ToolIdField
+    args: JsonValue
+    result: JsonValue
+    commit: InvocationRecord | None = None
 
 
 class ActionUnverifiedMeta(BaseModel):

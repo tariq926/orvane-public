@@ -48,3 +48,8 @@ def cannot_undo_message(tool: str | None, reversibility: Reversibility | None) -
     if tool == "apps.open":
         return CANNOT_CLOSE_APPS
     return CANNOT_UNDO_YET
+
+
+def held_message(seconds: int) -> str:
+    """Return what to say when a delayable action waits in the Outbox for `seconds`."""
+    return f"That happens in {seconds} seconds. Say undo to stop it."

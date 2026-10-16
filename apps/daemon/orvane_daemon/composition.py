@@ -10,6 +10,7 @@ from orvane.action.adapters import (
     FreedesktopTrash,
     LocalFileStore,
     LocalFolderStore,
+    LocalHoldingArea,
     LocalNotesStore,
     ProcProcessProbe,
     PulseVolumeControl,
@@ -79,7 +80,8 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
     volume = PulseVolumeControl()
     apps = DesktopAppLauncher(deps.applications)
     notes = LocalNotesStore(deps.home / "Notes" / "orvane", trash=FreedesktopTrash(deps.trash))
-    builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home)
+    holding = LocalHoldingArea(deps.data_dir / "outbox", protected=(deps.data_dir, deps.config_dir))
+    builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home, holding)
     registry = build_registry(builtins, processes=ProcProcessProbe())
     runner = ActionRunner(registry)
     mode_name = "default"
