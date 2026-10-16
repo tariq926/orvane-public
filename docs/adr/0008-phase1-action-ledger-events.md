@@ -1,6 +1,6 @@
 # 0008: Phase 1 `action.executed` events
 
-**Status:** accepted  
+**Status:** accepted; the in-memory journal is superseded by ADR 0019  
 **Date:** 2026-10-15
 
 ## Context

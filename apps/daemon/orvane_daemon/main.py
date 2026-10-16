@@ -23,7 +23,7 @@ from orvane_daemon.api import DaemonApi
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import ServiceDeps, build_services
 from orvane_daemon.speech import open_speech_engines, serve_voice
-from orvane_daemon.stack import default_data_dir, new_session_id, open_ledger
+from orvane_daemon.stack import default_data_dir, home_trash_dir, new_session_id, open_ledger
 
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
@@ -39,6 +39,7 @@ class DaemonPaths:
     home: Path
     applications: Path
     data_dir: Path
+    trash: Path
 
 
 async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -> None:
@@ -54,8 +55,13 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         ledger=ledger,
         session=session,
         data_dir=paths.data_dir,
+        trash=paths.trash,
     )
     services, http = build_services(deps)
+    cancelled = await services.gateway.cancel_held()
+    if cancelled:
+        # Countdowns from the last run were never seen through: nothing irreversible happens.
+        _log.info("outbox.cancelled_on_start", actions=cancelled)
     api = DaemonApi(services, token)
     host = os.environ.get("ORVANE_DAEMON_HOST", DEFAULT_HOST)
     port = int(os.environ.get("ORVANE_DAEMON_PORT", str(DEFAULT_PORT)))
@@ -75,6 +81,7 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
     finally:
         voice.cancel()
         await asyncio.wait({voice})
+        await services.gateway.aclose()
         if http is not None:
             await http.aclose()
         bus.close()
@@ -99,6 +106,7 @@ def main() -> None:
                 home=Path.home(),
                 applications=Path("/usr/share/applications"),
                 data_dir=default_data_dir(),
+                trash=home_trash_dir(Path.home()),
             ),
             token=token,
             master_keys=KeyringMasterKeySource(keyring),

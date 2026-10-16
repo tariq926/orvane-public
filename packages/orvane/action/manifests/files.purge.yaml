@@ -1,0 +1,5 @@
+id: files.purge
+description: Internal commit of a held delete; deletes the held path for good.
+risk: 3
+reversibility: R3
+postcondition: nothing of the held path remains
