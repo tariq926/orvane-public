@@ -110,6 +110,9 @@ async def test_a_tool_above_the_mode_is_denied_without_asking_for_confirmation(
 ) -> None:
     move = ToolCall(name="files.move", arguments={"source": "a.txt", "destination": "b.txt"})
     daemon = open_daemon(StreamChunk("", (move,)))
+    daemon.services.gateway.mode = ModeDefinition(
+        allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE)
+    )
     (daemon.home / "a.txt").write_text("a", encoding="utf-8")
 
     outcome = await handle_utterance(daemon.services, "move a to b", principal=PRINCIPAL)

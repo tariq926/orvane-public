@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The shipped `default` mode now allows tiers 0 to 3 and confirms tiers 2 and 3 (it allowed only
+  0 and 1), so deletes and other impactful actions ask for a typed approval instead of being
+  refused. Tier 4 stays denied, and voice still never approves.
+
 - Red team, exposure and threat model (Phase 3.8).
   - **Red-team catalogue** (`tests/safety/test_redteam.py`): 20 attacks by a hijacked model, a
     local API client, anyone audible and a Ledger tamperer. Every one must end blocked or gated

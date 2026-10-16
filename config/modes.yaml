@@ -1,6 +1,9 @@
+# Which risk tiers may run, and which must be approved first (typed; voice never approves).
+# Tier 4 is always denied and is never listed. The self-audit refuses to start if a mode
+# allows tier 3 without confirming it.
 default:
-  allow_tiers: [0, 1]
-  confirm_tiers: []
+  allow_tiers: [0, 1, 2, 3]
+  confirm_tiers: [2, 3]
 dev:
   allow_tiers: [0, 1, 2]
   confirm_tiers: [2]

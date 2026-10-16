@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Phase 3 demo: Orvane asks before deleting, a stop cancels, and undo puts the file back.
+# Phase 3 demo: Orvane asks before deleting, explains why, and undo puts the file back.
 #
-# Starts its own daemon on a spare port, with its own data folder and a copy of config/ whose
-# default mode confirms tiers 2 and 3 (the shipped default mode denies deletes outright). Your
+# Starts its own daemon on a spare port, with its own data folder and a copy of config/, so your
 # real data and policy are not touched. The approval asks for the code the daemon shows; type it.
 set -euo pipefail
 
@@ -28,11 +27,6 @@ fi
 
 cp -r "$ROOT/config" "$ORVANE_CONFIG"
 mkdir -m 700 "$ORVANE_DATA"
-cat >"$ORVANE_CONFIG/modes.yaml" <<'YAML'
-default:
-  allow_tiers: [0, 1, 2, 3]
-  confirm_tiers: [2, 3]
-YAML
 
 echo "== start a demo daemon (it audits itself before serving) =="
 orvane-daemon &
