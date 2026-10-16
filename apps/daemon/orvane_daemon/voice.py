@@ -24,6 +24,7 @@ from orvane.action.reporting import (
 )
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
+from orvane.glassbox.approvals import Factor
 from orvane.glassbox.safety import StopSource
 from orvane.kernel.writer import EventWriter
 from orvane.voice.errors import TransportError, VoiceUnavailableError
@@ -39,8 +40,10 @@ from orvane_daemon.utterance import (
     VOICE_PRINCIPAL,
     Acted,
     CannotUndo,
+    Declined,
     Denied,
     Held,
+    NeedsApproval,
     NoMatch,
     Replied,
     Stopped,
@@ -57,8 +60,22 @@ SPOKEN_NEEDS_CONFIRMATION: Final = (
     "That needs your confirmation, and I can't take it by voice. Please confirm it on screen."
 )
 SPOKEN_DENIED: Final = "Sorry, I can't do that."
+SPOKEN_ASK_YES: Final = "To approve, type orvane approve, or say no."
+SPOKEN_ASK_CODE: Final = "To approve, type orvane approve and the code on the Orvane screen."
+SPOKEN_DECLINED: Final = "Okay, I won't."
 _SPOKEN_REFUSALS: Final = MappingProxyType(
-    {"SafeModeError": SAFE_MODE_REFUSAL, "StoppedError": STOPPED}
+    {
+        "SafeModeError": SAFE_MODE_REFUSAL,
+        "StoppedError": STOPPED,
+        "SecondFactorRequiredError": (
+            "That needs the code on the Orvane screen. Type orvane approve to give it."
+        ),
+        "NoSuchApprovalError": "There's nothing waiting for a yes.",
+        "TypedApprovalRequiredError": (
+            "I can't take a yes by voice. Type orvane approve to approve it."
+        ),
+        "ApprovalExpiredError": "That waited too long, so I didn't do it. Please ask again.",
+    }
 )
 """Refusals named by their error type that are worth explaining; the rest are just refused."""
 
@@ -113,6 +130,8 @@ async def stream_spoken(
                 Acted()
                 | Held()
                 | Stopped()
+                | NeedsApproval()
+                | Declined()
                 | Denied()
                 | NoMatch()
                 | Replied()
@@ -137,6 +156,8 @@ def spoken_reply(outcome: UtteranceOutcome) -> str:
             return _refused(reason, needs_confirmation=needs_confirmation)
         case Unconfirmed() | CannotUndo():
             return _not_done(outcome)
+        case NeedsApproval() | Declined():
+            return _approval(outcome)
 
 
 def _done(outcome: Acted | Held | Stopped) -> str:
@@ -155,6 +176,15 @@ def _refused(reason: str, *, needs_confirmation: bool) -> str:
     if needs_confirmation:
         return SPOKEN_NEEDS_CONFIRMATION
     return _SPOKEN_REFUSALS.get(reason, SPOKEN_DENIED)
+
+
+def _approval(outcome: NeedsApproval | Declined) -> str:
+    """The words for a preview waiting for a yes, or one refused."""
+    if isinstance(outcome, Declined):
+        return SPOKEN_DECLINED
+    card = outcome.card
+    ask = SPOKEN_ASK_YES if card.factor is Factor.ASK else SPOKEN_ASK_CODE
+    return f"{card.summary}. {card.consequence} {ask}"
 
 
 def _not_done(outcome: Unconfirmed | CannotUndo) -> str:

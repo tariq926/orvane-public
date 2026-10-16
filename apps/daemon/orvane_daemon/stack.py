@@ -9,6 +9,7 @@ from typing import Final
 
 from orvane.action.ledger import ACTION_EVENT_SPECS
 from orvane.common.clock import SystemClock
+from orvane.glassbox.approvals import APPROVAL_EVENT_SPECS
 from orvane.glassbox.safety import SAFETY_EVENT_SPECS
 from orvane.kernel.events import SessionId
 from orvane.kernel.keychain import MasterKeySource
@@ -46,7 +47,9 @@ def open_ledger(*, data_dir: Path, master_keys: MasterKeySource) -> Ledger:
         master_keys: The OS keychain in the daemon; an in-memory key in tests, so they never
             write to the real keychain.
     """
-    registry = EventRegistry((*ACTION_EVENT_SPECS, *SAFETY_EVENT_SPECS, *VOICE_EVENT_SPECS))
+    registry = EventRegistry(
+        (*ACTION_EVENT_SPECS, *SAFETY_EVENT_SPECS, *APPROVAL_EVENT_SPECS, *VOICE_EVENT_SPECS)
+    )
     return Ledger(
         data_dir / "ledger.db",
         master_keys=master_keys,

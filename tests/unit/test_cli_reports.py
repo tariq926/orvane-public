@@ -7,8 +7,10 @@ import pytest
 from orvane.action.reporting import NOTHING_TO_UNDO, UNCONFIRMED_MESSAGES
 from orvane.action.types import Rollback
 from orvane_cli.main import (
+    _card_text,
     _print_stopped,
     _print_undo_list,
+    _report,
     _report_cannot_undo,
     _report_held,
     _report_unconfirmed,
@@ -118,3 +120,50 @@ def test_a_stop_is_reported_in_the_words_voice_uses(
     _print_stopped(data)
 
     assert capsys.readouterr().out.startswith(said)
+
+
+CARD = {
+    "approval": "apr_1",
+    "summary": "Move ~/a.txt to ~/b.txt",
+    "consequence": "You can undo this.",
+    "factor": "ask",
+}
+
+
+def test_an_approval_card_reads_as_a_sentence() -> None:
+    assert _card_text(CARD) == "apr_1  Move ~/a.txt to ~/b.txt. You can undo this. (needs a yes)"
+    assert "code on the Orvane screen" in _card_text({**CARD, "factor": "code"})
+
+
+@pytest.mark.parametrize(
+    ("data", "said"),
+    [
+        ({"kind": "declined"}, "Declined; it will not run."),
+        ({"kind": "action"}, "Done."),
+        ({"kind": "held", "seconds": 10}, "That happens in 10 seconds."),
+    ],
+)
+def test_a_decided_approval_is_reported(
+    data: dict[str, object], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _report(data)
+
+    assert capsys.readouterr().out.startswith(said)
+
+
+@pytest.mark.parametrize(
+    ("reason", "said"),
+    [
+        ("WrongCodeError", "That code does not match."),
+        ("NoSuchApprovalError", "That approval is no longer waiting"),
+        ("Unheard", "Not done: Unheard."),
+    ],
+)
+def test_a_refused_approval_says_why_and_exits_nonzero(
+    reason: str, said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        _report({"kind": "denied", "reason": reason})
+
+    assert exited.value.code == 1
+    assert capsys.readouterr().err.startswith(said)

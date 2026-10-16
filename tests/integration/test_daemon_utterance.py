@@ -17,6 +17,7 @@ from orvane.action.errors import (
 from orvane.action.types import Rollback, ToolInvocation
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
+from orvane.glassbox.approvals import Approver, Factor
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.safety import StopSource
 from orvane.kernel.risk import Reversibility, RiskTier
@@ -24,8 +25,10 @@ from orvane.voice.latency import Stage
 from orvane_daemon.utterance import (
     Acted,
     CannotUndo,
+    Declined,
     Denied,
     Held,
+    NeedsApproval,
     NoMatch,
     Replied,
     Stopped,
@@ -122,7 +125,9 @@ async def test_a_tool_needing_confirmation_says_so(open_daemon: OpenDaemon) -> N
 
     outcome = await handle_utterance(daemon.services, "move a to b", principal=PRINCIPAL)
 
-    assert outcome == Denied("ConfirmationRequiredError", needs_confirmation=True)
+    assert isinstance(outcome, NeedsApproval)
+    assert outcome.card.tool == "files.move"
+    assert outcome.card.summary == "Move ~/a.txt to ~/b.txt"
     assert (daemon.home / "a.txt").is_file()
 
 
@@ -208,7 +213,8 @@ async def test_a_model_asking_to_delete_by_voice_never_deletes(open_daemon: Open
 
     outcome = await handle_utterance(daemon.services, "delete my thesis", principal="user:voice")
 
-    assert outcome == Denied("ConfirmationRequiredError", needs_confirmation=True)
+    assert isinstance(outcome, NeedsApproval)
+    assert outcome.card.factor is Factor.CODE
     assert (daemon.home / "thesis.pdf").read_bytes() == b"years of work"
 
 
@@ -297,3 +303,64 @@ async def test_a_tool_call_that_arrives_after_a_stop_is_refused(open_daemon: Ope
 
     assert await request == Denied("StoppedError")
     assert not (daemon.home / "Plans").exists()
+
+
+# Approvals: voice can ask and decline, but only typing approves
+
+DEV_LIKE = ModeDefinition(
+    allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL, RiskTier.DESTRUCTIVE),
+    confirm_tiers=(RiskTier.IMPACTFUL, RiskTier.DESTRUCTIVE),
+)
+
+
+async def test_a_spoken_move_is_previewed_and_runs_only_when_approved_by_typing(
+    open_daemon: OpenDaemon,
+) -> None:
+    move = ToolCall(name="files.move", arguments={"source": "a.txt", "destination": "b.txt"})
+    daemon = open_daemon(StreamChunk("", (move,)))
+    daemon.services.gateway.mode = DEV_LIKE
+    (daemon.home / "a.txt").write_text("a")
+
+    asked = await handle_utterance(daemon.services, "move a to b", principal="user:voice")
+    assert isinstance(asked, NeedsApproval)
+    assert asked.card.summary == "Move ~/a.txt to ~/b.txt"
+    assert (daemon.home / "a.txt").exists()
+
+    spoken_yes = await handle_utterance(daemon.services, "yes", principal="user:voice")
+    assert spoken_yes == Denied("TypedApprovalRequiredError")
+    assert (daemon.home / "a.txt").exists()
+
+    await daemon.services.gateway.approve(
+        asked.card.approval, approver=Approver.TYPED, principal="user:local"
+    )
+
+    assert (daemon.home / "b.txt").read_text() == "a"
+
+
+async def test_a_spoken_yes_never_grants_a_destructive_action(open_daemon: OpenDaemon) -> None:
+    delete = ToolCall(name="files.delete", arguments={"path": "thesis.pdf"})
+    daemon = open_daemon(StreamChunk("", (delete,)))
+    daemon.services.gateway.mode = DEV_LIKE
+    (daemon.home / "thesis.pdf").write_bytes(b"work")
+
+    asked = await handle_utterance(daemon.services, "delete my thesis", principal="user:voice")
+    refused = await handle_utterance(daemon.services, "yes", principal="user:voice")
+
+    assert isinstance(asked, NeedsApproval)
+    assert refused == Denied("TypedApprovalRequiredError")
+    assert (daemon.home / "thesis.pdf").read_bytes() == b"work"
+
+
+async def test_no_declines_and_yes_with_nothing_waiting_says_so(open_daemon: OpenDaemon) -> None:
+    move = ToolCall(name="files.move", arguments={"source": "a.txt", "destination": "b.txt"})
+    daemon = open_daemon(StreamChunk("", (move,)))
+    daemon.services.gateway.mode = DEV_LIKE
+    (daemon.home / "a.txt").write_text("a")
+    await handle_utterance(daemon.services, "move a to b", principal="user:voice")
+
+    declined = await handle_utterance(daemon.services, "no", principal="user:voice")
+    nothing = await handle_utterance(daemon.services, "yes", principal="user:voice")
+
+    assert declined == Declined()
+    assert nothing == Denied("NoSuchApprovalError")
+    assert (daemon.home / "a.txt").exists()

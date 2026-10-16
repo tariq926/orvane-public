@@ -12,7 +12,7 @@ from pydantic import JsonValue
 from orvane.action.types import UNDO_TOOL, Args, ToolInvocation
 from orvane.common.errors import OrvaneError
 from orvane.common.loopback import Request, Response
-from orvane.glassbox.errors import ConfirmationRequiredError
+from orvane.glassbox.approvals import Approver
 from orvane.glassbox.safety import StopSource
 from orvane.kernel.events import SessionId, SubjectId
 from orvane.kernel.replay import ReplayTape
@@ -20,7 +20,15 @@ from orvane_daemon.auth import authorize
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.routes import Handler, dispatch
 from orvane_daemon.stack import new_session_id
-from orvane_daemon.utterance import Stopped, acted, handle_utterance, outcome_body, refusal
+from orvane_daemon.utterance import (
+    Declined,
+    Stopped,
+    acted,
+    card_body,
+    handle_utterance,
+    outcome_body,
+    refusal,
+)
 
 PRINCIPAL: Final = "user:daemon-client"
 LEDGER_ACTOR: Final = "user"
@@ -48,6 +56,9 @@ class DaemonApi:
                     ("POST", "/v1/stop"): self._stop_route,
                     ("POST", "/v1/panic"): self._panic_route,
                     ("POST", "/v1/resume"): self._resume_route,
+                    ("GET", "/v1/approvals"): self._approvals_route,
+                    ("POST", "/v1/approve"): self._approve_route,
+                    ("POST", "/v1/decline"): self._decline_route,
                     ("POST", "/v1/tool"): self._tool_route,
                     ("POST", "/v1/forget"): self._forget_route,
                     ("POST", "/v1/replay"): self._replay_route,
@@ -130,23 +141,43 @@ class DaemonApi:
         return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
 
     async def _tool(self, body: bytes) -> Response:
-        try:
-            payload = json.loads(body.decode())
-            invocation = ToolInvocation(
-                payload["tool"],
-                payload.get("args", {}),
-                confirmed=bool(payload.get("confirmed", False)),
-            )
-        except (json.JSONDecodeError, KeyError, TypeError):
+        invocation = _parse_tool(body)
+        if invocation is None:
             return Response.json(400, {"error": "bad request"})
         self._sync_gateway_session()
+        return await self._gateway_action(invocation)
+
+    async def _approvals_route(self, _request: Request) -> Response:
+        cards: list[JsonValue] = [card_body(c) for c in self.services.gateway.approvals.cards()]
+        return Response.json(200, {"kind": "approvals", "approvals": cards})
+
+    async def _approve_route(self, request: Request) -> Response:
+        """Grant an approval by id, with the code from the daemon terminal for tier 3.
+
+        The body may hold nothing else: the action that runs is the one that was previewed.
+        """
+        parsed = _parse_grant(request.body, allow_code=True)
+        if parsed is None:
+            return Response.json(400, {"error": "bad request"})
+        approval, code = parsed
+        self._sync_gateway_session()
         try:
-            outcome = await self.services.gateway.execute(invocation, principal=PRINCIPAL)
-        except ConfirmationRequiredError:
-            return Response.json(200, {"kind": "confirm", "tool": invocation.tool})
+            outcome = await self.services.gateway.approve(
+                approval, approver=Approver.TYPED, principal=PRINCIPAL, code=code
+            )
         except OrvaneError as err:
             return Response.json(200, outcome_body(refusal(err)))
         return Response.json(200, outcome_body(acted(outcome, hold_s=self.services.gateway.hold_s)))
+
+    async def _decline_route(self, request: Request) -> Response:
+        parsed = _parse_grant(request.body, allow_code=False)
+        if parsed is None:
+            return Response.json(400, {"error": "bad request"})
+        try:
+            await self.services.gateway.decline(parsed[0])
+        except OrvaneError as err:
+            return Response.json(200, outcome_body(refusal(err)))
+        return Response.json(200, outcome_body(Declined()))
 
     async def _forget(self, body: bytes) -> Response:
         session_raw = _parse_session(body)
@@ -243,3 +274,37 @@ def _parse_undo_args(body: bytes) -> Args | None:
     if action is None:
         return {}
     return {"action": action} if isinstance(action, str) else None
+
+
+_TOOL_KEYS: Final = frozenset({"tool", "args"})
+"""What a tool request may hold. `confirmed` is not among them: confirming is granting an
+approval (ADR 0022), so no client can skip it by saying so."""
+
+
+def _parse_tool(body: bytes) -> ToolInvocation | None:
+    """Return the requested invocation, or None for a body that is not exactly a tool request."""
+    try:
+        payload = json.loads(body.decode())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict) or set(payload) - _TOOL_KEYS:
+        return None
+    tool, args = payload.get("tool"), payload.get("args", {})
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return None
+    return ToolInvocation(tool, args)
+
+
+def _parse_grant(body: bytes, *, allow_code: bool) -> tuple[str, str | None] | None:
+    """Return the approval id and code of a grant or decline; None for any other body."""
+    try:
+        payload = json.loads(body.decode())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    allowed = {"approval", "code"} if allow_code else {"approval"}
+    if not isinstance(payload, dict) or set(payload) - allowed:
+        return None
+    approval, code = payload.get("approval"), payload.get("code")
+    if not isinstance(approval, str) or not (code is None or isinstance(code, str)):
+        return None
+    return approval, code

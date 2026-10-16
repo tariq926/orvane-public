@@ -16,6 +16,15 @@ phrases:
   panic:
     - "panic now"
     - "emergency stop now"
+  confirm:
+    - "yes [please]"
+    - "confirm [it|that]"
+    - "go ahead"
+    - "do it"
+  decline:
+    - "no [thanks|thank you]"
+    - "do not [do it]"
+    - "leave it"
   undo:
     - "undo [that|it|the last thing|the last action]"
     - "take that back"

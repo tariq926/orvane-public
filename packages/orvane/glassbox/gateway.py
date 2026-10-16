@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final, final
 
 from pydantic import JsonValue
@@ -26,10 +27,13 @@ from orvane.action.errors import (
     UndoError,
 )
 from orvane.action.ledger import action_executed_draft, action_unverified_draft
+from orvane.action.manifest import ToolManifest
+from orvane.action.previews import preview
 from orvane.action.registry import ToolRegistry
 from orvane.action.runner import ActionRunner
 from orvane.action.types import (
     UNDO_TOOL,
+    Args,
     Rollback,
     RunReport,
     RunRole,
@@ -40,7 +44,20 @@ from orvane.action.types import (
 )
 from orvane.common.errors import OrvaneError
 from orvane.common.log import get_logger
-from orvane.glassbox.errors import GlassBoxError, PolicyDeniedError
+from orvane.glassbox.approvals import (
+    ApprovalBook,
+    ApprovalCard,
+    Approver,
+    Decision,
+    approval_draft,
+)
+from orvane.glassbox.errors import (
+    ApprovalExpiredError,
+    ConfirmationRequiredError,
+    GlassBoxError,
+    PolicyDeniedError,
+    WrongCodeError,
+)
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyDecision, PolicyEngine
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
@@ -80,6 +97,9 @@ class ActionGateway:
     session: SessionId
     history: UndoHistory
     brake: Brake
+    approvals: ApprovalBook
+    home: Path
+    """Paths in previews are shown relative to it."""
     hold_s: float = DEFAULT_HOLD_S
     sleep: Sleep = asyncio.sleep
     _settle: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
@@ -124,8 +144,90 @@ class ActionGateway:
         if invocation.tool not in PUBLIC_TOOLS:
             raise PolicyDeniedError("this tool cannot be invoked directly")
         manifest = self.registry.manifest(invocation.tool)
-        self.policy.require_allow(manifest, self.mode, confirmed=invocation.confirmed)
+        await self._allow_or_ask(
+            manifest,
+            invocation,
+            args=invocation.args,
+            principal=principal,
+            confirmed=invocation.confirmed,
+        )
         return await self._run_allowed(invocation, principal=principal)
+
+    async def approve(
+        self, approval: str, *, approver: Approver, principal: str, code: str | None = None
+    ) -> ToolOutcome:
+        """Grant `approval` and run exactly the previewed action, re-checking brake and policy.
+
+        Raises:
+            NoSuchApprovalError: It is not open for this approver.
+            ApprovalExpiredError: It was not granted in time.
+            SecondFactorRequiredError: It needs the code shown on the Orvane screen, typed.
+            WrongCodeError: The code is wrong.
+            StoppedError, SafeModeError, PolicyDeniedError: As for `execute`, checked again now.
+        """
+        card = self.approvals.peek(approval)
+        try:
+            granted = self.approvals.take(approval, approver=approver, code=code)
+        except ApprovalExpiredError:
+            if card is not None:
+                await self._record_decision(card, Decision.EXPIRED)
+            raise
+        except WrongCodeError as err:
+            if card is not None and err.attempts_left == 0:
+                await self._record_decision(card, Decision.WRONG_CODE)
+            raise
+        await self._record_decision(granted.card, Decision.APPROVED)
+        return await self.execute(granted.invocation, principal=principal)
+
+    async def decline(self, approval: str) -> ApprovalCard:
+        """Close `approval` without running it.
+
+        Raises:
+            NoSuchApprovalError: It is not open.
+        """
+        card = self.approvals.decline(approval)
+        await self._record_decision(card, Decision.DECLINED)
+        return card
+
+    async def void_approvals(self) -> int:
+        """Close every open approval, as a stop does; return how many there were."""
+        voided = self.approvals.void_all()
+        for card in voided:
+            await self._record_decision(card, Decision.VOIDED)
+        return len(voided)
+
+    async def _allow_or_ask(
+        self,
+        manifest: ToolManifest,
+        invocation: ToolInvocation,
+        *,
+        args: Args,
+        principal: str,
+        confirmed: bool,
+    ) -> None:
+        """Let an allowed action through, refuse a denied one, and preview one that needs a yes.
+
+        `manifest` and `args` are what runs (for an undo, its compensation); `invocation` is what
+        granting the approval re-submits.
+
+        Raises:
+            PolicyDeniedError: The mode does not allow it.
+            ConfirmationRequiredError: It needs confirmation; the error carries the card.
+        """
+        decision = self.policy.evaluate(manifest, self.mode, confirmed=confirmed)
+        if decision is PolicyDecision.DENY:
+            raise PolicyDeniedError("the policy engine denied this action")
+        if decision is PolicyDecision.ALLOW:
+            return
+        shown = preview(manifest, args, home=self.home, hold_s=self.hold_s)
+        card = self.approvals.open(
+            invocation, manifest=manifest, principal=principal, preview=shown
+        )
+        await self.writer.append(approval_draft(card, session=self.session))
+        raise ConfirmationRequiredError("this action needs confirmation", card=card)
+
+    async def _record_decision(self, card: ApprovalCard, outcome: Decision) -> None:
+        await self.writer.append(approval_draft(card, session=self.session, outcome=outcome))
 
     async def commit_held(self, action: EventId) -> None:
         """Finish the held action `action` now, unless it was undone or already finished.
@@ -194,9 +296,11 @@ class ActionGateway:
             if entry.undo is None:
                 raise NotUndoableError(entry.tool, entry.reversibility)
             manifest = self.registry.manifest(entry.undo.tool)
-            self.policy.require_allow(
+            await self._allow_or_ask(
                 manifest,
-                self.mode,
+                ToolInvocation(UNDO_TOOL, {UNDO_ACTION_ARG: entry.action}),
+                args=entry.undo.args,
+                principal=principal,
                 confirmed=invocation.confirmed or manifest.risk < SELF_CONFIRMING_UNDO_BELOW,
             )
             outcome = await self._run_allowed(entry.undo, principal=principal, reverses=entry)

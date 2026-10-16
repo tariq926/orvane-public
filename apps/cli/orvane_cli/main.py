@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -118,6 +119,11 @@ def cmd_chat(args: argparse.Namespace) -> None:
         _report_held(data)
     elif kind == "stopped":
         _print_stopped(data)
+    elif kind == "approval":
+        print(_card_text(data))
+        print("Approve with: orvane approve", data.get("approval"))
+    elif kind == "declined":
+        print("Declined; it will not run.")
     else:
         print(json.dumps(data, allow_nan=False))
 
@@ -176,6 +182,84 @@ def _report_cannot_undo(data: dict[str, object]) -> NoReturn:
     message = cannot_undo_message(tool if isinstance(tool, str) else None, reversibility)
     print(message, file=sys.stderr)
     raise SystemExit(1)
+
+
+def cmd_approvals(_: argparse.Namespace) -> None:
+    """List the actions waiting for approval, newest first."""
+    cards = _approval_cards()
+    if not cards:
+        print("Nothing is waiting for approval.")
+        return
+    for card in cards:
+        print(_card_text(card))
+
+
+def cmd_approve(args: argparse.Namespace) -> None:
+    """Grant an approval; for a tier 3 action, give the code shown on the Orvane screen."""
+    card = _chosen_card(args.approval)
+    code = args.code
+    if card.get("factor") == "code" and code is None:
+        code = getpass.getpass("Code shown on the Orvane screen: ").strip()
+    payload: dict[str, object] = {"approval": card["approval"]}
+    if code is not None:
+        payload["code"] = code
+    _report(_post("/v1/approve", payload))
+
+
+def cmd_decline(args: argparse.Namespace) -> None:
+    """Refuse an approval; its action will not run."""
+    card = _chosen_card(args.approval)
+    _report(_post("/v1/decline", {"approval": card["approval"]}))
+
+
+def _approval_cards() -> list[dict[str, object]]:
+    cards = _request_json("GET", "/v1/approvals").get("approvals")
+    return [card for card in cards if isinstance(card, dict)] if isinstance(cards, list) else []
+
+
+def _chosen_card(approval: str | None) -> dict[str, object]:
+    """The approval named, or the newest one; exit if there is none."""
+    cards = _approval_cards()
+    chosen = next((c for c in cards if c.get("approval") == approval), None) if approval else None
+    if approval is None and cards:
+        chosen = cards[0]
+    if chosen is None:
+        print("Nothing is waiting for approval.", file=sys.stderr)
+        raise SystemExit(1)
+    return chosen
+
+
+def _card_text(card: dict[str, object]) -> str:
+    how = "needs the code on the Orvane screen" if card.get("factor") == "code" else "needs a yes"
+    return f"{card.get('approval')}  {card.get('summary')}. {card.get('consequence')} ({how})"
+
+
+def _report(data: dict[str, object]) -> None:
+    """Print what happened to an approval in plain words, exiting nonzero if nothing ran."""
+    kind = data.get("kind")
+    if kind == "declined":
+        print("Declined; it will not run.")
+        return
+    if kind == "held":
+        _report_held(data)
+        return
+    if kind == "action":
+        print("Done.")
+        return
+    reason = data.get("reason")
+    print(_REFUSALS.get(str(reason), f"Not done: {reason}."), file=sys.stderr)
+    raise SystemExit(1)
+
+
+_REFUSALS: Final = {
+    "WrongCodeError": "That code does not match.",
+    "SecondFactorRequiredError": "This needs the code shown on the Orvane screen.",
+    "NoSuchApprovalError": "That approval is no longer waiting (used, declined or stopped).",
+    "ApprovalExpiredError": "That approval expired; ask for the action again.",
+    "SafeModeError": "Safe mode is on. Type orvane resume to continue.",
+    "StoppedError": "A stop came first, so it did not run.",
+    "PolicyDeniedError": "The current mode does not allow it.",
+}
 
 
 def cmd_stop(_: argparse.Namespace) -> None:
@@ -324,6 +408,16 @@ def main() -> NoReturn:
     sub.add_parser("stop", help="Stop everything and cancel the Outbox").set_defaults(func=cmd_stop)
     sub.add_parser("panic", help="Stop everything and enter safe mode").set_defaults(func=cmd_panic)
     sub.add_parser("resume", help="Leave safe mode").set_defaults(func=cmd_resume)
+    sub.add_parser("approvals", help="List actions waiting for approval").set_defaults(
+        func=cmd_approvals
+    )
+    approve = sub.add_parser("approve", help="Approve a waiting action (newest by default)")
+    approve.add_argument("approval", nargs="?", help="Approval id from `orvane approvals`")
+    approve.add_argument("--code", help="The code shown on the Orvane screen (else prompted)")
+    approve.set_defaults(func=cmd_approve)
+    decline = sub.add_parser("decline", help="Decline a waiting action (newest by default)")
+    decline.add_argument("approval", nargs="?", help="Approval id from `orvane approvals`")
+    decline.set_defaults(func=cmd_decline)
     sub.add_parser("health", help="Check daemon health").set_defaults(func=cmd_health)
     verify = sub.add_parser("ledger", help="Ledger maintenance")
     verify_sub = verify.add_subparsers(dest="ledger_cmd", required=True)

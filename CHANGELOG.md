@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Previews and second-factor approvals (Phase 3.5, catalog 9): an action that needs confirmation
+  now gets a preview card ("Move ~/a.txt to ~/b.txt. You can undo this.") and a two-minute,
+  single-use approval for exactly that invocation. Tier 2 is approved by typing (`orvane approve`);
+  tier 3 also needs a 6-digit code shown only on the daemon terminal, never returned, logged,
+  recorded or spoken, with three attempts. Voice never approves (it can decline). Stop and panic
+  void approvals; policy and the brake are checked again at grant time; `approval.requested` and
+  `approval.decided` are recorded. Previews strip control characters. **Breaking:** `POST
+  /v1/tool` no longer accepts `"confirmed": true`, which let any client skip confirmation. New:
+  `GET /v1/approvals`, `POST /v1/approve`, `POST /v1/decline`; `orvane approvals|approve|decline`.
+  Spec `docs/specs/u08-approvals.md`; ADR 0022.
+
 - Kill switch and panic phrase (Phase 3.4, catalog 59): "stop" and "cancel", the stop key and
   `orvane stop` refuse every action asked for before them (a `Brake` stop epoch), cancel
   everything in the Outbox, revoke capability tokens and silence speech; "panic" or "emergency

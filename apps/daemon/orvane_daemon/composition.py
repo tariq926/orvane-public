@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from orvane.action.adapters import (
@@ -22,6 +23,7 @@ from orvane.action.runner import ActionRunner
 from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaHttpClient
 from orvane.common.log import get_logger
+from orvane.glassbox.approvals import ApprovalBook, CodeDisplay
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModesConfig
 from orvane.glassbox.policy import PolicyEngine
@@ -35,6 +37,7 @@ from orvane.kernel.writer import EventWriter
 from orvane.reflex.matcher import Reflex
 from orvane.reflex.packs import bundled_packs
 from orvane.voice.macros import MacroConfigError, VoiceMacro, load_voice_macros
+from orvane_daemon.approval_display import TerminalCodeDisplay
 from orvane_daemon.cognition_wiring import build_model_client
 
 _log = get_logger(__name__)
@@ -53,6 +56,8 @@ class ServiceDeps:
     data_dir: Path
     trash: Path
     model_client: ModelClient | None = None
+    code_display: CodeDisplay = field(default_factory=lambda: TerminalCodeDisplay(sys.stdout))
+    """Where tier 3 approval codes are shown: the daemon's terminal, and nowhere else."""
 
 
 @dataclass(slots=True)
@@ -97,6 +102,8 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         session=deps.session,
         history=UndoHistory(deps.ledger),
         brake=Brake(deps.ledger),
+        approvals=ApprovalBook(deps.code_display),
+        home=deps.home,
     )
     kill_switch = KillSwitch(
         gateway, writer=EventWriter(deps.bus, actor="user"), session=lambda: gateway.session

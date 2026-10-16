@@ -19,7 +19,8 @@ from pydantic import JsonValue
 from orvane.action.errors import ActionNotVerifiedError, NothingToUndoError, NotUndoableError
 from orvane.action.types import Rollback, ToolInvocation, ToolOutcome
 from orvane.common.errors import OrvaneError
-from orvane.glassbox.errors import ConfirmationRequiredError
+from orvane.glassbox.approvals import ApprovalCard, Approver
+from orvane.glassbox.errors import ConfirmationRequiredError, NoSuchApprovalError
 from orvane.glassbox.safety import StopSource
 from orvane.kernel.risk import Reversibility
 from orvane.reflex.catalog import CONTROL_KINDS, Intent, IntentKind
@@ -33,6 +34,8 @@ from orvane_daemon.planner import PlannerDeps, PlannerResult, stream_plan_uttera
 
 TIME_REPLY_FORMAT: Final = "It is %H:%M on %A, %B %d, %Y."
 VOICE_PRINCIPAL: Final = "user:voice"
+_FIRST: Final = CONTROL_KINDS | {IntentKind.CONFIRM, IntentKind.DECLINE}
+"""Intents handled before macros and the planner: the kill switch, and yes or no."""
 """Who a spoken utterance comes from; its control phrases are recorded as spoken."""
 
 
@@ -68,6 +71,18 @@ class Stopped:
 
 
 @dataclass(frozen=True, slots=True)
+class NeedsApproval:
+    """The action is previewed and waits for a grant: a yes, or the code shown on screen."""
+
+    card: ApprovalCard
+
+
+@dataclass(frozen=True, slots=True)
+class Declined:
+    """The action waiting for a yes was refused, and will not run."""
+
+
+@dataclass(frozen=True, slots=True)
 class NoMatch:
     """Nothing understood the utterance; `reason` is a fixed code, never the text."""
 
@@ -98,7 +113,18 @@ class CannotUndo:
     reversibility: Reversibility | None
 
 
-UtteranceOutcome = Replied | Acted | Held | Stopped | NoMatch | Denied | Unconfirmed | CannotUndo
+UtteranceOutcome = (
+    Replied
+    | Acted
+    | Held
+    | Stopped
+    | NeedsApproval
+    | Declined
+    | NoMatch
+    | Denied
+    | Unconfirmed
+    | CannotUndo
+)
 
 
 async def handle_utterance(
@@ -151,9 +177,9 @@ async def stream_utterance(
     if since is None:
         since = services.gateway.brake.epoch
     match = services.reflex.match(text)
-    if isinstance(match, ReflexMatch) and match.intent.kind in CONTROL_KINDS:
+    if isinstance(match, ReflexMatch) and match.intent.kind in _FIRST:
         _mark(marker, Stage.ROUTED)
-        yield await _control(services, match.intent, principal)
+        yield await _first(services, match.intent, principal)
         return
     macro = match_macro(text, services.macros)
     if macro is not None:
@@ -200,12 +226,23 @@ def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
             return {"kind": "action", "tool": tool, "result": result}
         case Held(tool=tool, seconds=seconds):
             return {"kind": "held", "tool": tool, "seconds": seconds}
-        case Stopped(cancelled=cancelled, safe_mode=safe_mode):
-            return {"kind": "stopped", "cancelled": cancelled, "safe_mode": safe_mode}
+        case Stopped() | NeedsApproval() | Declined():
+            return _control_body(outcome)
         case NoMatch(reason=reason):
             return {"kind": "no_match", "reason": reason}
         case Denied() | Unconfirmed() | CannotUndo():
             return _not_done_body(outcome)
+
+
+def _control_body(outcome: Stopped | NeedsApproval | Declined) -> dict[str, JsonValue]:
+    """The body for a stop, a preview waiting for approval, or a declined one."""
+    match outcome:
+        case Stopped(cancelled=cancelled, safe_mode=safe_mode):
+            return {"kind": "stopped", "cancelled": cancelled, "safe_mode": safe_mode}
+        case NeedsApproval(card=card):
+            return {"kind": "approval", **card_body(card)}
+        case Declined():
+            return {"kind": "declined"}
 
 
 def _not_done_body(outcome: Denied | Unconfirmed | CannotUndo) -> dict[str, JsonValue]:
@@ -221,6 +258,34 @@ def _not_done_body(outcome: Denied | Unconfirmed | CannotUndo) -> dict[str, Json
                 "tool": tool,
                 "reversibility": None if reversibility is None else reversibility.value,
             }
+
+
+async def _first(services: DaemonServices, intent: Intent, principal: str) -> UtteranceOutcome:
+    """Handle what never waits for a macro or a model: stop, panic, and yes or no."""
+    if intent.kind in CONTROL_KINDS:
+        return await _control(services, intent, principal)
+    return await _answer(services, intent, principal)
+
+
+async def _answer(services: DaemonServices, intent: Intent, principal: str) -> UtteranceOutcome:
+    """Grant or decline the newest approval this principal asked for: "yes" or "no".
+
+    A spoken yes grants only what voice asked for, and never an approval that needs a code.
+    """
+    card = services.gateway.approvals.latest(principal=principal)
+    if card is None:
+        return Denied(reason=NoSuchApprovalError.__name__)
+    try:
+        if intent.kind is IntentKind.DECLINE:
+            await services.gateway.decline(card.approval)
+            return Declined()
+        approver = Approver.VOICE if principal == VOICE_PRINCIPAL else Approver.TYPED
+        outcome = await services.gateway.approve(
+            card.approval, approver=approver, principal=principal
+        )
+    except OrvaneError as err:
+        return refusal(err)
+    return acted(outcome, hold_s=services.gateway.hold_s)
 
 
 async def _control(services: DaemonServices, intent: Intent, principal: str) -> UtteranceOutcome:
@@ -293,8 +358,24 @@ def _outcome_from_plan(planned: PlannerResult, *, reason: str, hold_s: float) ->
     return NoMatch(reason)
 
 
-def refusal(err: OrvaneError) -> Denied | Unconfirmed | CannotUndo:
-    """Return how to report `err`: unconfirmed, not undone, or refused naming only its type."""
+def card_body(card: ApprovalCard) -> dict[str, JsonValue]:
+    """The JSON form of a preview card; it never holds a code, which the card does not have."""
+    return {
+        "approval": card.approval,
+        "tool": card.tool,
+        "risk": int(card.risk),
+        "reversibility": card.reversibility.value,
+        "summary": card.summary,
+        "consequence": card.consequence,
+        "factor": card.factor.value,
+        "expires_in_s": card.expires_in_s,
+    }
+
+
+def refusal(err: OrvaneError) -> Denied | Unconfirmed | CannotUndo | NeedsApproval:
+    """Return how to report `err`: a preview to approve, unconfirmed, not undone, or refused."""
+    if isinstance(err, ConfirmationRequiredError) and err.card is not None:
+        return NeedsApproval(err.card)
     if isinstance(err, ActionNotVerifiedError):
         return Unconfirmed(tool=err.tool, rollback=err.rollback)
     if isinstance(err, NotUndoableError):

@@ -21,6 +21,8 @@ class IntentKind(StrEnum):
     CANCEL = "cancel"
     PANIC = "panic"
     UNDO = "undo"
+    CONFIRM = "confirm"
+    DECLINE = "decline"
     TELL_TIME = "time.tell"
     SET_VOLUME = "volume.set"
     VOLUME_UP = "volume.up"
@@ -112,6 +114,20 @@ class Panic:
 
 
 @dataclass(frozen=True, slots=True)
+class Confirm:
+    """Grant the action waiting for a yes."""
+
+    kind: ClassVar = IntentKind.CONFIRM
+
+
+@dataclass(frozen=True, slots=True)
+class Decline:
+    """Refuse the action waiting for a yes."""
+
+    kind: ClassVar = IntentKind.DECLINE
+
+
+@dataclass(frozen=True, slots=True)
 class Undo:
     """Undo the most recent undoable action."""
 
@@ -173,6 +189,8 @@ Intent: TypeAlias = (
     Stop
     | Cancel
     | Panic
+    | Confirm
+    | Decline
     | Undo
     | TellTime
     | SetVolume
@@ -189,6 +207,8 @@ _WITHOUT_SLOTS: Final[Mapping[IntentKind, Intent]] = MappingProxyType(
         IntentKind.CANCEL: Cancel(),
         IntentKind.PANIC: Panic(),
         IntentKind.UNDO: Undo(),
+        IntentKind.CONFIRM: Confirm(),
+        IntentKind.DECLINE: Decline(),
         IntentKind.TELL_TIME: TellTime(),
         IntentKind.VOLUME_UP: VolumeUp(),
         IntentKind.VOLUME_DOWN: VolumeDown(),

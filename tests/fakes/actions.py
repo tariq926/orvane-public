@@ -19,6 +19,7 @@ from orvane.action.ports import LaunchReceipt
 from orvane.action.registry import ToolRegistry, build_registry, load_manifests
 from orvane.action.runner import ActionRunner
 from orvane.action.typing import TextTyper
+from orvane.glassbox.approvals import ApprovalBook, ApprovalCard
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
@@ -212,6 +213,16 @@ class HandFiredTimer:
         self._waiting.clear()
 
 
+@dataclass
+class FakeScreen:
+    """Stands in for the daemon terminal: remembers each approval code it was shown."""
+
+    codes: list[str] = field(default_factory=list)
+
+    def show(self, card: ApprovalCard, code: str) -> None:
+        self.codes.append(code)
+
+
 class SilentTyper:
     """Accepts any text and types nothing."""
 
@@ -234,6 +245,7 @@ class Phase1Ports:
     processes: FakeProcesses = field(default_factory=FakeProcesses)
     typer: TextTyper = field(default_factory=SilentTyper)
     timer: HandFiredTimer = field(default_factory=HandFiredTimer)
+    screen: FakeScreen = field(default_factory=FakeScreen)
     apps: FakeApps = field(init=False)
     notes: FakeNotes = field(init=False)
     holding: FakeHolding = field(init=False)
@@ -296,6 +308,8 @@ class Phase1Ports:
             session=session,
             history=UndoHistory(ledger),
             brake=Brake(ledger),
+            approvals=ApprovalBook(self.screen),
+            home=self.home,
             hold_s=HOLD_S,
             sleep=self.timer,
         )

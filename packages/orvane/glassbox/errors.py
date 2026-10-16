@@ -1,6 +1,13 @@
 """Errors from policy and capability checks."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from orvane.common.errors import OrvaneError
+
+if TYPE_CHECKING:
+    from orvane.glassbox.approvals import ApprovalCard
 
 
 class GlassBoxError(OrvaneError):
@@ -12,7 +19,17 @@ class PolicyDeniedError(GlassBoxError):
 
 
 class ConfirmationRequiredError(GlassBoxError):
-    """The action needs explicit confirmation before it can run."""
+    """The action needs explicit confirmation before it can run.
+
+    Attributes:
+        card: The preview card and approval to grant, when the gateway opened one; None when
+            the policy engine is asked directly.
+    """
+
+    def __init__(self, message: str, *, card: ApprovalCard | None = None) -> None:
+        """Say why confirmation is needed and, if one was opened, which approval grants it."""
+        super().__init__(message)
+        self.card = card
 
 
 class TokenError(GlassBoxError):
@@ -37,3 +54,36 @@ class SafeModeError(GlassBoxError):
 
 class SafetyError(GlassBoxError):
     """A safety control was used from a source that may not use it."""
+
+
+class ApprovalError(GlassBoxError):
+    """An approval could not be granted."""
+
+
+class NoSuchApprovalError(ApprovalError):
+    """No open approval has this id for this approver: never opened, used, closed or voided."""
+
+
+class ApprovalExpiredError(ApprovalError):
+    """The approval was not granted in time; the action has to be asked for again."""
+
+
+class TypedApprovalRequiredError(ApprovalError):
+    """Approvals are given by typing; a spoken yes never grants one (Phase 2 rule, ADR 0022)."""
+
+
+class SecondFactorRequiredError(ApprovalError):
+    """This approval needs the code shown on the Orvane screen, typed; voice never suffices."""
+
+
+class WrongCodeError(ApprovalError):
+    """The code did not match. After the last attempt the approval is closed.
+
+    Attributes:
+        attempts_left: How many more codes may be tried.
+    """
+
+    def __init__(self, attempts_left: int) -> None:
+        """Record how many attempts remain; the message never quotes either code."""
+        super().__init__("that code does not match")
+        self.attempts_left = attempts_left
