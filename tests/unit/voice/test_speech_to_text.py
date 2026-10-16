@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import math
 import struct
 import sys
 import threading
@@ -26,6 +29,7 @@ from orvane.voice.speech_to_text import (
     OfflineSpeechToText,
     WhisperRecognizer,
     _clean_transcript,
+    clipped_fraction,
     prepare_waveform,
 )
 
@@ -58,27 +62,124 @@ class _Recognizer:
         return self.text
 
 
-async def test_wire_pcm_is_decoded_as_full_scale_samples_at_16_khz() -> None:
+def _tone(hz: float, peak: float, seconds: float = 1.0) -> bytes:
+    """A sine wave at `hz` with amplitude `peak` (full scale is 1.0), as wire PCM."""
+    count = int(16_000 * seconds)
+    step = 2 * math.pi * hz / 16_000
+    return _pcm(*(round(peak * 32767 * math.sin(step * n)) for n in range(count)))
+
+
+def _samples(pcm: bytes) -> tuple[int, ...]:
+    return struct.unpack(f"<{len(pcm) // 2}h", pcm)
+
+
+def _rms(samples: Sequence[float]) -> float:
+    return math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+
+
+def _peak(samples: Sequence[float]) -> float:
+    return max(abs(sample) for sample in samples)
+
+
+async def test_wire_pcm_is_decoded_at_16_khz_and_short_turns_are_padded() -> None:
     recognizer = _Recognizer()
 
-    await OfflineSpeechToText(recognizer).transcribe(_pcm(0, 16384, -32768, 32767))
+    await OfflineSpeechToText(recognizer).transcribe(_tone(1_000, 0.8, seconds=0.1))
 
     samples, rate = recognizer.calls[0]
     assert rate == 16_000
-    assert samples[:4] == [0.0, 0.5, -1.0, 32767 / 32768]
+    assert _peak(samples[:1_600]) == pytest.approx(0.8, abs=0.02)
     assert len(samples) >= 16_000 // 4  # short turns are padded for the encoder
 
 
-def test_quiet_peaks_are_boosted_and_loud_peaks_are_left_alone() -> None:
-    quiet = prepare_waveform(_pcm(100, -100, 50))
-    assert max(abs(sample) for sample in quiet) == pytest.approx(0.9)
-    loud = prepare_waveform(_pcm(0, 16384, -32768, 32767))
-    assert loud[:4] == [0.0, 0.5, -1.0, 32767 / 32768]
+def test_quiet_speech_is_boosted_and_loud_speech_is_left_alone() -> None:
+    assert _peak(prepare_waveform(_tone(1_000, 0.2))) == pytest.approx(0.9, abs=0.02)
+    assert _peak(prepare_waveform(_tone(1_000, 0.8))) == pytest.approx(0.8, abs=0.02)
+
+
+def test_the_boost_is_capped_so_near_silence_is_not_amplified_into_noise() -> None:
+    # A peak of 0.003 would need 300x to reach 0.9; Whisper hears words in noise boosted that far.
+    boosted = prepare_waveform(_tone(1_000, 0.003))
+
+    assert _peak(boosted) == pytest.approx(0.003 * 8, rel=0.05)
+
+
+def test_low_rumble_is_removed_and_speech_frequencies_pass() -> None:
+    rumble = prepare_waveform(_tone(30, 0.5))
+    voice = prepare_waveform(_tone(1_000, 0.5))
+
+    assert _rms(rumble) < 0.01 * _rms(voice)
+    assert _rms(voice) == pytest.approx(0.5 / math.sqrt(2), rel=0.02)
+
+
+def test_a_rumble_does_not_hide_quiet_speech_from_the_boost() -> None:
+    # Loud fan rumble sets the raw peak; once removed, the quiet voice under it is boosted.
+    rumble, voice = _samples(_tone(40, 0.5)), _samples(_tone(1_000, 0.15))
+    mixed = _pcm(*(a + b for a, b in zip(rumble, voice, strict=True)))
+
+    assert _peak(prepare_waveform(mixed)) == pytest.approx(0.9, abs=0.05)
+
+
+def test_clipping_is_measured_as_the_share_of_samples_at_full_scale() -> None:
+    assert clipped_fraction(b"") == 0.0
+    assert clipped_fraction(_pcm(0, 1_000, -1_000, 5)) == 0.0
+    assert clipped_fraction(_pcm(32767, -32768, 0, 100)) == 0.5
+
+
+async def test_a_clipped_turn_is_still_decoded_and_warns_without_audio(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    recognizer = _Recognizer()
+
+    with caplog.at_level(logging.WARNING, logger="orvane.voice.speech_to_text"):
+        await OfflineSpeechToText(recognizer).transcribe(_pcm(32767, -32768, 0, 0))
+
+    assert len(recognizer.calls) == 1
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    assert events == [{"event": "voice.input_clipped", "percent": 50.0}]
+
+
+async def test_a_clean_turn_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="orvane.voice.speech_to_text"):
+        await OfflineSpeechToText(_Recognizer()).transcribe(_tone(1_000, 0.5, seconds=0.1))
+
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize("raw", ["[BLANK_AUDIO]", "[BLANK_AUDIO", " blank_audio "])
 def test_whisper_blank_audio_placeholder_is_empty(raw: str) -> None:
     assert _clean_transcript(raw) == ""
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        " Thank you.",
+        "you",
+        " Thanks for watching!",
+        "Thank you. Thank you.",
+        "[Music]",
+        "(upbeat music)",
+        "*sigh*",
+        " [ Silence ] ",
+        "...",
+    ],
+)
+def test_what_whisper_invents_for_noise_is_dropped(raw: str) -> None:
+    assert _clean_transcript(raw) == ""
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Thank you, turn the volume up.",
+        "You can close Firefox.",
+        "Open YouTube",
+        "undo that",
+    ],
+)
+def test_requests_that_contain_those_words_are_kept(raw: str) -> None:
+    assert _clean_transcript(raw) == raw
 
 
 async def test_the_transcript_is_trimmed_to_single_spaces() -> None:

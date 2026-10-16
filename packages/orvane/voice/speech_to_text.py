@@ -4,20 +4,29 @@ Models load only from a `VerifiedModel`, so every file has matched its pin (ADR 
 Decoding is CPU-bound and blocking, so it runs in a worker thread; one turn is decoded at a time,
 which bounds CPU use when a barge-in starts a new turn while the old one is still transcribing.
 
-Quiet mic levels are peak-boosted and very short turns are padded so short and long utterances
-both decode more reliably. Nothing here logs or raises with the audio, the transcript or a path.
+Before decoding, low rumble (fans, desk knocks, mains hum) is removed, quiet speech is boosted by
+at most a fixed gain, and very short turns are padded. The boost is capped because Whisper,
+trained on subtitled video, turns strongly amplified noise into words; for the same reason the
+phrases it invents for non-speech ("Thank you.", "[Music]") are dropped. Clipped input cannot be
+repaired, so it is reported as a warning that points at the microphone gain.
+
+Nothing here logs or raises with the audio, the transcript or a path.
 """
 
 from __future__ import annotations
 
 import array
 import asyncio
+import re
 import sys
 from collections.abc import Callable, Sequence
 from typing import Final, Protocol, Self, final
 
+import numpy as np
+import numpy.typing as npt
 import sherpa_onnx
 
+from orvane.common.log import get_logger
 from orvane.models.store import VerifiedModel
 from orvane.voice.errors import SpeechEngineError
 from orvane.voice.protocol import SAMPLE_BYTES, SAMPLE_RATE
@@ -29,10 +38,35 @@ _FULL_SCALE: Final = 32768.0
 # Boost only when the peak is clearly quiet; leave loud speech alone.
 _BOOST_BELOW: Final = 0.35
 _TARGET_PEAK: Final = 0.9
+_MAX_BOOST: Final = 8.0
+"""At most +18 dB: lifts a quiet speaker without turning a near-silent turn into loud noise."""
 _SILENCE_PEAK: Final = 1e-6
 # Pad short turns so the encoder sees enough frames (0.25 s at 16 kHz).
 _MIN_SAMPLES: Final = SAMPLE_RATE // 4
-# Whisper emits this for near-silence (sometimes without a closing bracket).
+# Rumble filter: nothing below the stop edge, everything above the pass edge, a linear ramp
+# between. The lowest adult voices start near 85 Hz and their harmonics carry the words, so
+# intelligibility is unaffected.
+_RUMBLE_STOP_HZ: Final = 60.0
+_RUMBLE_PASS_HZ: Final = 100.0
+# A sample this close to full scale was almost certainly clipped by the gain chain before us.
+_CLIP_LEVEL: Final = 32_700
+_CLIPPED_WARN_FRACTION: Final = 0.001
+# What Whisper emits for audio with no words in it: sound annotations in brackets, parentheses
+# or asterisks (an unclosed one runs to the end), and subtitle-style phrases.
+_ANNOTATION: Final = re.compile(r"\[[^\]]*(?:\]|$)|\([^)]*(?:\)|$)|\*[^*]*(?:\*|$)")
+_PHRASE_BREAK: Final = re.compile(r"[.!?,;]+")
+_WORD: Final = re.compile(r"[a-z0-9']+")
+_NOISE_PHRASES: Final = frozenset(
+    {
+        "you",
+        "thank you",
+        "thanks",
+        "bye",
+        "thanks for watching",
+        "thank you for watching",
+        "please subscribe",
+    }
+)
 _MOONSHINE_FILES: Final = (
     "preprocess.onnx",
     "encode.int8.onnx",
@@ -45,6 +79,9 @@ _WHISPER_FILES: Final = (
     "small.en-decoder.int8.onnx",
     "small.en-tokens.txt",
 )
+
+
+_log = get_logger(__name__)
 
 
 class Recognizer(Protocol):
@@ -184,6 +221,7 @@ class OfflineSpeechToText:
         return _clean_transcript(text)
 
     def _decode(self, pcm: bytes) -> str:
+        _warn_if_clipped(pcm)
         samples = prepare_waveform(pcm)
         failure: str | None = None
         try:
@@ -193,13 +231,33 @@ class OfflineSpeechToText:
         raise SpeechEngineError(f"speech to text failed ({failure})")
 
 
+def _warn_if_clipped(pcm: bytes) -> None:
+    """Report clipped input, which no processing here can undo; only the level, never audio."""
+    clipped = clipped_fraction(pcm)
+    if clipped >= _CLIPPED_WARN_FRACTION:
+        _log.warning("voice.input_clipped", percent=round(100 * clipped, 2))
+
+
 def _clean_transcript(text: str) -> str:
-    """Collapse whitespace and drop Whisper's blank-audio placeholder."""
+    """Collapse whitespace and drop transcripts Whisper produces for non-speech."""
     cleaned = " ".join(text.split())
-    folded = cleaned.casefold().strip("[] .")
-    if folded == "blank_audio" or folded.startswith("blank_audio"):
-        return ""
-    return cleaned
+    return "" if _is_noise_transcript(cleaned) else cleaned
+
+
+def _is_noise_transcript(text: str) -> bool:
+    """Whether `text` holds only sound annotations or phrases Whisper invents for noise.
+
+    Whisper learned from subtitled video, so a cough, a fan or a closing door often decodes as
+    "Thank you.", "you" or "[Music]". None of these is a request Orvane could act on, so dropping
+    them loses nothing and keeps a noise turn from being answered. A transcript is dropped only
+    when every phrase in it is such a filler; a request that merely contains one is kept.
+    """
+    folded = text.casefold()
+    if folded.strip("[] .").startswith("blank_audio"):
+        return True
+    unannotated = _ANNOTATION.sub(" ", folded)
+    phrases = (" ".join(_WORD.findall(part)) for part in _PHRASE_BREAK.split(unannotated))
+    return all(phrase in _NOISE_PHRASES for phrase in phrases if phrase)
 
 
 def pcm_to_floats(pcm: bytes) -> list[float]:
@@ -211,15 +269,34 @@ def pcm_to_floats(pcm: bytes) -> list[float]:
     return [sample / _FULL_SCALE for sample in samples]
 
 
+def clipped_fraction(pcm: bytes) -> float:
+    """Return the share of samples in wire PCM at or near full scale, from 0 to 1."""
+    raw = np.frombuffer(pcm, dtype="<i2").astype(np.int32)
+    if raw.size == 0:
+        return 0.0
+    return float(np.count_nonzero(np.abs(raw) >= _CLIP_LEVEL)) / raw.size
+
+
 def prepare_waveform(pcm: bytes) -> list[float]:
-    """Convert wire PCM, boost quiet peaks, and pad very short turns for the encoder."""
-    samples = pcm_to_floats(pcm)
-    if not samples:
-        return samples
-    peak = max(abs(sample) for sample in samples)
+    """Convert wire PCM for the encoder: remove rumble, boost quiet speech, pad short turns."""
+    raw = np.frombuffer(pcm, dtype="<i2").astype(np.float64) / _FULL_SCALE
+    if raw.size == 0:
+        return []
+    samples = _remove_rumble(raw)
+    peak = float(np.max(np.abs(samples)))
     if _SILENCE_PEAK < peak < _BOOST_BELOW:
-        gain = _TARGET_PEAK / peak
-        samples = [sample * gain for sample in samples]
-    if len(samples) < _MIN_SAMPLES:
-        samples = samples + [0.0] * (_MIN_SAMPLES - len(samples))
-    return samples
+        samples = samples * min(_TARGET_PEAK / peak, _MAX_BOOST)
+    if samples.size < _MIN_SAMPLES:
+        samples = np.pad(samples, (0, _MIN_SAMPLES - samples.size))
+    return [float(sample) for sample in samples]
+
+
+def _remove_rumble(samples: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """High-pass a non-empty turn in the frequency domain; the turn is already fully buffered."""
+    spectrum = np.fft.rfft(samples)
+    frequencies = np.fft.rfftfreq(samples.size, d=1.0 / SAMPLE_RATE)
+    ramp = (frequencies - _RUMBLE_STOP_HZ) / (_RUMBLE_PASS_HZ - _RUMBLE_STOP_HZ)
+    filtered: npt.NDArray[np.float64] = np.fft.irfft(
+        spectrum * np.clip(ramp, 0.0, 1.0), n=samples.size
+    )
+    return filtered
