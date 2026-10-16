@@ -105,6 +105,27 @@ class ApprovalCard:
 
 
 @dataclass(frozen=True, slots=True)
+class ApprovalRequest:
+    """What an approval is opened for.
+
+    Attributes:
+        invocation: Exactly what will run once granted.
+        manifest: Its tool, for the tier, class and id on the card.
+        principal: Who asked.
+        preview: What the card says.
+        cause: The request it came from, for Explain-Why.
+        require_code: Ask for the code even below tier 3 (a large spend).
+    """
+
+    invocation: ToolInvocation
+    manifest: ToolManifest
+    principal: str
+    preview: Preview
+    cause: EventId | None = None
+    require_code: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Granted:
     """An approval that was granted: the exact invocation to run, now confirmed.
 
@@ -159,34 +180,32 @@ class ApprovalBook:
         """Name the open approvals only; their codes stay out of every representation."""
         return f"ApprovalBook(open={sorted(self._open)})"
 
-    def open(
-        self,
-        invocation: ToolInvocation,
-        *,
-        manifest: ToolManifest,
-        principal: str,
-        preview: Preview,
-        cause: EventId | None = None,
-    ) -> ApprovalCard:
-        """Open an approval for exactly `invocation`, asked by `principal` in request `cause`."""
-        factor = Factor.CODE if manifest.risk >= CODE_FROM_TIER else Factor.ASK
+    def open(self, request: ApprovalRequest) -> ApprovalCard:
+        """Open an approval for exactly `request.invocation`.
+
+        Tier 3 always needs the code; `request.require_code` asks for it below that too, as a
+        large spend does.
+        """
+        manifest = request.manifest
+        needs_code = manifest.risk >= CODE_FROM_TIER or request.require_code
+        factor = Factor.CODE if needs_code else Factor.ASK
         card = ApprovalCard(
             approval=f"apr_{secrets.token_hex(8)}",
             tool=manifest.id,
             risk=manifest.risk,
             reversibility=manifest.reversibility,
-            summary=preview.summary,
-            consequence=preview.consequence,
+            summary=request.preview.summary,
+            consequence=request.preview.consequence,
             factor=factor,
             expires_in_s=int(self._ttl_s),
         )
         code = _new_code() if factor is Factor.CODE else None
         self._open[card.approval] = _Open(
             card=card,
-            invocation=replace(invocation, confirmed=False),
-            principal=principal,
+            invocation=replace(request.invocation, confirmed=False),
+            principal=request.principal,
             deadline=self._clock() + self._ttl_s,
-            cause=cause,
+            cause=request.cause,
             code=code,
         )
         if code is not None:

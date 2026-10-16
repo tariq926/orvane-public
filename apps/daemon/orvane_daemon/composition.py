@@ -22,12 +22,14 @@ from orvane.action.registry import ToolRegistry, build_registry
 from orvane.action.runner import ActionRunner
 from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaHttpClient
+from orvane.common.clock import SystemClock
 from orvane.common.log import get_logger
 from orvane.glassbox.approvals import ApprovalBook, CodeDisplay
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModesConfig
 from orvane.glassbox.policy import PolicyEngine
 from orvane.glassbox.safety import Brake, KillSwitch
+from orvane.glassbox.spending import SPENDING_CONFIG_FILENAME, SpendingConfig, SpendingGuard
 from orvane.glassbox.tokens import TokenStore
 from orvane.glassbox.undo import UndoHistory
 from orvane.kernel.bus import EventBus
@@ -104,6 +106,11 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         brake=Brake(deps.ledger),
         approvals=ApprovalBook(deps.code_display),
         home=deps.home,
+        spending=SpendingGuard(
+            SpendingConfig.load(deps.config_dir / SPENDING_CONFIG_FILENAME),
+            deps.ledger,
+            clock=SystemClock(),
+        ),
     )
     kill_switch = KillSwitch(
         gateway, writer=EventWriter(deps.bus, actor="user"), session=lambda: gateway.session

@@ -1,0 +1,8 @@
+# Spending Guardrails (catalog 63). Amounts are whole minor units (cents) of `currency`.
+# Zero caps mean nothing may be spent: raise them only to allow paid tools to run.
+# Any spend needs a typed approval; above code_above_minor it also needs the code shown on
+# the Orvane screen. Caps hold whatever the mode or approval.
+currency: USD
+daily_cap_minor: 0
+monthly_cap_minor: 0
+code_above_minor: 0

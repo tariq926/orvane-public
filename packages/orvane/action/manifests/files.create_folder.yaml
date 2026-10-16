@@ -3,3 +3,5 @@ description: Create a folder at a path under the user's home directory.
 risk: 1
 reversibility: R0
 postcondition: the folder exists at the requested path
+spend:
+  kind: none

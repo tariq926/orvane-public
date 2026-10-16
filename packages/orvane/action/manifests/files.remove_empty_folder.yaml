@@ -3,3 +3,5 @@ description: Internal compensating action for undoing folder creation.
 risk: 1
 reversibility: R0
 postcondition: the folder no longer exists
+spend:
+  kind: none

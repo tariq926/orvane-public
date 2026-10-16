@@ -3,6 +3,7 @@
 import pytest
 
 from orvane.action.manifest import ToolManifest
+from orvane.action.spend import SpendDeclaration, SpendKind
 from orvane.glassbox.errors import ConfirmationRequiredError, PolicyDeniedError
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyDecision, PolicyEngine
@@ -16,6 +17,7 @@ def _manifest(*, risk: RiskTier, reversibility: Reversibility) -> ToolManifest:
         risk=risk,
         reversibility=reversibility,
         postcondition="test postcondition",
+        spend=SpendDeclaration(kind=SpendKind.NONE),
     )
 
 

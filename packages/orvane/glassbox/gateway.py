@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, final
 
@@ -45,6 +45,7 @@ from orvane.common.log import get_logger
 from orvane.glassbox.approvals import (
     ApprovalBook,
     ApprovalCard,
+    ApprovalRequest,
     Approver,
     Decision,
     approval_draft,
@@ -62,6 +63,7 @@ from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyDecision, PolicyEngine
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
 from orvane.glassbox.safety import Brake
+from orvane.glassbox.spending import SpendingGuard
 from orvane.glassbox.tokens import BoundTokenGate, TokenStore
 from orvane.glassbox.undo import UndoEntry, UndoHistory
 from orvane.kernel.events import EventId, LedgerRecord, SessionId
@@ -100,8 +102,11 @@ class ActionGateway:
     approvals: ApprovalBook
     home: Path
     """Paths in previews are shown relative to it."""
+    spending: SpendingGuard
     hold_s: float = DEFAULT_HOLD_S
     sleep: Sleep = asyncio.sleep
+    public_tools: frozenset[str] = PUBLIC_TOOLS
+    """The tools a principal may name; every other tool is internal."""
     _settle: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _timers: dict[EventId, asyncio.Task[None]] = field(init=False, default_factory=dict)
 
@@ -143,7 +148,7 @@ class ActionGateway:
         await self.brake.admit(since=since, undo=invocation.tool == UNDO_TOOL)
         if invocation.tool == UNDO_TOOL:
             return await self._undo(invocation, principal=principal, cause=cause)
-        if invocation.tool not in PUBLIC_TOOLS:
+        if invocation.tool not in self.public_tools:
             raise PolicyDeniedError("this tool cannot be invoked directly")
         await self._allow_or_ask(
             invocation, invocation, principal=principal, confirmed=invocation.confirmed, cause=cause
@@ -228,18 +233,33 @@ class ActionGateway:
         what granting the approval re-submits.
 
         Raises:
+            SpendingError: It spends money the budget cannot account for.
+            SpendingCapError: It would go over a spending cap.
             PolicyDeniedError: The mode does not allow it.
             ConfirmationRequiredError: It needs confirmation; the error carries the card.
         """
         manifest = self.registry.manifest(runs.tool)
+        spend = await self.spending.check(manifest, runs.args)
         decision = self.policy.evaluate(manifest, self.mode, confirmed=confirmed)
         if decision is PolicyDecision.DENY:
             raise PolicyDeniedError("the policy engine denied this action")
-        if decision is PolicyDecision.ALLOW:
+        if decision is PolicyDecision.ALLOW and not (spend and not confirmed):
             return
+        # Anything that costs money needs an approval, whatever its tier (Spending Guardrails).
         shown = preview(manifest, runs.args, home=self.home, hold_s=self.hold_s)
+        if spend:
+            shown = replace(
+                shown, consequence=f"{shown.consequence} {self.spending.describe(spend)}"
+            )
         card = self.approvals.open(
-            granted, manifest=manifest, principal=principal, preview=shown, cause=cause
+            ApprovalRequest(
+                granted,
+                manifest,
+                principal,
+                shown,
+                cause=cause,
+                require_code=bool(spend) and self.spending.needs_code(spend),
+            )
         )
         await self.writer.append(approval_draft(card, session=self.session, cause=cause))
         raise ConfirmationRequiredError("this action needs confirmation", card=card)

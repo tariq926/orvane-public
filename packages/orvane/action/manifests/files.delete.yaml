@@ -3,3 +3,5 @@ description: Delete a file or folder in the home folder for good, after an Outbo
 risk: 3
 reversibility: R2
 postcondition: the path is gone and held whole in the Outbox until the countdown ends
+spend:
+  kind: none

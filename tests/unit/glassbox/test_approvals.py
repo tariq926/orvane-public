@@ -14,6 +14,7 @@ from orvane.glassbox.approvals import (
     MAX_CODE_ATTEMPTS,
     ApprovalBook,
     ApprovalCard,
+    ApprovalRequest,
     Approver,
     Factor,
 )
@@ -67,9 +68,7 @@ def book(screen: _Screen, clock: _Clock) -> ApprovalBook:
 def _open(
     book: ApprovalBook, invocation: ToolInvocation, principal: str = "user:voice"
 ) -> ApprovalCard:
-    return book.open(
-        invocation, manifest=MANIFESTS[invocation.tool], principal=principal, preview=PREVIEW
-    )
+    return book.open(ApprovalRequest(invocation, MANIFESTS[invocation.tool], principal, PREVIEW))
 
 
 def test_an_impactful_action_asks_and_shows_no_code(book: ApprovalBook, screen: _Screen) -> None:

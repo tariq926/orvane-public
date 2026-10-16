@@ -7,6 +7,7 @@ from typing import Annotated, Final, Self
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from orvane.action.errors import ManifestError
+from orvane.action.spend import SpendDeclaration
 from orvane.kernel.risk import ActionSafety, Reversibility, RiskTier
 
 
@@ -44,6 +45,8 @@ class ToolManifest(BaseModel):
     risk: Annotated[RiskTier, BeforeValidator(_coerce_tier)]
     reversibility: Annotated[Reversibility, BeforeValidator(_coerce_reversibility)]
     postcondition: Annotated[str, Field(min_length=1, max_length=MAX_POSTCONDITION_CHARS)]
+    spend: SpendDeclaration
+    """What running it costs; required, so no tool can spend without saying so (ADR 0023)."""
 
     @model_validator(mode="after")
     def _consistent_safety(self) -> Self:

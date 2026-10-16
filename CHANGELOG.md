@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Phase 3.6: Explain-Why [57], Secrets Shield [60], Spending Guardrails [63].
+  - **Secrets Shield** (`orvane.common.secrets_shield`): finds passwords, keys, tokens and
+    Luhn-valid card numbers by known shapes and hides them from speech ("a secret"),
+    transcripts, typed replies, previews, explanations and recorded requests.
+  - **Explain-Why**: requests are recorded as `request.received` (PERSONAL, shielded) and the
+    actions they cause point back via `caused_by`. "why did you do that", `orvane why [ID]` and
+    `POST /v1/why` explain an action from the record alone, without a model.
+  - **Spending Guardrails**: every manifest declares a required `spend` (`none`, `metered`,
+    `payment`); `config/spending.yaml` sets caps (shipped at zero, so nothing spends). Any
+    spend needs a typed approval, above `code_above_minor` the code, and over a daily or monthly
+    cap it is refused. Spend is recorded in action metadata, so a forget cannot reset a budget.
+  - Spec `docs/specs/u08-explain-shield-spend.md`; ADR 0023.
+
 - Previews and second-factor approvals (Phase 3.5, catalog 9): an action that needs confirmation
   now gets a preview card ("Move ~/a.txt to ~/b.txt. You can undo this.") and a two-minute,
   single-use approval for exactly that invocation. Tier 2 is approved by typing (`orvane approve`);
