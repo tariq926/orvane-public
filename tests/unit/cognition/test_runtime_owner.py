@@ -21,7 +21,9 @@ from orvane.cognition.runtime_owner import (
 from orvane.cognition.tiers import OllamaSettings
 
 HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n"
-OLLAMA_UID, INTRUDER_UID = 997, 1001
+# The guard always trusts whoever runs Orvane, so both must differ from the test runner's uid
+# (GitHub's runner user is 1001, a natural pick for an intruder).
+OLLAMA_UID, INTRUDER_UID = os.geteuid() + 500, os.geteuid() + 1000
 ACCOUNTS = {"ollama": OLLAMA_UID}
 LOOPBACK = IPv4Address("127.0.0.1")
 PORT = 11434

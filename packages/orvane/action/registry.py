@@ -10,6 +10,7 @@ from orvane.action.builtins import BuiltinTools
 from orvane.action.errors import ManifestError, UnknownToolError
 from orvane.action.manifest import ToolManifest
 from orvane.action.types import Args, ToolInvocation
+from orvane.action.typing import DesktopTextTyper, TextTyper, parse_type_text_args
 from orvane.common.documents import load_document
 
 Handler = Callable[[Args], Awaitable[tuple[dict[str, object], ToolInvocation | None]]]
@@ -89,8 +90,17 @@ def load_manifests() -> tuple[ToolManifest, ...]:
     return tuple(manifests)
 
 
-def build_registry(builtins: BuiltinTools) -> ToolRegistry:
-    """Register the five Phase 1 tools plus internal compensating handlers."""
+def build_registry(builtins: BuiltinTools, *, typer: TextTyper | None = None) -> ToolRegistry:
+    """Register Phase 1 tools, Dictate Anywhere typing, and compensating handlers."""
+    text_typer = typer if typer is not None else DesktopTextTyper()
+
+    async def system_type_text(
+        args: Args,
+    ) -> tuple[dict[str, object], ToolInvocation | None]:
+        parsed = parse_type_text_args(args)
+        await text_typer.type_text(parsed.text)
+        return {"chars": len(parsed.text)}, None
+
     handlers: dict[str, ToolHandler] = {
         "files.create_folder": builtins.files_create_folder,
         "files.remove_empty_folder": builtins.files_remove_empty_folder,
@@ -98,6 +108,7 @@ def build_registry(builtins: BuiltinTools) -> ToolRegistry:
         "system.set_volume": builtins.system_set_volume,
         "apps.open": builtins.apps_open,
         "notes.create": builtins.notes_create,
+        "system.type_text": system_type_text,
     }
     manifests = load_manifests()
     return ToolRegistry(manifests, handlers)

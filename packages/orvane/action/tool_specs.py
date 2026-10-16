@@ -26,7 +26,7 @@ def public_tool_specs(registry: ToolRegistry) -> tuple[ToolSpec, ...]:
     return tuple(specs)
 
 
-def _parameters_for(tool_id: str) -> dict[str, object]:
+def _parameters_for(tool_id: str) -> dict[str, object]:  # noqa: PLR0911
     if tool_id == "files.create_folder":
         return {
             **_OBJECT,
@@ -66,6 +66,13 @@ def _parameters_for(tool_id: str) -> dict[str, object]:
             **_OBJECT,
             "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
             "required": ["title", "body"],
+            "additionalProperties": False,
+        }
+    if tool_id == "system.type_text":
+        return {
+            **_OBJECT,
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
             "additionalProperties": False,
         }
     return {**_OBJECT, "properties": {}, "additionalProperties": False}

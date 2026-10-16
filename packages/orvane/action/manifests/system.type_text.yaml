@@ -1,0 +1,5 @@
+id: system.type_text
+description: Type text into the currently focused application (Dictate Anywhere).
+risk: 2
+reversibility: R3
+postcondition: The focused window has received the keystrokes for the given text.

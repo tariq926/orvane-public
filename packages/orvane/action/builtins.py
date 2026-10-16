@@ -170,7 +170,10 @@ class BuiltinTools:
             parsed = OpenAppArgs.model_validate(args, strict=True)
         except ValidationError as err:
             raise ExecutionError("invalid arguments") from err
-        self.apps.launch(parsed.app_id)
+        try:
+            self.apps.launch(parsed.app_id)
+        except OSError as err:
+            raise ExecutionError("could not open that application") from err
         return {"app_id": parsed.app_id}, None
 
     async def notes_create(self, args: Args) -> tuple[dict[str, object], ToolInvocation | None]:

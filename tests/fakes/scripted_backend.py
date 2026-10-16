@@ -2,11 +2,41 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 
 from pydantic import JsonValue
 
+from fakes import FakeMonotonicClock, RecordingSink
 from orvane.cognition.backend import StreamChunk
+from orvane.cognition.client import ModelClient
+from orvane.cognition.messages import StopReason
+from orvane.cognition.tiers import ModelsConfig, Tier
+from orvane.kernel.writer import EventWriter
+
+MODELS_CONFIG = ModelsConfig.model_validate_json(
+    json.dumps(
+        {
+            "backend": {
+                "kind": "ollama",
+                "base_url": "http://127.0.0.1:11434",
+                "keep_alive": "30m",
+                "trusted_users": [],
+            },
+            "default_model": "qwen3:4b",
+            "tiers": {
+                "router": {"model": "qwen3:0.6b", "temperature": 0.0, "num_ctx": 4096},
+                "reasoner": {"model": "qwen3:4b", "temperature": 0.3, "num_ctx": 16384},
+                "deep": {"model": "qwen3:4b", "temperature": 0.4, "num_ctx": 32768},
+                "quarantine": {"model": "qwen3:1.7b", "temperature": 0.0, "num_ctx": 8192},
+                "vision": {"model": None},
+            },
+        }
+    ),
+    strict=True,
+)
+
+STOP = StreamChunk("", stop_reason=StopReason.STOP)
 
 
 class ScriptedBackend:
@@ -27,3 +57,12 @@ class ScriptedBackend:
                 raise self.error
         finally:
             self.closed = True
+
+
+def scripted_model_client(backend: ScriptedBackend) -> ModelClient:
+    """A real `ModelClient` over `backend`, recording its model calls to a throwaway sink."""
+    sink = RecordingSink()
+    writers = {tier: EventWriter(sink, actor=tier.actor) for tier in Tier if tier != Tier.VISION}
+    return ModelClient(
+        config=MODELS_CONFIG, backend=backend, clock=FakeMonotonicClock(), writers=writers
+    )

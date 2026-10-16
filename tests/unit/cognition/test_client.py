@@ -39,6 +39,7 @@ from orvane.cognition.messages import (
 )
 from orvane.cognition.ollama import chat_body
 from orvane.cognition.outputs import QuarantineOutput
+from orvane.cognition.scheduler import ModelScheduler, PowerSource, PowerState
 from orvane.cognition.tiers import ModelsConfig, Tier, TierSettings
 from orvane.kernel.bus import EventBus
 from orvane.kernel.data_classes import DataClass
@@ -206,6 +207,17 @@ async def test_the_tier_settings_build_the_body():
     backend = ScriptedBackend(STOP)
     await events_of(client_with(backend), tier=Tier.ROUTER)
     assert backend.bodies == [chat_body(CONFIG.backend, CONFIG.settings(Tier.ROUTER), REQUEST)]
+
+
+async def test_scheduler_shortens_keep_alive_on_battery():
+    class _Battery:
+        def read(self) -> PowerState:
+            return PowerState(PowerSource.BATTERY, 40)
+
+    backend = ScriptedBackend(STOP)
+    client = client_with(backend, scheduler=ModelScheduler(CONFIG, _Battery()))
+    await events_of(client, tier=Tier.ROUTER)
+    assert backend.bodies[0]["keep_alive"] == "5m"
 
 
 async def test_timing_measures_first_token_and_total():

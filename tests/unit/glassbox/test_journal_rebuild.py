@@ -6,7 +6,7 @@ import pytest
 
 from orvane.action.builtins import BuiltinTools
 from orvane.action.ledger import ACTION_EVENT_SPECS
-from orvane.action.registry import ToolRegistry, load_manifests
+from orvane.action.registry import ToolRegistry
 from orvane.action.runner import ActionRunner
 from orvane.action.types import ToolInvocation
 from orvane.glassbox.gateway import ActionGateway, ActionJournal
@@ -31,16 +31,13 @@ def _gateway(
     folders = FakeFolders()
     volume = FakeVolume()
     builtins = BuiltinTools(folders, FakeFiles(), volume, FakeApps(), FakeNotes(), home=home)
-    manifests = load_manifests()
-    handlers = {
-        "files.create_folder": builtins.files_create_folder,
-        "files.remove_empty_folder": builtins.files_remove_empty_folder,
-        "files.move": builtins.files_move,
-        "system.set_volume": builtins.system_set_volume,
-        "apps.open": builtins.apps_open,
-        "notes.create": builtins.notes_create,
-    }
-    registry = ToolRegistry(manifests, handlers)
+    from orvane.action.registry import build_registry
+
+    class _SilentTyper:
+        async def type_text(self, text: str) -> None:
+            return None
+
+    registry = build_registry(builtins, typer=_SilentTyper())
     runner = ActionRunner(registry, volume)
     mode = ModeDefinition(allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL))
     gateway = ActionGateway(

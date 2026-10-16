@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final, Literal
@@ -15,6 +16,8 @@ from orvane.cognition.tiers import Tier
 from orvane.glassbox.gateway import ActionGateway
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import SessionId
+from orvane.voice.latency import Stage, StageMarker
+from orvane.voice.sentences import SentenceBuffer
 
 PRINCIPAL_DAEMON: Final = "user:daemon-client"
 
@@ -48,10 +51,26 @@ class PlannerDeps:
     registry: ToolRegistry
     session: SessionId
     principal: str = PRINCIPAL_DAEMON
+    marker: StageMarker | None = None
+    """Receives `FIRST_MODEL_TEXT` when the model's first output arrives (voice latency)."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
     """Run the reasoner tier; execute at most one tool call through the gateway."""
+    result: PlannerResult | None = None
+    async for item in stream_plan_utterance(deps, text):
+        if isinstance(item, PlannerResult):
+            result = item
+    return result if result is not None else PlannerResult(kind="empty")
+
+
+async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[str | PlannerResult]:
+    """Stream reply sentences as the model writes them; yield a final `PlannerResult`.
+
+    Sentences are yielded as soon as their end punctuation arrives. If the completion is a
+    tool call, any partial sentences already yielded stay spoken and the result is `action`
+    after the gateway runs. An empty or missing completion yields `empty`.
+    """
     request = ChatRequest(
         messages=(
             ChatMessage(role=Role.SYSTEM, content=system_context_message()),
@@ -62,20 +81,33 @@ async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
     )
     context = CallContext(session=deps.session, data_class=DataClass.PERSONAL)
     completion: Completion | None = None
+    marker = deps.marker
+    buffer = SentenceBuffer()
     async for event in deps.client.chat(Tier.REASONER, request, context):
-        if isinstance(event, Completion):
+        if marker is not None:
+            marker.mark(Stage.FIRST_MODEL_TEXT)
+            marker = None
+        if isinstance(event, TextDelta):
+            for sentence in buffer.push(event.text):
+                yield sentence
+        elif isinstance(event, Completion):
             completion = event
     if completion is None:
-        return PlannerResult(kind="empty")
+        yield PlannerResult(kind="empty")
+        return
     response = completion.response
     if response.tool_calls:
         call = response.tool_calls[0]
         outcome = await deps.gateway.execute(_invocation_from_call(call), principal=deps.principal)
-        return PlannerResult(kind="action", outcome=outcome)
+        yield PlannerResult(kind="action", outcome=outcome)
+        return
+    for sentence in buffer.flush():
+        yield sentence
     content = response.content.strip()
     if content:
-        return PlannerResult(kind="reply", text=content)
-    return PlannerResult(kind="empty")
+        yield PlannerResult(kind="reply", text=content)
+    else:
+        yield PlannerResult(kind="empty")
 
 
 async def router_reply(client: ModelClient, *, session: SessionId, text: str) -> str:

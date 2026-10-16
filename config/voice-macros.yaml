@@ -1,0 +1,14 @@
+# Named voice workflows (blueprint feature 22). Triggers are matched case-insensitively
+# as whole phrases inside the transcript; steps are spoken as separate utterances.
+version: 1
+macros:
+  - id: standup
+    trigger: run my standup routine
+    steps:
+      - open firefox
+      - what time is it
+  - id: wind_down
+    trigger: wind down
+    steps:
+      - turn the volume down
+      - mute

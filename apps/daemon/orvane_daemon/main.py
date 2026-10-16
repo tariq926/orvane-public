@@ -4,68 +4,101 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Final
 
 import keyring
 
+from orvane.common.clock import SystemMonotonicClock
+from orvane.common.log import get_logger
 from orvane.common.loopback import LoopbackServer
+from orvane.common.shutdown import run_until_signalled
 from orvane.kernel.bus import EventBus
+from orvane.kernel.keychain import KeyringMasterKeySource, MasterKeySource
 from orvane_daemon.api import DaemonApi
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import ServiceDeps, build_services
+from orvane_daemon.speech import open_speech_engines, serve_voice
 from orvane_daemon.stack import default_data_dir, new_session_id, open_ledger
 
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
 
+_log = get_logger(__name__)
 
-async def run(
-    *,
-    config_dir: Path,
-    home: Path,
-    applications: Path,
-    token: str,
-    data_dir: Path,
-) -> None:
-    """Build services and serve the loopback API."""
-    ledger = open_ledger(data_dir=data_dir)
+
+@dataclass(frozen=True, slots=True)
+class DaemonPaths:
+    """Where the daemon reads configuration and keeps its data."""
+
+    config_dir: Path
+    home: Path
+    applications: Path
+    data_dir: Path
+
+
+async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -> None:
+    """Build services, start voice when its models are installed, and serve the API."""
+    ledger = open_ledger(data_dir=paths.data_dir, master_keys=master_keys)
     bus = EventBus(ledger)
     session = new_session_id()
     deps = ServiceDeps(
-        config_dir=config_dir,
-        home=home,
-        applications=applications,
+        config_dir=paths.config_dir,
+        home=paths.home,
+        applications=paths.applications,
         bus=bus,
         ledger=ledger,
         session=session,
-        data_dir=data_dir,
+        data_dir=paths.data_dir,
     )
     services, http = build_services(deps)
     api = DaemonApi(services, token)
     host = os.environ.get("ORVANE_DAEMON_HOST", DEFAULT_HOST)
     port = int(os.environ.get("ORVANE_DAEMON_PORT", str(DEFAULT_PORT)))
     server = LoopbackServer(host, port, api)
+    voice = asyncio.create_task(
+        serve_voice(
+            services,
+            partial(open_speech_engines, paths.config_dir, paths.data_dir),
+            environ=os.environ,
+            clock=SystemMonotonicClock(),
+        ),
+        name="voice",
+    )
+    voice.add_done_callback(_report_voice_failure)
     try:
         await server.serve_forever()
     finally:
+        voice.cancel()
+        await asyncio.wait({voice})
         if http is not None:
             await http.aclose()
         bus.close()
         ledger.close()
 
 
+def _report_voice_failure(task: asyncio.Task[None]) -> None:
+    """Voice failing unexpectedly leaves the daemon running; say so when it happens."""
+    if not task.cancelled() and (err := task.exception()) is not None:
+        _log.error("voice.failed", reason=type(err).__name__)
+
+
 def main() -> None:
-    """CLI entry for `orvane-daemon`."""
+    """CLI entry for `orvane-daemon`; Ctrl-C or SIGTERM shuts it down cleanly."""
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
     token = load_or_create_client_token(keyring)
-    asyncio.run(
+    run_until_signalled(
         run(
-            config_dir=config_dir,
-            home=Path.home(),
-            applications=Path("/usr/share/applications"),
+            DaemonPaths(
+                config_dir=config_dir,
+                home=Path.home(),
+                applications=Path("/usr/share/applications"),
+                data_dir=default_data_dir(),
+            ),
             token=token,
-            data_dir=default_data_dir(),
+            master_keys=KeyringMasterKeySource(keyring),
         )
     )
 

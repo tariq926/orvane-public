@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess  # nosec B404 — catch SubprocessError from fixed-argv adapters; never shell=True.
 from dataclasses import dataclass
 from typing import Protocol, cast, final
 
@@ -44,7 +45,8 @@ class ActionRunner:
         handler = self.registry.handler(invocation.tool)
         try:
             result, undo = await handler(invocation.args)
-        except OSError as err:
+        except (OSError, subprocess.SubprocessError) as err:
+            # CalledProcessError is SubprocessError, not OSError — voice turns must not crash.
             raise ExecutionError("the operation failed") from err
         verify(invocation.tool, invocation.args, result, volume=self.volume)
         return ToolOutcome(

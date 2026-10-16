@@ -6,12 +6,15 @@ import argparse
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Final, NoReturn
 
 import httpx
 import keyring
 
+from orvane.models.manifest import ModelFile
+from orvane.models.store import ModelStore
 from orvane_daemon.auth import load_or_create_client_token
 
 DEFAULT_HOST: Final = "127.0.0.1"
@@ -159,6 +162,62 @@ def cmd_replay(args: argparse.Namespace) -> None:
     print(f"session {data.get('session')}: {data.get('model_calls')} model calls recorded")
 
 
+def _model_store() -> ModelStore:
+    from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
+    from orvane.models.store import MODELS_DIRNAME
+    from orvane_daemon.stack import default_data_dir
+
+    config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
+    manifest = load_manifest(config_dir / MANIFEST_FILENAME)
+    return ModelStore(default_data_dir() / MODELS_DIRNAME, manifest)
+
+
+def _selected(store: ModelStore, requested: list[str]) -> list[str]:
+    return requested or [model.id for model in store.manifest.models]
+
+
+def _announce(model_id: str, pinned: ModelFile) -> None:
+    print(f"{model_id}: downloading {pinned.path} ({pinned.size} bytes)")
+
+
+def cmd_models_download(args: argparse.Namespace) -> None:
+    """Download and verify pinned models (all of them unless ids are given)."""
+    from orvane.models.download import download_client, fetch_model
+    from orvane.models.errors import ModelSupplyError
+
+    try:
+        store = _model_store()
+        with download_client() as client:
+            for model_id in _selected(store, args.ids):
+                fetch_model(store, model_id, client, on_download=partial(_announce, model_id))
+                print(f"{model_id}: ok")
+    except ModelSupplyError as err:
+        print(f"error: {err}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def cmd_models_verify(args: argparse.Namespace) -> None:
+    """Check stored models against their pins (all of them unless ids are given)."""
+    from orvane.models.errors import ModelSupplyError
+
+    failed = False
+    try:
+        store = _model_store()
+        for model_id in _selected(store, args.ids):
+            try:
+                store.verify(model_id)
+            except ModelSupplyError as err:
+                failed = True
+                print(f"{model_id}: {err}", file=sys.stderr)
+            else:
+                print(f"{model_id}: ok")
+    except ModelSupplyError as err:
+        print(f"error: {err}", file=sys.stderr)
+        raise SystemExit(1) from None
+    if failed:
+        raise SystemExit(1)
+
+
 def main() -> NoReturn:
     """Parse arguments and run the selected subcommand."""
     parser = argparse.ArgumentParser(prog="orvane")
@@ -182,6 +241,14 @@ def main() -> NoReturn:
     replay.add_argument("session", help="Session id to replay")
     replay.add_argument("--json", action="store_true", help="Print the raw JSON response")
     replay.set_defaults(func=cmd_replay)
+    models = sub.add_parser("models", help="Download and verify pinned local models")
+    models_sub = models.add_subparsers(dest="models_cmd", required=True)
+    download = models_sub.add_parser("download", help="Download models and check their pins")
+    download.add_argument("ids", nargs="*", help="Model ids (default: every listed model)")
+    download.set_defaults(func=cmd_models_download)
+    check = models_sub.add_parser("verify", help="Check stored models against their pins")
+    check.add_argument("ids", nargs="*", help="Model ids (default: every listed model)")
+    check.set_defaults(func=cmd_models_verify)
     args = parser.parse_args()
     args.func(args)
     raise SystemExit(0)

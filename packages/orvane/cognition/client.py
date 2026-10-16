@@ -42,7 +42,8 @@ from orvane.cognition.messages import (
 )
 from orvane.cognition.ollama import chat_body
 from orvane.cognition.outputs import QuarantineOutput, closed_schema
-from orvane.cognition.tiers import DisabledTier, ModelsConfig, Tier
+from orvane.cognition.scheduler import ModelScheduler
+from orvane.cognition.tiers import DisabledTier, KeepAlive, ModelsConfig, Tier, TierSettings
 from orvane.common.clock import MonotonicClock
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.event_types import MODEL_CALL_EVENT_TYPE, ModelCall
@@ -120,7 +121,9 @@ StreamEvent: TypeAlias = TextDelta | Completion
 class ModelClient:
     """Calls models by tier for the rest of Orvane."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
+        # Keyword-only injected deps (config, backend, clock, writers) plus optional deadline and
+        # scheduler; bundling them would only hide the wiring surface.
         self,
         *,
         config: ModelsConfig,
@@ -128,6 +131,7 @@ class ModelClient:
         clock: MonotonicClock,
         writers: Mapping[Tier, EventWriter],
         deadline: timedelta = DEFAULT_CALL_DEADLINE,
+        scheduler: ModelScheduler | None = None,
     ) -> None:
         """Wire the client.
 
@@ -139,6 +143,8 @@ class ModelClient:
             deadline: Longest a call may stream before it fails as too slow. It is checked as
                 each chunk arrives, so a silent backend is bounded by its own read timeout
                 (`ollama.DEFAULT_TIMEOUT`), not by the deadline.
+            scheduler: When set, supplies battery-aware keep-alive and tier model overrides
+                (feature 72); otherwise `config` is used as-is.
 
         Raises:
             ValueError: If an enabled tier has no writer, a writer is bound to another actor, or
@@ -157,6 +163,7 @@ class ModelClient:
         self._clock: Final = clock
         self._writers: Final = MappingProxyType(dict(writers))
         self._deadline_ns: Final = deadline // timedelta(microseconds=1) * 1000
+        self._scheduler: Final = scheduler
 
     def chat(
         self, tier: Tier, request: ChatRequest, context: CallContext
@@ -174,7 +181,12 @@ class ModelClient:
         """
         if tier is Tier.QUARANTINE:
             raise ValueError("the quarantine tier is reached only through extract")
-        body = chat_body(self._config.backend, self._config.settings(tier), request)
+        body = chat_body(
+            self._config.backend,
+            self._tier_settings(tier),
+            request,
+            keep_alive=self._keep_alive(),
+        )
         offered = frozenset(tool.name for tool in request.tools)
         return self._run(tier, body, context, offered, taint=frozenset())
 
@@ -206,8 +218,9 @@ class ModelClient:
         schema = closed_schema(output)
         body = chat_body(
             self._config.backend,
-            self._config.settings(Tier.QUARANTINE),
+            self._tier_settings(Tier.QUARANTINE),
             ChatRequest(messages=_quarantine_messages(request), max_tokens=request.max_tokens),
+            keep_alive=self._keep_alive(),
             response_format=schema,
         )
         stream = self._run(Tier.QUARANTINE, body, context, offered=frozenset(), taint=request.taint)
@@ -219,6 +232,18 @@ class ModelClient:
         except ValidationError:
             mismatch = f"the quarantine answer does not match {output.__name__}"
         raise ModelOutputError(mismatch)
+
+    def _tier_settings(self, tier: Tier) -> TierSettings:
+        """Effective settings for `tier`, including battery model swaps when scheduled."""
+        if self._scheduler is not None:
+            return self._scheduler.settings(tier)
+        return self._config.settings(tier)
+
+    def _keep_alive(self) -> KeepAlive:
+        """Effective keep-alive for the next call."""
+        if self._scheduler is not None:
+            return self._scheduler.keep_alive()
+        return self._config.backend.keep_alive
 
     async def _run(
         self,

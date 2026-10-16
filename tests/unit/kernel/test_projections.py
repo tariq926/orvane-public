@@ -249,9 +249,12 @@ async def test_a_rebuild_racing_forgets_restarts_until_they_pause(ledger, caplog
 
     assert list(index.current.texts.values()) == ["kept"]
     assert runner.position == 7
-    assert [r.getMessage() for r in caplog.records] == [
-        '{"event": "projection.rebuild_restarted"}'
-    ] * 3
+    # Filter by logger: under the full suite caplog can also see sibling INFO lines
+    # (e.g. ledger.redaction) even when at_level targets the rebuild logger.
+    restarts = [
+        r.getMessage() for r in caplog.records if r.name == "orvane.kernel.projections.rebuild"
+    ]
+    assert restarts == ['{"event": "projection.rebuild_restarted"}'] * 3
 
 
 async def test_waiters_are_released_when_following_stops(ledger):

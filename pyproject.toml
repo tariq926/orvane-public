@@ -10,11 +10,17 @@ dependencies = [
   "pydantic>=2.12",    # MIT: boundary models; 2.12 adds per-call extra="forbid" (quarantine output)
   "pyyaml>=6.0.1",     # MIT: strict loading of configuration and manifests (orvane.common.documents)
   "httpx>=0.28",       # BSD-3-Clause: async HTTP to the local model runtime (orvane.cognition, ADR 0006)
+  "sherpa-onnx>=1.13.8,<1.14",  # Apache-2.0: speech to text from pinned ONNX models (ADR 0012); typed in typings/
+  "numpy>=2,<3",                # BSD-3-Clause: PCM to model tensors in the audio process (ADR 0014)
+  "onnxruntime>=1.20,<2",       # MIT: runs the pinned Silero voice activity model (ADR 0014); typed in typings/
+  "sounddevice>=0.5,<0.6",      # MIT: microphone and speaker via the system PortAudio (ADR 0014); typed in typings/
+  "jeepney>=0.9,<1",            # MIT: xdg-desktop-portal GlobalShortcuts D-Bus client (ADR 0016); typed in typings/
 ]
 
 [project.scripts]
 orvane = "orvane_cli.main:main"
 orvane-daemon = "orvane_daemon.main:main"
+orvane-audio = "orvane_audio.main:main"
 
 [project.optional-dependencies]
 dev = [
@@ -36,7 +42,7 @@ build-backend = "hatchling.build"
 
 # Code lives in packages/orvane (the blueprint's packages/ folder) and imports as `orvane`.
 [tool.hatch.build.targets.wheel]
-packages = ["packages/orvane", "apps/daemon/orvane_daemon", "apps/cli/orvane_cli"]
+packages = ["packages/orvane", "apps/daemon/orvane_daemon", "apps/cli/orvane_cli", "apps/audio/orvane_audio"]
 
 [tool.ruff]
 line-length = 100
@@ -71,7 +77,7 @@ select = [
 ignore = ["D203", "D213", "TRY003"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["orvane", "orvane_daemon", "orvane_cli"]
+known-first-party = ["orvane", "orvane_daemon", "orvane_cli", "orvane_audio"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -81,19 +87,23 @@ convention = "google"
 "apps/cli/**" = ["T201", "PLC0415"]
 "packages/orvane/action/adapters.py" = ["S603", "S607"]
 "apps/daemon/orvane_daemon/auth.py" = ["S105"]
+"typings/**" = ["A002", "N801", "N802", "D"]
 
 [tool.mypy]
 python_version = "3.11"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-mypy_path = "packages:apps/daemon:apps/cli"
+mypy_path = "typings:packages:apps/daemon:apps/cli:apps/tts_piper:apps/audio"
 explicit_package_bases = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["tests"]
+markers = [
+  "real_models: needs pinned models downloaded under $ORVANE_DATA (orvane models download); skipped otherwise",
+]
 addopts = "--import-mode=importlib --strict-markers --cov=packages --cov=apps --cov-report=term-missing --cov-fail-under=85"
 
 [tool.coverage.run]

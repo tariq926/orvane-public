@@ -22,10 +22,14 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] "Undo that" for every R0 action [3 base]
 
 ## Phase 2: Voice (v0.2)
-- [ ] Separate audio process, VAD, streaming STT, sentence TTS, state machine (U18)
-- [ ] Push-to-talk via portal GlobalShortcuts, barge-in, turn detector
-- [ ] Follow-up Window [13], Dictate Anywhere [19], Voice Macros [22]
-- [ ] Model scheduler, Battery-Aware Model Swap [72]
+- [x] Separate audio process, Silero VAD, endpointing, barge-in, state machine, latency waterfall (U18 core)
+- [x] Live transcripts; sentence-streamed TTS; terminal + portal push-to-talk and stop (ADR 0016)
+- [x] Follow-up Window [13]
+- [x] Streaming STT partials via Zipformer (ADR 0017); semantic turn detector
+- [x] Dictate Anywhere [19]; Voice Macros [22]
+- [x] Model scheduler + Battery-Aware Model Swap [72]
+- [x] Echo cancel without PipeWire (in-process NLMS)
+- [x] Phase 2b: Rust audio engine (capture, Silero VAD, endpoint, software AEC, voice socket, portal/terminal shortcuts); Python `orvane-audio` remains full dogfood (STT/TTS/dictate typing)
 
 ## Phase 3: Glass (v0.3)
 - [ ] Verified execution (U5)

@@ -4,7 +4,7 @@ BIN := $(if $(wildcard .venv/bin/python),.venv/bin/,)
 .PHONY: install lint format types test security check
 
 install:
-	$(BIN)pip install -e ".[dev]"
+	$(BIN)pip install -e ".[dev]" -e apps/tts_piper
 	$(BIN)pre-commit install
 
 lint:

@@ -33,6 +33,38 @@ make install   # editable install plus pre-commit hooks
 make check     # lint, format, types, tests with coverage, security scan
 ```
 
+### Trying voice (Linux)
+
+```bash
+sudo apt install libportaudio2      # the microphone and speaker library
+orvane models download whisper-small-en-int8 piper-en-us-ljspeech-medium silero-vad-v6
+# optional streaming partials + Moonshine fallback:
+# orvane models download zipformer-en-streaming-int8 moonshine-base-en-int8
+orvane-daemon                       # terminal 1: wait about 5 s for voice to load
+orvane-audio                        # terminal 2: the microphone opens once connected
+```
+
+Push-to-talk is the default (ADR 0016). On desktops with xdg-desktop-portal GlobalShortcuts,
+**hold Meta+Space** to talk and press **Meta+Esc** to stop (works while another window is
+focused; the first run may ask permission). Otherwise, in the `orvane-audio` terminal,
+**Space** toggles talk and **Esc** stops. The terminal shows what you are saying (`you: …`)
+and the reply (`orvane: …`). You can also talk over a reply to interrupt it. Ctrl-C (or
+closing the terminal) stops either process cleanly.
+
+Force terminal keys: `ORVANE_SHORTCUTS=terminal orvane-audio`. Always-on listening:
+`ORVANE_MIC_MODE=open orvane-audio` (skips portal GlobalShortcuts so Space keeps working for
+typing). After a reply, you have about 30 seconds to speak again without the talk key.
+Short action phrases ("open firefox", "volume down") hit the fast reflex path; long chatty
+requests go through the model and feel slower.
+
+Headphones are not needed: `orvane-audio` loads PipeWire's echo canceller while it runs, so
+the reply coming out of the speakers does not interrupt itself, and unloads it on exit
+(ADR 0014). Without PipeWire it warns and falls back to stricter interruption; then wear
+headphones to talk over replies.
+
+Tests that need the downloaded models: `pytest -m real_models` (with `ORVANE_DATA` set if
+the models are not in `~/.local/share/orvane`).
+
 - Design: [docs/blueprint.md](docs/blueprint.md)
 - Process and phases: [docs/sdlc.md](docs/sdlc.md)
 - Rules for every change, human or AI: [AGENTS.md](AGENTS.md)
