@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated, Final, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue, StringConstraints
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, StringConstraints
 
+from orvane.action.spend import CurrencyCode
 from orvane.action.types import Rollback
 from orvane.kernel.risk import Reversibility, RiskTier
 
@@ -49,8 +50,9 @@ class ActionExecutedMeta(BaseModel):
     """Plaintext metadata for an executed action (structural only).
 
     `compensating` and `commits` say why it ran (`RunRole`); both are false for a requested
-    action. `commits` was added for the Outbox (ADR 0020) and defaults to false, so events
-    written before it validate unchanged.
+    action. `commits` (ADR 0020) and `spent_minor` and `currency` (ADR 0023) have defaults, so
+    events written before them validate unchanged. Spend is metadata on purpose: a forget does
+    not shred it, so forgetting can never reset a budget.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -60,6 +62,9 @@ class ActionExecutedMeta(BaseModel):
     reversibility: Annotated[Reversibility, BeforeValidator(_coerce_reversibility)]
     compensating: bool = False
     commits: bool = False
+    spent_minor: Annotated[int, Field(ge=0)] = 0
+    """What it spent, in minor units of `currency` (Spending Guardrails, ADR 0023)."""
+    currency: CurrencyCode | None = None
 
 
 class InvocationRecord(BaseModel):

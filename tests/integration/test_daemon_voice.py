@@ -211,7 +211,10 @@ async def test_voice_cannot_confirm_a_tier_2_action_even_in_dev_mode(
     await _speak_one_turn(voice)
     turn = await _recorded_turn(daemon.services)
 
-    assert " ".join(speech.said) == SPOKEN_NEEDS_CONFIRMATION
+    assert " ".join(speech.said) == (
+        "Move ~/report.txt to ~/archive.txt. You can undo this. "
+        "To approve, type orvane approve, or say no."
+    )
     assert turn.outcome is TurnOutcome.SPOKEN
     assert (daemon.home / "report.txt").is_file()
     assert not (daemon.home / "archive.txt").exists()

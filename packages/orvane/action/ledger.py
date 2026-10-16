@@ -15,6 +15,7 @@ from orvane.action.event_types import (
     ActionUnverifiedPayload,
     InvocationRecord,
 )
+from orvane.action.spend import spend_amount
 from orvane.action.types import Rollback, RunRole, ToolOutcome, Unverified
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import EventDraft, EventId, SessionId
@@ -60,12 +61,15 @@ def action_executed_draft(
             (ADR 0019, ADR 0020).
         data_class: Sensitivity of the arguments and result.
     """
+    spent = spend_amount(outcome.manifest.spend, outcome.args) if role is RunRole.ACTION else 0
     meta = ActionExecutedMeta(
         tool=outcome.manifest.id,
         risk=outcome.manifest.risk,
         reversibility=outcome.manifest.reversibility,
         compensating=role is RunRole.UNDO,
         commits=role is RunRole.COMMIT,
+        spent_minor=spent,
+        currency=outcome.manifest.spend.currency if spent else None,
     )
     commit = outcome.commit
     payload = ActionExecutedPayload(

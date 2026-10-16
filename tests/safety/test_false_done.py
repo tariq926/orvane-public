@@ -27,12 +27,12 @@ _CASES: dict[str, tuple[Args, ...]] = {
     "notes.create": ({"title": "Groceries", "body": "milk"},),
 }
 _PROCESS_LEVEL_ONLY = frozenset({"system.type_text"})
+"""Tools whose effect cannot be observed yet (typed text needs screen reading, Phase 6)."""
 _TIER_3 = frozenset({"files.delete"})
 """Tools the Phase 1 mode refuses; their false-done case runs in a mode that allows tier 3."""
 UP_TO_TIER_3 = ModeDefinition(
     allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL, RiskTier.DESTRUCTIVE)
 )
-"""Tools whose effect cannot be observed yet (typed text needs screen reading, Phase 6)."""
 
 
 def _silently_failing(home: Path, args: Args) -> Phase1Ports:

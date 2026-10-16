@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -88,6 +89,18 @@ def _request_json(
     return data
 
 
+def _try_request_json(
+    method: str, path: str, *, timeout: float = DEFAULT_HTTP_TIMEOUT
+) -> dict[str, object] | None:
+    """Call the daemon like `_request_json`, but return None when it is not running."""
+    try:
+        with httpx.Client(base_url=_base_url(), timeout=timeout) as client:
+            client.get("/v1/health", headers=_auth_headers())
+    except httpx.ConnectError:
+        return None
+    return _request_json(method, path, timeout=timeout)
+
+
 def _post(
     path: str,
     payload: object,
@@ -118,6 +131,11 @@ def cmd_chat(args: argparse.Namespace) -> None:
         _report_held(data)
     elif kind == "stopped":
         _print_stopped(data)
+    elif kind == "approval":
+        print(_card_text(data))
+        print("Approve with: orvane approve", data.get("approval"))
+    elif kind == "declined":
+        print("Declined; it will not run.")
     else:
         print(json.dumps(data, allow_nan=False))
 
@@ -176,6 +194,154 @@ def _report_cannot_undo(data: dict[str, object]) -> NoReturn:
     message = cannot_undo_message(tool if isinstance(tool, str) else None, reversibility)
     print(message, file=sys.stderr)
     raise SystemExit(1)
+
+
+def cmd_doctor(args: argparse.Namespace) -> None:
+    """Check this machine and its models, or with `--security` audit the installation."""
+    if args.security:
+        _security_audit()
+        return
+    from orvane_cli import doctor
+    from orvane_daemon.stack import default_data_dir
+
+    status = doctor.run(
+        config_dir=Path(os.environ.get("ORVANE_CONFIG", "config")).resolve(),
+        data_dir=default_data_dir(),
+        benchmark_speed=args.benchmark,
+        apply=args.apply,
+    )
+    raise SystemExit(status)
+
+
+def _security_audit() -> None:
+    """Print the daemon's full self-audit, or the checks that need no daemon if it is down."""
+    data = _try_request_json("GET", "/v1/doctor/security", timeout=120.0)
+    if data is None:
+        print("The daemon is not running: checking what can be checked without it.\n")
+        data = _local_audit()
+    findings = data.get("findings")
+    for finding in findings if isinstance(findings, list) else []:
+        if isinstance(finding, dict):
+            print(_finding_text(finding))
+    status = data.get("status")
+    print(f"\nOverall: {str(status).upper()}")
+    if status == "fail":
+        raise SystemExit(1)
+
+
+def _finding_text(finding: dict[str, object]) -> str:
+    line = f"{str(finding.get('status')).upper():5} {finding.get('check')}: {finding.get('detail')}"
+    fix = finding.get("fix")
+    return f"{line}\n      fix: {fix}" if fix and finding.get("status") != "ok" else line
+
+
+def _local_audit() -> dict[str, object]:
+    """Run the checks that need no daemon: files, keys, policy and models."""
+    from orvane.glassbox.modes import ModesConfig
+    from orvane.glassbox.self_audit import AuditFacts, audit
+    from orvane_daemon.api import audit_body
+    from orvane_daemon.doctor import keychain_facts, model_facts, path_facts
+    from orvane_daemon.stack import default_data_dir
+
+    config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
+    data_dir = default_data_dir()
+    facts = AuditFacts(
+        uid=os.getuid(),
+        listeners=None,
+        paths=path_facts(data_dir, config_dir),
+        keys=keychain_facts(keyring),
+        modes=ModesConfig.load(config_dir / "modes.yaml").modes,
+        safe_mode=None,
+        outbox_orphans=None,
+        models=model_facts(config_dir, data_dir),
+    )
+    report: dict[str, object] = {}
+    report.update(audit_body(audit(facts)))
+    return report
+
+
+def cmd_why(args: argparse.Namespace) -> None:
+    """Explain why an action happened: the most recent, or one from `orvane undo --list`."""
+    data = _post("/v1/why", {} if args.action is None else {"action": args.action})
+    print(data.get("text", ""))
+
+
+def cmd_approvals(_: argparse.Namespace) -> None:
+    """List the actions waiting for approval, newest first."""
+    cards = _approval_cards()
+    if not cards:
+        print("Nothing is waiting for approval.")
+        return
+    for card in cards:
+        print(_card_text(card))
+
+
+def cmd_approve(args: argparse.Namespace) -> None:
+    """Grant an approval; for a tier 3 action, give the code shown on the Orvane screen."""
+    card = _chosen_card(args.approval)
+    code = args.code
+    if card.get("factor") == "code" and code is None:
+        code = getpass.getpass("Code shown on the Orvane screen: ").strip()
+    payload: dict[str, object] = {"approval": card["approval"]}
+    if code is not None:
+        payload["code"] = code
+    _report(_post("/v1/approve", payload))
+
+
+def cmd_decline(args: argparse.Namespace) -> None:
+    """Refuse an approval; its action will not run."""
+    card = _chosen_card(args.approval)
+    _report(_post("/v1/decline", {"approval": card["approval"]}))
+
+
+def _approval_cards() -> list[dict[str, object]]:
+    cards = _request_json("GET", "/v1/approvals").get("approvals")
+    return [card for card in cards if isinstance(card, dict)] if isinstance(cards, list) else []
+
+
+def _chosen_card(approval: str | None) -> dict[str, object]:
+    """The approval named, or the newest one; exit if there is none."""
+    cards = _approval_cards()
+    chosen = next((c for c in cards if c.get("approval") == approval), None) if approval else None
+    if approval is None and cards:
+        chosen = cards[0]
+    if chosen is None:
+        print("Nothing is waiting for approval.", file=sys.stderr)
+        raise SystemExit(1)
+    return chosen
+
+
+def _card_text(card: dict[str, object]) -> str:
+    how = "needs the code on the Orvane screen" if card.get("factor") == "code" else "needs a yes"
+    return f"{card.get('approval')}  {card.get('summary')}. {card.get('consequence')} ({how})"
+
+
+def _report(data: dict[str, object]) -> None:
+    """Print what happened to an approval in plain words, exiting nonzero if nothing ran."""
+    kind = data.get("kind")
+    if kind == "declined":
+        print("Declined; it will not run.")
+        return
+    if kind == "held":
+        _report_held(data)
+        return
+    if kind == "action":
+        print("Done.")
+        return
+    reason = data.get("reason")
+    print(_REFUSALS.get(str(reason), f"Not done: {reason}."), file=sys.stderr)
+    raise SystemExit(1)
+
+
+_REFUSALS: Final = {
+    "WrongCodeError": "That code does not match.",
+    "SecondFactorRequiredError": "This needs the code shown on the Orvane screen.",
+    "NoSuchApprovalError": "That approval is no longer waiting (used, declined or stopped).",
+    "ApprovalExpiredError": "That approval expired; ask for the action again.",
+    "SafeModeError": "Safe mode is on. Type orvane resume to continue.",
+    "StoppedError": "A stop came first, so it did not run.",
+    "PolicyDeniedError": "The current mode does not allow it.",
+}
 
 
 def cmd_stop(_: argparse.Namespace) -> None:
@@ -309,6 +475,41 @@ def cmd_models_verify(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _add_safety_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Stop, panic, resume, the self-audit and Explain-Why."""
+    sub.add_parser("stop", help="Stop everything and cancel the Outbox").set_defaults(func=cmd_stop)
+    sub.add_parser("panic", help="Stop everything and enter safe mode").set_defaults(func=cmd_panic)
+    sub.add_parser("resume", help="Leave safe mode").set_defaults(func=cmd_resume)
+    doctor = sub.add_parser("doctor", help="Check this installation")
+    doctor.add_argument(
+        "--security", action="store_true", help="Run the security self-audit (fails on problems)"
+    )
+    doctor.add_argument(
+        "--benchmark", action="store_true", help="Time the configured model on this machine"
+    )
+    doctor.add_argument(
+        "--apply", action="store_true", help="Write the recommended model to config/models.yaml"
+    )
+    doctor.set_defaults(func=cmd_doctor)
+    why = sub.add_parser("why", help="Explain why an action happened (the latest by default)")
+    why.add_argument("action", nargs="?", help="Action id from `orvane undo --list`")
+    why.set_defaults(func=cmd_why)
+
+
+def _add_approval_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """List, approve and decline actions waiting for approval."""
+    sub.add_parser("approvals", help="List actions waiting for approval").set_defaults(
+        func=cmd_approvals
+    )
+    approve = sub.add_parser("approve", help="Approve a waiting action (newest by default)")
+    approve.add_argument("approval", nargs="?", help="Approval id from `orvane approvals`")
+    approve.add_argument("--code", help="The code shown on the Orvane screen (else prompted)")
+    approve.set_defaults(func=cmd_approve)
+    decline = sub.add_parser("decline", help="Decline a waiting action (newest by default)")
+    decline.add_argument("approval", nargs="?", help="Approval id from `orvane approvals`")
+    decline.set_defaults(func=cmd_decline)
+
+
 def main() -> NoReturn:
     """Parse arguments and run the selected subcommand."""
     parser = argparse.ArgumentParser(prog="orvane")
@@ -321,9 +522,8 @@ def main() -> NoReturn:
     undo.add_argument("action", nargs="?", help="Id of an action from `orvane undo --list`")
     undo.add_argument("--list", action="store_true", help="List the actions that can be undone")
     undo.set_defaults(func=cmd_undo)
-    sub.add_parser("stop", help="Stop everything and cancel the Outbox").set_defaults(func=cmd_stop)
-    sub.add_parser("panic", help="Stop everything and enter safe mode").set_defaults(func=cmd_panic)
-    sub.add_parser("resume", help="Leave safe mode").set_defaults(func=cmd_resume)
+    _add_safety_commands(sub)
+    _add_approval_commands(sub)
     sub.add_parser("health", help="Check daemon health").set_defaults(func=cmd_health)
     verify = sub.add_parser("ledger", help="Ledger maintenance")
     verify_sub = verify.add_subparsers(dest="ledger_cmd", required=True)

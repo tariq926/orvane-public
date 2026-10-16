@@ -17,6 +17,7 @@ from typing import Final, Protocol
 
 from orvane.common.errors import OrvaneError
 from orvane.common.log import get_logger
+from orvane.common.secrets_shield import shield
 from orvane.voice.errors import ConnectionClosedError
 from orvane.voice.protocol import BYTES_PER_SECOND, MAX_TEXT_CHARS
 
@@ -40,8 +41,8 @@ class PartialFeeder(Protocol):
 
 
 def display_text(transcript: str) -> str:
-    """Trim `transcript` to what one display message carries: its end, marked if cut."""
-    text = transcript.strip()
+    """Hide secrets in `transcript` and trim it to one display message: its end, marked if cut."""
+    text = shield(transcript.strip())
     if len(text) <= MAX_TEXT_CHARS:
         return text
     return _ELLIPSIS + text[-(MAX_TEXT_CHARS - len(_ELLIPSIS)) :]

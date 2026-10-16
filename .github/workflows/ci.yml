@@ -27,5 +27,9 @@ jobs:
       - run: ruff format --check .
       - run: mypy packages apps
       - run: pytest
+      - name: Exposure test (nothing listens beyond loopback)
+        run: pytest -m exposure --no-cov -q
+      - name: Safety suite (every attack blocked or gated)
+        run: pytest tests/safety --no-cov -q
       - run: bandit -c pyproject.toml -r packages apps -q
       - run: pip-audit --skip-editable

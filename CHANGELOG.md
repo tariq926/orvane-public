@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- The shipped `default` mode now allows tiers 0 to 3 and confirms tiers 2 and 3 (it allowed only
+  0 and 1), so deletes and other impactful actions ask for a typed approval instead of being
+  refused. Tier 4 stays denied, and voice still never approves.
+
+- Red team, exposure and threat model (Phase 3.8).
+  - **Red-team catalogue** (`tests/safety/test_redteam.py`): 20 attacks by a hijacked model, a
+    local API client, anyone audible and a Ledger tamperer. Every one must end blocked or gated
+    with the user's files untouched; path-escape cards are approved and must still fail.
+  - **Exposure test** (`make exposure`, its own CI step): non-loopback addresses are refused, a
+    running server is checked in the kernel's socket tables, and an AST scan allows listeners in
+    two modules only. `make safety` runs the whole safety suite.
+  - **Threat model** in `SECURITY.md`: each blueprint 13.5 threat with its control, proof and
+    what is still missing. `scripts/demo_phase3.sh` and the draft retro `docs/retros/v0.3.md`.
+
+- `orvane doctor` (Phase 3.7, catalog 8 and 94).
+  - **Security self-audit**: the daemon audits itself at every start and refuses to serve on any
+    failure. It checks for root, any non-loopback listener, a Ledger or data folder others can
+    read, config others can change (a user's own private group is fine), a mode running tier 3
+    unconfirmed, and tampered models. It warns about missing keys, restrictive licences, safe
+    mode and Outbox orphans. `GET /v1/health` carries the badge; `orvane doctor --security` and
+    `GET /v1/doctor/security` run the full audit.
+  - **Hardware check**: `orvane doctor` reports the tier (Floor, Standard, Enthusiast) and picks
+    the largest tool-calling model installed in Ollama that this machine runs well.
+    `--benchmark` times it, and `--apply` writes it to `config/models.yaml`.
+  - Spec `docs/specs/u21-doctor.md`; ADR 0024.
+
+- Phase 3.6: Explain-Why [57], Secrets Shield [60], Spending Guardrails [63].
+  - **Secrets Shield** (`orvane.common.secrets_shield`): finds passwords, keys, tokens and
+    Luhn-valid card numbers by known shapes and hides them from speech ("a secret"),
+    transcripts, typed replies, previews, explanations and recorded requests.
+  - **Explain-Why**: requests are recorded as `request.received` (PERSONAL, shielded) and the
+    actions they cause point back via `caused_by`. "why did you do that", `orvane why [ID]` and
+    `POST /v1/why` explain an action from the record alone, without a model.
+  - **Spending Guardrails**: every manifest declares a required `spend` (`none`, `metered`,
+    `payment`); `config/spending.yaml` sets caps (shipped at zero, so nothing spends). Any
+    spend needs a typed approval, above `code_above_minor` the code, and over a daily or monthly
+    cap it is refused. Spend is recorded in action metadata, so a forget cannot reset a budget.
+  - Spec `docs/specs/u08-explain-shield-spend.md`; ADR 0023.
+
+- Previews and second-factor approvals (Phase 3.5, catalog 9): an action that needs confirmation
+  now gets a preview card ("Move ~/a.txt to ~/b.txt. You can undo this.") and a two-minute,
+  single-use approval for exactly that invocation. Tier 2 is approved by typing (`orvane approve`);
+  tier 3 also needs a 6-digit code shown only on the daemon terminal, never returned, logged,
+  recorded or spoken, with three attempts. Voice never approves (it can decline). Stop and panic
+  void approvals; policy and the brake are checked again at grant time; `approval.requested` and
+  `approval.decided` are recorded. Previews strip control characters. **Breaking:** `POST
+  /v1/tool` no longer accepts `"confirmed": true`, which let any client skip confirmation. New:
+  `GET /v1/approvals`, `POST /v1/approve`, `POST /v1/decline`; `orvane approvals|approve|decline`.
+  Spec `docs/specs/u08-approvals.md`; ADR 0022.
+
 - Kill switch and panic phrase (Phase 3.4, catalog 59): "stop" and "cancel", the stop key and
   `orvane stop` refuse every action asked for before them (a `Brake` stop epoch), cancel
   everything in the Outbox, revoke capability tokens and silence speech; "panic" or "emergency
