@@ -6,6 +6,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import keyring
+
 from orvane.action.adapters import (
     DesktopAppLauncher,
     FreedesktopTrash,
@@ -29,6 +31,7 @@ from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModesConfig
 from orvane.glassbox.policy import PolicyEngine
 from orvane.glassbox.safety import Brake, KillSwitch
+from orvane.glassbox.self_audit import Status
 from orvane.glassbox.spending import SPENDING_CONFIG_FILENAME, SpendingConfig, SpendingGuard
 from orvane.glassbox.tokens import TokenStore
 from orvane.glassbox.undo import UndoHistory
@@ -40,6 +43,7 @@ from orvane.reflex.matcher import Reflex
 from orvane.reflex.packs import bundled_packs
 from orvane.voice.macros import MacroConfigError, VoiceMacro, load_voice_macros
 from orvane_daemon.approval_display import TerminalCodeDisplay
+from orvane_daemon.auth import PasswordStore
 from orvane_daemon.cognition_wiring import build_model_client
 
 _log = get_logger(__name__)
@@ -59,6 +63,8 @@ class ServiceDeps:
     trash: Path
     model_client: ModelClient | None = None
     code_display: CodeDisplay = field(default_factory=lambda: TerminalCodeDisplay(sys.stdout))
+    keychain: PasswordStore = field(default_factory=lambda: keyring)
+    """The OS keychain; the self-audit asks it only whether Orvane's entries exist."""
     """Where tier 3 approval codes are shown: the daemon's terminal, and nowhere else."""
 
 
@@ -79,6 +85,11 @@ class DaemonServices:
     data_dir: Path
     registry: ToolRegistry
     macros: tuple[VoiceMacro, ...]
+    config_dir: Path
+    keychain: PasswordStore
+    """Read by the self-audit for which entries exist, never their values."""
+    audit_status: Status = Status.SKIP
+    """The last self-audit's result: the health badge."""
 
 
 def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient | None]:
@@ -137,6 +148,8 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         data_dir=deps.data_dir,
         registry=registry,
         macros=macros,
+        config_dir=deps.config_dir,
+        keychain=deps.keychain,
     )
     return services, http
 

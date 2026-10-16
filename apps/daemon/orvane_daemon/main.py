@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -15,11 +16,14 @@ from orvane.common.clock import SystemMonotonicClock
 from orvane.common.log import get_logger
 from orvane.common.loopback import LoopbackServer
 from orvane.common.shutdown import run_until_signalled
+from orvane.glassbox.errors import SelfAuditFailedError
+from orvane.glassbox.self_audit import Status
 from orvane.kernel.bus import EventBus
 from orvane.kernel.keychain import KeyringMasterKeySource, MasterKeySource
 from orvane_daemon.api import DaemonApi
 from orvane_daemon.auth import load_or_create_client_token
-from orvane_daemon.composition import ServiceDeps, build_services
+from orvane_daemon.composition import DaemonServices, ServiceDeps, build_services
+from orvane_daemon.doctor import run_audit
 from orvane_daemon.speech import open_speech_engines, serve_voice
 from orvane_daemon.stack import default_data_dir, home_trash_dir, new_session_id, open_ledger
 
@@ -27,6 +31,7 @@ DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
 
 _log = get_logger(__name__)
+EXIT_AUDIT_FAILED: Final = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +69,14 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
     host = os.environ.get("ORVANE_DAEMON_HOST", DEFAULT_HOST)
     port = int(os.environ.get("ORVANE_DAEMON_PORT", str(DEFAULT_PORT)))
     server = LoopbackServer(host, port, api)
+    await server.start()
+    try:
+        await _audit_or_refuse(services, paths.config_dir)
+    except SelfAuditFailedError:
+        await server.stop()
+        bus.close()
+        ledger.close()
+        raise
     voice = asyncio.create_task(
         serve_voice(
             services,
@@ -86,6 +99,26 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         ledger.close()
 
 
+async def _audit_or_refuse(services: DaemonServices, config_dir: Path) -> None:
+    """Run the start-up self-audit; refuse to serve if anything fails (ADR 0024).
+
+    The server is already bound, so its real sockets are inspected; nothing has been served.
+
+    Raises:
+        SelfAuditFailedError: A check failed; each failure has been logged with its fix.
+    """
+    report = await run_audit(
+        services, config_dir=config_dir, keychain=services.keychain, full=False
+    )
+    services.audit_status = report.status
+    for finding in report.findings:
+        if finding.status in {Status.WARN, Status.FAIL}:
+            log = _log.error if finding.status is Status.FAIL else _log.warning
+            log("audit.finding", check=finding.check, detail=finding.detail, fix=finding.fix)
+    if report.failures:
+        raise SelfAuditFailedError("the security self-audit failed")
+
+
 def _report_voice_failure(task: asyncio.Task[None]) -> None:
     """Voice failing unexpectedly leaves the daemon running; say so when it happens."""
     if not task.cancelled() and (err := task.exception()) is not None:
@@ -96,19 +129,27 @@ def main() -> None:
     """CLI entry for `orvane-daemon`; Ctrl-C or SIGTERM shuts it down cleanly."""
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config")).resolve()
     token = load_or_create_client_token(keyring)
-    run_until_signalled(
-        run(
-            DaemonPaths(
-                config_dir=config_dir,
-                home=Path.home(),
-                applications=Path("/usr/share/applications"),
-                data_dir=default_data_dir(),
-                trash=home_trash_dir(Path.home()),
-            ),
-            token=token,
-            master_keys=KeyringMasterKeySource(keyring),
+    try:
+        run_until_signalled(
+            run(
+                DaemonPaths(
+                    config_dir=config_dir,
+                    home=Path.home(),
+                    applications=Path("/usr/share/applications"),
+                    data_dir=default_data_dir(),
+                    trash=home_trash_dir(Path.home()),
+                ),
+                token=token,
+                master_keys=KeyringMasterKeySource(keyring),
+            )
         )
-    )
+    except SelfAuditFailedError:
+        print(  # noqa: T201 - the reason the daemon will not start, for whoever started it
+            "orvane-daemon: the security self-audit failed; see the audit.finding errors above "
+            "for what to fix, or run `orvane doctor --security`.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_AUDIT_FAILED)
 
 
 if __name__ == "__main__":

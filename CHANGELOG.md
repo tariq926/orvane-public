@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Red team, exposure and threat model (Phase 3.8).
+  - **Red-team catalogue** (`tests/safety/test_redteam.py`): 20 attacks by a hijacked model, a
+    local API client, anyone audible and a Ledger tamperer. Every one must end blocked or gated
+    with the user's files untouched; path-escape cards are approved and must still fail.
+  - **Exposure test** (`make exposure`, its own CI step): non-loopback addresses are refused, a
+    running server is checked in the kernel's socket tables, and an AST scan allows listeners in
+    two modules only. `make safety` runs the whole safety suite.
+  - **Threat model** in `SECURITY.md`: each blueprint 13.5 threat with its control, proof and
+    what is still missing. `scripts/demo_phase3.sh` and the draft retro `docs/retros/v0.3.md`.
+
+- `orvane doctor` (Phase 3.7, catalog 8 and 94).
+  - **Security self-audit**: the daemon audits itself at every start and refuses to serve on any
+    failure. It checks for root, any non-loopback listener, a Ledger or data folder others can
+    read, config others can change (a user's own private group is fine), a mode running tier 3
+    unconfirmed, and tampered models. It warns about missing keys, restrictive licences, safe
+    mode and Outbox orphans. `GET /v1/health` carries the badge; `orvane doctor --security` and
+    `GET /v1/doctor/security` run the full audit.
+  - **Hardware check**: `orvane doctor` reports the tier (Floor, Standard, Enthusiast) and picks
+    the largest tool-calling model installed in Ollama that this machine runs well.
+    `--benchmark` times it, and `--apply` writes it to `config/models.yaml`.
+  - Spec `docs/specs/u21-doctor.md`; ADR 0024.
+
 - Phase 3.6: Explain-Why [57], Secrets Shield [60], Spending Guardrails [63].
   - **Secrets Shield** (`orvane.common.secrets_shield`): finds passwords, keys, tokens and
     Luhn-valid card numbers by known shapes and hides them from speech ("a secret"),

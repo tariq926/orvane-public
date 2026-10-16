@@ -108,3 +108,7 @@ class SpendingCapError(SpendingError):
         """Name the cap that would be exceeded."""
         super().__init__(f"that would go over the {period}ly spending cap")
         self.period = period
+
+
+class SelfAuditFailedError(GlassBoxError):
+    """The security self-audit found a failure, so the daemon will not serve (ADR 0024)."""
