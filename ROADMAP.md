@@ -37,7 +37,8 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Outbox [89] (U19): R2 actions held with a countdown, undo cancels, start-up cancels; first R2 tool `files.delete`
 - [ ] R3 "cannot be undone" preview path (with previews, 3.5)
 - [ ] Previews and second factor [9]
-- [ ] Panic phrase [59], Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]
+- [x] Kill switch and panic phrase [59]: stop/cancel/panic control phrases, stop key, `orvane stop|panic|resume`, Ledger-backed safe mode
+- [ ] Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]
 - [ ] `orvane doctor` [8] and `--security` [94]
 - [ ] Red-team suite, exposure test, threat model
 

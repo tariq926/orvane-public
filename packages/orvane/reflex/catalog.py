@@ -19,6 +19,7 @@ class IntentKind(StrEnum):
 
     STOP = "stop"
     CANCEL = "cancel"
+    PANIC = "panic"
     UNDO = "undo"
     TELL_TIME = "time.tell"
     SET_VOLUME = "volume.set"
@@ -39,7 +40,7 @@ class SlotType(StrEnum):
     """An app's name or learned alias, resolved to exactly one installed app."""
 
 
-CONTROL_KINDS: Final = frozenset({IntentKind.STOP, IntentKind.CANCEL})
+CONTROL_KINDS: Final = frozenset({IntentKind.STOP, IntentKind.CANCEL, IntentKind.PANIC})
 """The safety net: built into code for every language, and never shadowed by another intent."""
 
 SIGNATURES: Final[Mapping[IntentKind, Mapping[str, SlotType]]] = MappingProxyType(
@@ -104,6 +105,13 @@ class Cancel:
 
 
 @dataclass(frozen=True, slots=True)
+class Panic:
+    """Stop everything and enter safe mode until a typed resume."""
+
+    kind: ClassVar = IntentKind.PANIC
+
+
+@dataclass(frozen=True, slots=True)
 class Undo:
     """Undo the most recent undoable action."""
 
@@ -162,13 +170,24 @@ class OpenApp:
 
 
 Intent: TypeAlias = (
-    Stop | Cancel | Undo | TellTime | SetVolume | VolumeUp | VolumeDown | Mute | Unmute | OpenApp
+    Stop
+    | Cancel
+    | Panic
+    | Undo
+    | TellTime
+    | SetVolume
+    | VolumeUp
+    | VolumeDown
+    | Mute
+    | Unmute
+    | OpenApp
 )
 
 _WITHOUT_SLOTS: Final[Mapping[IntentKind, Intent]] = MappingProxyType(
     {
         IntentKind.STOP: Stop(),
         IntentKind.CANCEL: Cancel(),
+        IntentKind.PANIC: Panic(),
         IntentKind.UNDO: Undo(),
         IntentKind.TELL_TIME: TellTime(),
         IntentKind.VOLUME_UP: VolumeUp(),

@@ -20,9 +20,11 @@ from orvane.action.errors import ActionNotVerifiedError, NothingToUndoError, Not
 from orvane.action.types import Rollback, ToolInvocation, ToolOutcome
 from orvane.common.errors import OrvaneError
 from orvane.glassbox.errors import ConfirmationRequiredError
+from orvane.glassbox.safety import StopSource
 from orvane.kernel.risk import Reversibility
+from orvane.reflex.catalog import CONTROL_KINDS, Intent, IntentKind
 from orvane.reflex.intent_tools import invocation_for
-from orvane.reflex.matcher import Unmatched
+from orvane.reflex.matcher import ReflexMatch, Unmatched
 from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.macros import match_macro
 from orvane.voice.sentences import split_sentences
@@ -30,6 +32,8 @@ from orvane_daemon.composition import DaemonServices
 from orvane_daemon.planner import PlannerDeps, PlannerResult, stream_plan_utterance
 
 TIME_REPLY_FORMAT: Final = "It is %H:%M on %A, %B %d, %Y."
+VOICE_PRINCIPAL: Final = "user:voice"
+"""Who a spoken utterance comes from; its control phrases are recorded as spoken."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +57,14 @@ class Held:
 
     tool: str
     seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class Stopped:
+    """A stop or panic: everything asked for so far is refused and the Outbox is empty."""
+
+    cancelled: int
+    safe_mode: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +98,7 @@ class CannotUndo:
     reversibility: Reversibility | None
 
 
-UtteranceOutcome = Replied | Acted | Held | NoMatch | Denied | Unconfirmed | CannotUndo
+UtteranceOutcome = Replied | Acted | Held | Stopped | NoMatch | Denied | Unconfirmed | CannotUndo
 
 
 async def handle_utterance(
@@ -122,6 +134,7 @@ async def stream_utterance(
     *,
     principal: str,
     marker: StageMarker | None = None,
+    since: int | None = None,
 ) -> AsyncIterator[str | UtteranceOutcome]:
     """Carry out one utterance, yielding reply sentences as they become speakable.
 
@@ -129,24 +142,37 @@ async def stream_utterance(
     Model text replies yield each sentence as soon as it is complete, then a final `Replied`.
     Action completions yield `Acted` after the tool runs (any speculative sentences already
     yielded from text deltas stay as spoken).
+
+    Control phrases (stop, cancel, panic) are handled first and never reach a macro or a
+    model. Every action is asked for with the stop epoch from when the utterance began
+    (`since`), so a stop said meanwhile refuses it; a macro's steps share their macro's epoch.
     """
     services.gateway.session = services.session
+    if since is None:
+        since = services.gateway.brake.epoch
+    match = services.reflex.match(text)
+    if isinstance(match, ReflexMatch) and match.intent.kind in CONTROL_KINDS:
+        _mark(marker, Stage.ROUTED)
+        yield await _control(services, match.intent, principal)
+        return
     macro = match_macro(text, services.macros)
     if macro is not None:
         _mark(marker, Stage.ROUTED)
         for step in macro.steps:
-            async for item in stream_utterance(services, step, principal=principal, marker=marker):
+            steps = stream_utterance(
+                services, step, principal=principal, marker=marker, since=since
+            )
+            async for item in steps:
                 yield item
         finished = Replied(text=f"Finished {macro.id}.")
         for sentence in split_sentences(finished.text):
             yield sentence
         yield finished
         return
-    match = services.reflex.match(text)
     _mark(marker, Stage.ROUTED)
     if isinstance(match, Unmatched):
         async for item in _stream_plan(
-            services, text, principal, marker, reason=match.reason.value
+            services, text, _Request(principal, marker, since), reason=match.reason.value
         ):
             yield item
         return
@@ -158,10 +184,11 @@ async def stream_utterance(
         return
     invocation = invocation_for(match.intent)
     if invocation is None:
-        async for item in _stream_plan(services, text, principal, marker, reason="no_tool"):
+        plan = _stream_plan(services, text, _Request(principal, marker, since), reason="no_tool")
+        async for item in plan:
             yield item
         return
-    yield await _act(services, invocation, principal)
+    yield await _act(services, invocation, principal, since=since)
 
 
 def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
@@ -173,6 +200,8 @@ def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
             return {"kind": "action", "tool": tool, "result": result}
         case Held(tool=tool, seconds=seconds):
             return {"kind": "held", "tool": tool, "seconds": seconds}
+        case Stopped(cancelled=cancelled, safe_mode=safe_mode):
+            return {"kind": "stopped", "cancelled": cancelled, "safe_mode": safe_mode}
         case NoMatch(reason=reason):
             return {"kind": "no_match", "reason": reason}
         case Denied() | Unconfirmed() | CannotUndo():
@@ -194,11 +223,21 @@ def _not_done_body(outcome: Denied | Unconfirmed | CannotUndo) -> dict[str, Json
             }
 
 
+async def _control(services: DaemonServices, intent: Intent, principal: str) -> UtteranceOutcome:
+    """Stop or panic, from a control phrase; never involves a model."""
+    source = StopSource.VOICE if principal == VOICE_PRINCIPAL else StopSource.TYPED
+    if intent.kind is IntentKind.PANIC:
+        report = await services.kill_switch.panic(source)
+    else:
+        report = await services.kill_switch.stop(source)
+    return Stopped(cancelled=report.cancelled, safe_mode=report.safe_mode)
+
+
 async def _act(
-    services: DaemonServices, invocation: ToolInvocation, principal: str
+    services: DaemonServices, invocation: ToolInvocation, principal: str, *, since: int
 ) -> UtteranceOutcome:
     try:
-        outcome = await services.gateway.execute(invocation, principal=principal)
+        outcome = await services.gateway.execute(invocation, principal=principal, since=since)
     except OrvaneError as err:
         return refusal(err)
     return acted(outcome, hold_s=services.gateway.hold_s)
@@ -211,13 +250,17 @@ def acted(outcome: ToolOutcome, *, hold_s: float) -> Acted | Held:
     return Acted(tool=outcome.manifest.id, result=outcome.result)
 
 
+@dataclass(frozen=True, slots=True)
+class _Request:
+    """Who asked, the turn's timer, and the stop epoch when the utterance began."""
+
+    principal: str
+    marker: StageMarker | None
+    since: int
+
+
 async def _stream_plan(
-    services: DaemonServices,
-    text: str,
-    principal: str,
-    marker: StageMarker | None,
-    *,
-    reason: str,
+    services: DaemonServices, text: str, request: _Request, *, reason: str
 ) -> AsyncIterator[str | UtteranceOutcome]:
     client = services.model_client
     if client is None:
@@ -228,8 +271,9 @@ async def _stream_plan(
         gateway=services.gateway,
         registry=services.registry,
         session=services.session,
-        principal=principal,
-        marker=marker,
+        principal=request.principal,
+        marker=request.marker,
+        since=request.since,
     )
     try:
         async for item in stream_plan_utterance(deps, text):

@@ -17,6 +17,7 @@ from orvane.action.reporting import (
     NOTHING_TO_UNDO,
     cannot_undo_message,
     held_message,
+    stopped_message,
     unconfirmed_message,
 )
 from orvane.action.types import Rollback
@@ -115,6 +116,8 @@ def cmd_chat(args: argparse.Namespace) -> None:
         _report_unconfirmed(data)
     elif kind == "held":
         _report_held(data)
+    elif kind == "stopped":
+        _print_stopped(data)
     else:
         print(json.dumps(data, allow_nan=False))
 
@@ -173,6 +176,32 @@ def _report_cannot_undo(data: dict[str, object]) -> NoReturn:
     message = cannot_undo_message(tool if isinstance(tool, str) else None, reversibility)
     print(message, file=sys.stderr)
     raise SystemExit(1)
+
+
+def cmd_stop(_: argparse.Namespace) -> None:
+    """Stop everything: refuse what was asked so far and cancel everything in the Outbox."""
+    _print_stopped(_post("/v1/stop", {}))
+
+
+def cmd_panic(_: argparse.Namespace) -> None:
+    """Stop everything and enter safe mode until `orvane resume`."""
+    _print_stopped(_post("/v1/panic", {}))
+
+
+def cmd_resume(_: argparse.Namespace) -> None:
+    """Leave safe mode. Only a typed command can; voice never can."""
+    _post("/v1/resume", {})
+    print("Safe mode is off.")
+
+
+def _print_stopped(data: dict[str, object]) -> None:
+    cancelled = data.get("cancelled")
+    print(
+        stopped_message(
+            cancelled if isinstance(cancelled, int) else 0,
+            safe_mode=data.get("safe_mode") is True,
+        )
+    )
 
 
 def cmd_health(_: argparse.Namespace) -> None:
@@ -292,6 +321,9 @@ def main() -> NoReturn:
     undo.add_argument("action", nargs="?", help="Id of an action from `orvane undo --list`")
     undo.add_argument("--list", action="store_true", help="List the actions that can be undone")
     undo.set_defaults(func=cmd_undo)
+    sub.add_parser("stop", help="Stop everything and cancel the Outbox").set_defaults(func=cmd_stop)
+    sub.add_parser("panic", help="Stop everything and enter safe mode").set_defaults(func=cmd_panic)
+    sub.add_parser("resume", help="Leave safe mode").set_defaults(func=cmd_resume)
     sub.add_parser("health", help="Check daemon health").set_defaults(func=cmd_health)
     verify = sub.add_parser("ledger", help="Ledger maintenance")
     verify_sub = verify.add_subparsers(dest="ledger_cmd", required=True)

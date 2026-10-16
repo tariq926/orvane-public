@@ -120,9 +120,12 @@ BUILTIN_PACK: Final = GrammarPack(
     phrases=(
         Phrase(IntentKind.STOP, parse_template("stop", SIGNATURES[IntentKind.STOP])),
         Phrase(IntentKind.CANCEL, parse_template("cancel", SIGNATURES[IntentKind.CANCEL])),
+        Phrase(IntentKind.PANIC, parse_template("panic", SIGNATURES[IntentKind.PANIC])),
+        Phrase(IntentKind.PANIC, parse_template("emergency stop", SIGNATURES[IntentKind.PANIC])),
     ),
 )
-"""The safety net: "stop" and "cancel" work in every language, with or without packs."""
+"""The safety net: "stop", "cancel" and the panic phrases work in every language, with or
+without packs."""
 
 _TemplateText = Annotated[str, StringConstraints(min_length=1, max_length=MAX_TEMPLATE_CHARS)]
 _IntentTemplates = Annotated[

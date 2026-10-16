@@ -187,3 +187,38 @@ async def test_a_malformed_undo_request_is_refused(daemon_url: str, body: bytes)
         response = await client.post("/v1/undo", headers=AUTH, content=body)
 
     assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_panic_and_resume_over_http(daemon_url: str) -> None:
+    async with httpx.AsyncClient(base_url=daemon_url, timeout=10.0) as client:
+        stopped = (await client.post("/v1/stop", headers=AUTH)).json()
+        panicked = (await client.post("/v1/panic", headers=AUTH)).json()
+        refused = (
+            await client.post(
+                "/v1/tool",
+                headers=AUTH,
+                json={"tool": "files.create_folder", "args": {"path": "Blocked"}},
+            )
+        ).json()
+        resumed = (await client.post("/v1/resume", headers=AUTH)).json()
+        allowed = (
+            await client.post(
+                "/v1/tool",
+                headers=AUTH,
+                json={"tool": "files.create_folder", "args": {"path": "Allowed"}},
+            )
+        ).json()
+
+    assert stopped == {"kind": "stopped", "cancelled": 0, "safe_mode": False}
+    assert panicked == {"kind": "stopped", "cancelled": 0, "safe_mode": True}
+    assert refused == {"kind": "denied", "reason": "SafeModeError"}
+    assert resumed == {"kind": "resumed"}
+    assert allowed["kind"] == "action"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/v1/stop", "/v1/panic", "/v1/resume"])
+async def test_the_kill_switch_routes_need_the_client_token(daemon_url: str, route: str) -> None:
+    async with httpx.AsyncClient(base_url=daemon_url, timeout=5.0) as client:
+        assert (await client.post(route)).status_code == 401
