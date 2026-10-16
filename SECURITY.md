@@ -22,4 +22,51 @@ Report privately to the maintainer. Do not open a public issue. A private report
 
 ## Threat model
 
-To be written in Phase 3 (Glass), based on blueprint Section 13.5, and updated with every architecture change.
+Based on blueprint Section 13.5. It is updated with every architecture change and states, for
+each threat, what is built today, the test that proves it, and what is still missing. "Built"
+means enforced in code and covered by `tests/safety` (`make safety`), which runs in CI on every
+change. Nothing here relies on the model refusing.
+
+### Who Orvane defends against
+
+- **A hijacked or mistaken planner model.** It can emit any tool call with any arguments.
+- **A local process holding the API token.** It can call any endpoint of the daemon API.
+- **Anyone audible to the microphone.** That includes a TV, a recording or a cloned voice.
+- **Someone who edits files Orvane reads.** That covers config, models and the Ledger database.
+- **A misconfiguration.** Examples are an exposed port, readable keys or a loosened policy.
+
+The red-team catalogue (`tests/safety/test_redteam.py`) plays these attackers against the real
+daemon services. Every attack must end BLOCKED (refused) or GATED (waiting for a typed
+approval), and must leave the user's files untouched. A test fails if any attack gets through.
+
+### Threats and controls
+
+| Threat | Built now | Proof | Still missing |
+|---|---|---|---|
+| Model hallucinates or is steered into a destructive action | Policy engine with modes, previews, typed approval, a 6-digit code for tier 3, the Outbox countdown for R2, home-folder containment at execution, verified postconditions | `test_redteam`, `test_approval_safety`, `test_outbox_safety`, `test_false_done` | polkit for system actions; R3 "cannot be undone" previews |
+| Hostile web page, email, document or screen text instructs the model | Untrusted text is typed (`UntrustedText`) and unwrapped in exactly one place, the quarantine prompt | `test_untrusted_content_safety` | Handles, quarantine model, taint and flow policy (U7, Phase 4) |
+| Cloned or replayed voice; TV or other people | Voice never approves anything, at any tier; it can stop, cancel and decline. Safe mode is lifted only by typing | `test_redteam` (say yes, say resume), `test_approval_safety`, `test_kill_switch_safety` | Speaker and shared-space defaults (Section 21) |
+| A runaway action | Stop and panic phrases, stop key and `orvane stop`; a stop voids approvals and cancels the Outbox; safe mode is kept in the Ledger | `test_kill_switch_safety`, `test_redteam` (act after a stop) | HUD stop button |
+| Silent failure reported as success | Every tool declares a postcondition; unverified results are reported and rolled back | `test_false_done` | Retry on another rung (U4) |
+| Agent exposed to the network | Loopback-only binding with no option to change it; an AST scan allows listeners in two modules only; the self-audit refuses to start on a non-loopback socket | `test_exposure` (`make exposure`, its own CI step), `test_self_audit_safety` | None known |
+| Local malware abuses the daemon API | A per-client bearer token in the keychain; the API has no flag that skips confirmation; approvals run only the previewed arguments; capability tokens are single-use | `test_redteam` (skip flag, swapped arguments, guessed code, token replay) | Token rotation, per-client scopes |
+| Ledger tampering | Append-only, hash-chained Ledger; undo replays only compensations the manifest declares and the gateway re-checks | `test_ledger_safety`, `test_undo_safety`, `test_redteam` (forged undo) | Signed checkpoints |
+| Secrets leak through logs, speech or previews | Redacting logger; Secrets Shield on speech, transcripts, previews, explanations and recorded requests; crypto-shredding for forget | `test_secrets_safety`, `test_ledger_safety` | Egress gate and classifiers (U14, Phase 4) |
+| Unplanned spending | Every manifest declares its spend; caps ship at zero; any spend needs a typed approval; caps survive a forget | `test_spending_safety` | None known |
+| Malicious model file | Only non-executable formats (GGUF, safetensors, ONNX); hash pinning; the self-audit checks hashes | `test_self_audit_safety` | Model manifest (U20, Phase 4) |
+| Running with too much privilege or loose permissions | The self-audit refuses to start as root, with readable data or with config others can change | `test_self_audit_safety` | None known |
+| Malicious community skill | Not reachable: there is no Skill Hub yet | none | Manifests, scanning, signing, sandbox, revocation |
+| External agent through MCP | Not reachable: Orvane exposes no MCP server yet | none | A separate principal, scoped tokens, a HUD indicator |
+| Forwarded chat; stolen phone with channel access | Not reachable: there are no channels yet | none | Owner pairing, device revocation |
+
+### Residual risks we accept today
+
+- **A user who approves without reading.** Typed approval stops voice and remote spoofing. It
+  cannot stop a user who approves a misleading card. Containment and postconditions still
+  apply after approval; the red-team suite approves path-escape cards and proves they fail.
+- **Same-user malware.** A process running as the user can read what the user can read,
+  including the keychain session. Orvane limits what the API allows; it cannot protect against
+  a compromised account.
+- **Latency on low-end hardware.** On CPU-only machines the planner answers slowly. That does
+  not weaken any control, but it tempts people to loosen modes. The self-audit refuses a mode
+  that runs tier 3 unconfirmed.
