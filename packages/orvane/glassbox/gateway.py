@@ -44,6 +44,7 @@ from orvane.glassbox.errors import GlassBoxError, PolicyDeniedError
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyDecision, PolicyEngine
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
+from orvane.glassbox.safety import Brake
 from orvane.glassbox.tokens import BoundTokenGate, TokenStore
 from orvane.glassbox.undo import UndoEntry, UndoHistory
 from orvane.kernel.events import EventId, LedgerRecord, SessionId
@@ -78,6 +79,7 @@ class ActionGateway:
     writer: EventWriter
     session: SessionId
     history: UndoHistory
+    brake: Brake
     hold_s: float = DEFAULT_HOLD_S
     sleep: Sleep = asyncio.sleep
     _settle: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
@@ -88,12 +90,18 @@ class ActionGateway:
         invocation: ToolInvocation,
         *,
         principal: str,
+        since: int | None = None,
     ) -> ToolOutcome:
         """Check policy, mint a token, run and verify the tool, and record it.
 
         `__undo__` reverses the most recent action, or with an `action` argument the action with
         that event id. A verified delayable action is returned as held: it commits after
         `hold_s` unless undone first.
+
+        Args:
+            invocation: The tool and arguments, or `__undo__`.
+            principal: Who asks.
+            since: The `Brake` epoch when the request began; a stop since then refuses it.
 
         Returns:
             The outcome of an action whose postcondition held.
@@ -107,7 +115,10 @@ class ActionGateway:
             NothingToUndoError: Asked to undo, with nothing (or no such action) to undo.
             NotUndoableError: Asked to undo an action that has no undo, or has committed.
             UndoError: The undo request carried arguments other than an action id.
+            StoppedError: A stop came after the request began.
+            SafeModeError: Safe mode is on and this is not an undo.
         """
+        await self.brake.admit(since=since, undo=invocation.tool == UNDO_TOOL)
         if invocation.tool == UNDO_TOOL:
             return await self._undo(invocation, principal=principal)
         if invocation.tool not in PUBLIC_TOOLS:
@@ -119,14 +130,18 @@ class ActionGateway:
     async def commit_held(self, action: EventId) -> None:
         """Finish the held action `action` now, unless it was undone or already finished.
 
-        The original confirmation carries over to the commit, but the mode is checked again: if it
-        no longer allows the commit, the action is cancelled instead. Failures are logged, not
-        raised: no one is waiting on a countdown, and a held action that could not commit stays
-        held until it is cancelled.
+        The original confirmation carries over to the commit, but safe mode and the mode are
+        checked again: in safe mode, or if the mode no longer allows the commit, the action is
+        cancelled instead. Failures are logged, not raised: no one is waiting on a countdown, and
+        a held action that could not commit stays held until it is cancelled.
         """
         async with self._settle:
             entry = (await self.history.current()).find(action)
             if entry is None or entry.commit is None:
+                return
+            if await self.brake.safe_mode():
+                _log.info("outbox.commit_refused_in_safe_mode", tool=entry.tool)
+                await self._cancel_locked(entry)
                 return
             manifest = self.registry.manifest(entry.commit.tool)
             if (

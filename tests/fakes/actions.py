@@ -22,6 +22,7 @@ from orvane.action.typing import TextTyper
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
+from orvane.glassbox.safety import Brake
 from orvane.glassbox.tokens import TokenStore
 from orvane.glassbox.undo import UndoHistory
 from orvane.kernel.bus import EventBus
@@ -294,6 +295,7 @@ class Phase1Ports:
             writer=EventWriter(EventBus(ledger), actor="user"),
             session=session,
             history=UndoHistory(ledger),
+            brake=Brake(ledger),
             hold_s=HOLD_S,
             sleep=self.timer,
         )

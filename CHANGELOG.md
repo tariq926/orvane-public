@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Kill switch and panic phrase (Phase 3.4, catalog 59): "stop" and "cancel", the stop key and
+  `orvane stop` refuse every action asked for before them (a `Brake` stop epoch), cancel
+  everything in the Outbox, revoke capability tokens and silence speech; "panic" or "emergency
+  stop" and `orvane panic` also enter safe mode, which refuses everything but undo, survives a
+  restart (derived from `safety.panic` / `safety.resume` in the Ledger) and is lifted only by a
+  typed `orvane resume`. Control phrases are handled before macros and models, and no model can
+  trigger or lift any of it. Replies: "Stopped.", "Stopped. I cancelled N waiting actions.",
+  "Safe mode is on...". Spec `docs/specs/u08-kill-switch.md`; ADR 0021.
+
 - U19 Outbox (Phase 3.3): delayable (R2) actions wait in the Outbox for `hold_s` (10 s), then
   commit; "undo that" during the countdown cancels them exactly. Handlers return `ToolEffect`
   (result, undo, commit); an R2 tool missing either is unverified. The Outbox is the undo

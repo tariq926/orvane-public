@@ -25,3 +25,15 @@ class TokenMismatchError(TokenError):
 
 class TokenExpiredError(TokenError):
     """The token has expired or been used up."""
+
+
+class StoppedError(GlassBoxError):
+    """A stop came after this request began, so the action it asked for will not run."""
+
+
+class SafeModeError(GlassBoxError):
+    """Safe mode is on: nothing but undo runs until a typed resume."""
+
+
+class SafetyError(GlassBoxError):
+    """A safety control was used from a source that may not use it."""

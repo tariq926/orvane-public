@@ -204,10 +204,16 @@ def test_control_phrases_are_derived_from_the_phrases() -> None:
     )
 
 
-def test_the_builtin_pack_holds_only_stop_and_cancel() -> None:
+def test_the_builtin_pack_holds_only_the_control_phrases() -> None:
     assert BUILTIN_PACK.language == BUILTIN_LANGUAGE
     assert {phrase.kind for phrase in BUILTIN_PACK.phrases} == {
         IntentKind.STOP,
         IntentKind.CANCEL,
+        IntentKind.PANIC,
     }
-    assert {control.words for control in BUILTIN_PACK.controls} == {("stop",), ("cancel",)}
+    assert {control.words for control in BUILTIN_PACK.controls} == {
+        ("stop",),
+        ("cancel",),
+        ("panic",),
+        ("emergency", "stop"),
+    }
