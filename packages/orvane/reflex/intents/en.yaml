@@ -1,5 +1,6 @@
 # English phrasings of the reflex intents (orvane.reflex.catalog). Template syntax: see
-# orvane.reflex.grammar. "stop" and "cancel" are built in; phrases here add to them.
+# orvane.reflex.grammar. "stop", "cancel", "panic" and "emergency stop" are built in; phrases
+# here add to them.
 language: en
 phrases:
   stop:
@@ -12,6 +13,9 @@ phrases:
     - "cancel it"
     - "never mind"
     - "nevermind"
+  panic:
+    - "panic now"
+    - "emergency stop now"
   undo:
     - "undo [that|it|the last thing|the last action]"
     - "take that back"

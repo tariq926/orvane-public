@@ -1,6 +1,14 @@
 """Errors raised when a tool, manifest or execution step fails."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from orvane.common.errors import OrvaneError
+
+if TYPE_CHECKING:
+    from orvane.action.types import Rollback
+    from orvane.kernel.risk import Reversibility
 
 
 class ActionError(OrvaneError):
@@ -24,4 +32,38 @@ class VerificationError(ActionError):
 
 
 class UndoError(ActionError):
-    """There is nothing to undo, or the compensating action could not be applied."""
+    """An undo was asked for that cannot be carried out."""
+
+
+class NothingToUndoError(UndoError):
+    """No action is waiting to be undone, or none with the requested id."""
+
+
+class NotUndoableError(UndoError):
+    """The most recent action has no undo, so nothing is reversed in its place.
+
+    Attributes:
+        tool: The action that cannot be undone.
+        reversibility: Its declared class, which says whether it ever could be.
+    """
+
+    def __init__(self, tool: str, reversibility: Reversibility) -> None:
+        """Record which action cannot be undone."""
+        super().__init__("the most recent action cannot be undone")
+        self.tool = tool
+        self.reversibility = reversibility
+
+
+class ActionNotVerifiedError(ActionError):
+    """A tool ran but its postcondition did not hold, so it is not done.
+
+    Attributes:
+        tool: The tool that was not confirmed.
+        rollback: What was done about it.
+    """
+
+    def __init__(self, tool: str, rollback: Rollback) -> None:
+        """Record which tool was not confirmed and what happened to its effect."""
+        super().__init__("the action could not be confirmed")
+        self.tool = tool
+        self.rollback = rollback

@@ -22,7 +22,7 @@ goes only to the audio process; it is never logged.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Final, final
 
@@ -80,6 +80,8 @@ class VoiceEngines:
     recorder: TurnRecorder
     streaming: OnlineEngine | None = None
     """When set, live partials feed this online recognizer instead of re-transcribing."""
+    halt: Callable[[], Awaitable[None]] | None = None
+    """Called when the stop key is pressed, to stop everything else too (the kill switch)."""
 
 
 @final
@@ -126,6 +128,8 @@ class VoiceSession:
         self._partials: asyncio.Task[None] | None = None
         self._stt_lock = asyncio.Lock()
         """Held for each transcription until its worker thread finishes, even if cancelled."""
+        self._writer: asyncio.StreamWriter | None = None
+        """The connected audio process, so a stop from elsewhere can silence it."""
 
     @property
     def state(self) -> VoiceState:
@@ -143,12 +147,25 @@ class VoiceSession:
             ConnectionClosedError: The audio process disconnected.
             ProtocolError: It sent something invalid, or a turn longer than the limit.
         """
+        self._writer = writer
         try:
             while True:
                 message = decode_from_audio(*await read_frame(reader))
                 await self._receive(message, writer)
         finally:
+            if self._writer is writer:
+                self._writer = None
             self._forget_conversation()
+
+    async def stop(self) -> None:
+        """Silence speech and drop the current turn now, as the stop key does.
+
+        For stops that did not come from the audio process (a typed panic, say). It does not
+        call `halt`: the caller is already stopping everything else. With no audio process
+        connected there is nothing to silence.
+        """
+        if self._writer is not None:
+            await self._apply(VoiceInput.STOP, self._writer)
 
     async def aclose(self) -> None:
         """Cancel turns still running; for daemon shutdown only, where losing them is accepted."""
@@ -165,6 +182,8 @@ class VoiceSession:
             self._collect(message)
         elif isinstance(message, StopHeard):
             await self._apply(VoiceInput.STOP, writer)
+            if self._engines.halt is not None:
+                await self._engines.halt()
         elif isinstance(message, SpeechStarted | BargeIn):
             await self._start_turn(message, writer)
         elif message.turn != self._turn:

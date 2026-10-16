@@ -1,4 +1,4 @@
-"""Run one tool after policy and a capability token have approved it."""
+"""Run one tool after policy and a capability token have approved it, then verify it (U5)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,10 @@ from typing import Protocol, cast, final
 
 from pydantic import JsonValue
 
-from orvane.action.errors import ExecutionError
-from orvane.action.ports import VolumeControl
+from orvane.action.errors import ExecutionError, VerificationError
 from orvane.action.registry import ToolRegistry
-from orvane.action.types import ToolInvocation, ToolOutcome
-from orvane.action.verify import verify
+from orvane.action.types import RunReport, ToolInvocation, ToolOutcome, Unverified, Verified
+from orvane.kernel.risk import Reversibility
 
 
 class TokenGate(Protocol):
@@ -26,10 +25,9 @@ class TokenGate(Protocol):
 @final
 @dataclass(slots=True)
 class ActionRunner:
-    """Executes tools and verifies postconditions."""
+    """Executes tools between their postcondition's preflight and its check."""
 
     registry: ToolRegistry
-    volume: VolumeControl
 
     async def run(
         self,
@@ -37,21 +35,49 @@ class ActionRunner:
         *,
         principal: str,
         token_gate: TokenGate | None = None,
-    ) -> ToolOutcome:
-        """Run `invocation` and return its outcome."""
+    ) -> RunReport:
+        """Preflight, act and verify `invocation`.
+
+        Returns:
+            `Verified` when the postcondition held, `Unverified` when the tool ran but its
+            effect could not be confirmed. The caller decides whether to roll back.
+
+        Raises:
+            TokenError: The capability token does not authorize this invocation.
+            ExecutionError: The preflight refused the arguments, or the tool failed; either way
+                no success was reported.
+        """
         if token_gate is not None:
             token_gate.consume(invocation, principal=principal)
         manifest = self.registry.manifest(invocation.tool)
         handler = self.registry.handler(invocation.tool)
         try:
-            result, undo = await handler(invocation.args)
+            pending = await self.registry.postcondition(invocation.tool).prepare(invocation.args)
+        except OSError as err:
+            raise ExecutionError("the preflight check failed") from err
+        try:
+            effect = await handler(invocation.args)
         except (OSError, subprocess.SubprocessError) as err:
             # CalledProcessError is SubprocessError, not OSError — voice turns must not crash.
             raise ExecutionError("the operation failed") from err
-        verify(invocation.tool, invocation.args, result, volume=self.volume)
-        return ToolOutcome(
+        outcome = ToolOutcome(
             manifest=manifest,
             args=invocation.args,
-            result=cast(JsonValue, result),
-            undo=undo,
+            result=cast(JsonValue, effect.result),
+            undo=effect.undo,
+            commit=effect.commit,
         )
+        try:
+            await pending.confirm(effect.result)
+        except VerificationError as err:
+            return Unverified(outcome, check=str(err))
+        except OSError:
+            return Unverified(outcome, check="the postcondition could not be read")
+        if manifest.reversibility is Reversibility.DELAYABLE and (
+            effect.undo is None or effect.commit is None
+        ):
+            # Held without a commit it would never finish; without a cancel, never be undone.
+            return Unverified(
+                outcome, check="a delayable action did not say how to finish or cancel it"
+            )
+        return Verified(outcome)

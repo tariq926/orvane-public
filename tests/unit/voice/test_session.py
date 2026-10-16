@@ -787,3 +787,57 @@ async def _wait_until(condition: Callable[[], bool]) -> None:
             return
         await asyncio.sleep(_FAST_PARTIALS)
     raise AssertionError("condition never held")
+
+
+# The kill switch: the stop key asks the daemon to halt; a stop from elsewhere silences speech
+
+
+async def test_the_stop_key_asks_the_daemon_to_halt_everything(engines: _Engines) -> None:
+    halts: list[str] = []
+    both = asyncio.Event()
+
+    async def halt() -> None:
+        halts.append("halt")
+        if len(halts) == 2:
+            both.set()
+
+    session = VoiceSession(
+        VoiceEngines(stt=engines, tts=engines, responder=engines, recorder=engines, halt=halt),
+        _Clock(),
+    )
+    daemon_end, audio_end = socket.socketpair()
+    daemon_reader, daemon_writer = await asyncio.open_connection(sock=daemon_end)
+    reader, writer = await asyncio.open_connection(sock=audio_end)
+    served = asyncio.create_task(session.serve(daemon_reader, daemon_writer))
+    audio = _Audio(reader, writer, served, daemon_writer)
+
+    await audio.send(StopHeard(turn=0))
+    await audio.send(StopHeard(turn=0))
+    await asyncio.wait_for(both.wait(), _TIMEOUT_S)
+
+    await audio.close()
+    await session.aclose()
+
+
+async def test_a_stop_from_elsewhere_silences_the_turn(
+    session: VoiceSession, engines: _Engines, audio: _Audio
+) -> None:
+    gate = _Gate()
+    engines.responder_gate = gate
+    await audio.speak_turn(1)
+    await asyncio.wait_for(gate.entered.wait(), _TIMEOUT_S)
+
+    await session.stop()
+
+    assert await audio.receive() == CancelSpeech(turn=1)
+    assert session.state is VoiceState.IDLE
+    gate.release()
+    assert (await engines.next_record()).outcome is TurnOutcome.ABANDONED
+
+
+async def test_a_stop_from_elsewhere_with_no_audio_process_does_nothing(
+    session: VoiceSession,
+) -> None:
+    await session.stop()
+
+    assert session.state is VoiceState.IDLE

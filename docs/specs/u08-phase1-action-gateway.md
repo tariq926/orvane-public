@@ -26,5 +26,6 @@ Reflex intents map to tools in `orvane.reflex.intent_tools`; they never call OS 
 
 ## Follow-ups
 
-- Full U5 verified execution ladder; tier-2 confirmation UX; Outbox (Phase 3).
+- Full U5 verified execution: done in `u05-verified-execution.md`. Tier-2 confirmation UX and
+  Outbox remain Phase 3.
 - Attribute IPC clients with per-token principals (ADR 0005).

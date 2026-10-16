@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -58,11 +59,25 @@ class VolumeControl(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class LaunchReceipt:
+    """What a launch started, so its postcondition knows what to look for.
+
+    Attributes:
+        desktop_entry: The desktop entry id that was launched.
+        programs: Process names that show the app is running; empty when the entry starts
+            through a wrapper (flatpak, snap, a shell) that names no checkable program.
+    """
+
+    desktop_entry: str
+    programs: frozenset[str]
+
+
 class AppLauncher(Protocol):
     """Launch an installed application by its desktop entry id."""
 
-    def launch(self, app_id: str) -> None:
-        """Start the application.
+    def launch(self, app_id: str) -> LaunchReceipt:
+        """Start the application and say what it started.
 
         Raises:
             OSError: If the app is unknown or cannot be started.
@@ -70,9 +85,70 @@ class AppLauncher(Protocol):
         ...
 
 
+class ProcessProbe(Protocol):
+    """Looks at the running processes of this machine."""
+
+    def running(self, programs: frozenset[str]) -> bool:
+        """Return whether a process of any of `programs` is running; never for an empty set."""
+        ...
+
+
 class NotesStore(Protocol):
-    """Append short notes to the user's notes location."""
+    """Append short notes to the user's notes location, and discard them again."""
 
     def append(self, title: str, body: str) -> Path:
         """Write a note and return its path."""
+        ...
+
+    def discard(self, path: Path) -> Path:
+        """Move the note at `path` to the Trash and return where it went.
+
+        Raises:
+            PermissionError: `path` is not a note file inside the notes folder.
+            OSError: The note could not be moved.
+        """
+        ...
+
+
+class Trash(Protocol):
+    """The desktop's Trash, from which the user can restore what was put there."""
+
+    def put(self, path: Path) -> Path:
+        """Move `path` into the Trash and return its new location.
+
+        Raises:
+            OSError: The file could not be moved; nothing is left half-trashed.
+        """
+        ...
+
+
+class HoldingArea(Protocol):
+    """Where deleted paths wait, whole, until their Outbox countdown ends (ADR 0020)."""
+
+    def hold(self, path: Path) -> Path:
+        """Move `path` (a file, folder or link, never followed) here; return where it went.
+
+        Raises:
+            PermissionError: `path` is protected, or contains or lies inside a protected path.
+            OSError: It could not be moved; nothing is left half-held.
+        """
+        ...
+
+    def release(self, held: Path, original: Path) -> None:
+        """Move `held` back to `original`.
+
+        Raises:
+            PermissionError: `held` is not something this area holds.
+            FileExistsError: Something new is at `original`; it is never overwritten.
+            OSError: It could not be moved back.
+        """
+        ...
+
+    def purge(self, held: Path) -> None:
+        """Permanently delete `held`.
+
+        Raises:
+            PermissionError: `held` is not something this area holds.
+            OSError: It could not be deleted.
+        """
         ...

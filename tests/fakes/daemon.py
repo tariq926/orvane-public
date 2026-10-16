@@ -55,6 +55,7 @@ def open_daemon_services(root: Path, *model: StreamChunk) -> DaemonUnderTest:
         ledger=ledger,
         session=new_session_id(),
         data_dir=data_dir,
+        trash=home / ".local/share/Trash",
         model_client=scripted_model_client(ScriptedBackend(*model, STOP)),
     )
     services, _http = build_services(deps)

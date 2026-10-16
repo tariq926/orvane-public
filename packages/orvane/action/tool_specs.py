@@ -6,7 +6,7 @@ from typing import Final
 
 from orvane.action.registry import ToolRegistry
 from orvane.cognition.messages import ToolSpec
-from orvane.glassbox.gateway import PUBLIC_TOOLS
+from orvane.glassbox.public_tools import PUBLIC_TOOLS
 
 _OBJECT: Final = {"type": "object"}
 
@@ -28,6 +28,13 @@ def public_tool_specs(registry: ToolRegistry) -> tuple[ToolSpec, ...]:
 
 def _parameters_for(tool_id: str) -> dict[str, object]:  # noqa: PLR0911
     if tool_id == "files.create_folder":
+        return {
+            **_OBJECT,
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+            "additionalProperties": False,
+        }
+    if tool_id == "files.delete":
         return {
             **_OBJECT,
             "properties": {"path": {"type": "string"}},
