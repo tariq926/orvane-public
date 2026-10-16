@@ -13,12 +13,13 @@ import os
 import sys
 import termios
 import threading
+import time
 import tty
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol, TextIO, final
+from typing import Final, Protocol, TextIO, final
 
 from orvane.common.log import get_logger
 
@@ -138,9 +139,44 @@ async def _queue_events(
         yield event
 
 
+REPEAT_GAP_S: Final = 0.7
+"""A key arriving sooner than this after the same key is the keyboard's auto-repeat.
+
+Auto-repeat starts after a delay of 250 to 660 ms (KDE's default is 600) and then sends 25 to
+40 keys a second, so the gap must outlast the delay. Between two deliberate taps of the talk
+key the user speaks, which takes longer than this."""
+
+
+@final
+class KeyRepeatFilter:
+    """Drops the auto-repeat of a held key, so holding Space toggles talk only once.
+
+    A terminal reports no key releases, only characters, and holding a key floods it with
+    copies. Every copy of a toggle key flips talk on and off, starting and ending a turn each
+    time. A copy that follows the same key within `REPEAT_GAP_S` is dropped, and it restarts
+    the gap, so a key held for any length counts once.
+    """
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        """Use `clock` (seconds, monotonic) to time key arrivals; replaced in tests."""
+        self._clock = clock
+        self._last: bytes | None = None
+        self._at = float("-inf")
+
+    def accept(self, char: bytes) -> bool:
+        """Return whether `char` is a new key press rather than a repeat of the last one."""
+        now = self._clock()
+        repeat = char == self._last and now - self._at < REPEAT_GAP_S
+        self._last, self._at = char, now
+        return not repeat
+
+
 @final
 class TerminalShortcuts:
-    """Space toggles talk; Esc stops. Only works while this terminal is focused."""
+    """Space toggles talk; Esc stops. Only works while this terminal is focused.
+
+    Tap Space, speak, tap it again: holding it is fine too, since its auto-repeat is dropped.
+    """
 
     def __init__(self, stream: TextIO) -> None:
         """Bind the stream; call `start` before reading events."""
@@ -180,6 +216,7 @@ class TerminalShortcuts:
         return _queue_events(self._queue)
 
     def _read(self, loop: asyncio.AbstractEventLoop) -> None:
+        keys = KeyRepeatFilter()
         while not self._stop.is_set():
             try:
                 char = os.read(self._fd, 1)
@@ -187,6 +224,8 @@ class TerminalShortcuts:
                 break
             if not char:
                 break
+            if not keys.accept(char):
+                continue
             event = decode_terminal_key(char, talking=self._talking, dictating=self._dictating)
             if event is None:
                 continue
