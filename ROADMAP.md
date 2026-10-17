@@ -45,7 +45,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 ## Phase 4: Web (v0.4)
 - [x] Handles, quarantine, interpreter, taint, flow policy (U7): handles, interpreter, taint and flow policy (4.2); quarantine reads of web pages, answers shown with their source (4.3)
 - [x] Egress gate and classifiers (U14): one chokepoint, routes fixed per purpose, SSRF and rebinding checks, outgoing data classified (4.1); Ledger recording with the first web caller (4.3)
-- [ ] Model manifest (U20)
+- [x] Model manifest (U20): downloaded files pinned by SHA-256 (Phase 2); the runtime's models pinned by digest with `orvane models pin`, checked at every start (4.6)
 - [x] Search, fetch, cache, connectivity, read-only browser: fetch (4.3); search through local SearXNG, memory cache, offline answers (4.4); read-only Playwright browser with every request gated (4.5)
 - [ ] Cloud Router, off by default [90]
 

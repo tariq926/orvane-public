@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The runtime's models pinned by digest** (Phase 4.6, U20).
+  - **`orvane models pin`** records the digest Ollama reports for every model
+    `config/models.yaml` uses, with a licence recognised from its text, in
+    `config/runtime-pins.yaml`. It says what changed.
+  - **The start-up self-audit's new `runtime_models` check** fails when a model's weights
+    changed under the same name, and warns when one is unpinned, missing, or under a
+    restrictive licence. The planner model on the laptop is pinned (Apache-2.0).
+  - Spec `docs/specs/u20-runtime-pins.md`.
+
 - **A read-only browser for pages built by scripts** (Phase 4.5).
   - **Install:** an optional `browser` extra (Playwright 1.62.0, Apache-2.0) plus
     `python -m playwright install chromium`.

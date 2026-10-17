@@ -31,6 +31,7 @@ SOUND = AuditFacts(
     outbox_orphans=0,
     models=(ModelFact("whisper-small-en-int8", "MIT", intact=True),),
     exposed_services=(),
+    runtime_models=(),
 )
 
 

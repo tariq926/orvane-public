@@ -1,0 +1,7 @@
+# Written by `orvane models pin`: the digest Ollama reports for each configured model.
+# The self-audit fails if a model's weights change under the same name (U20).
+version: 1
+models:
+- name: huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M
+  digest: sha256:826762c481c98d1bafaf17c1f8e91f657a4f0e016615e609a7f95f2ea40060f7
+  license: Apache-2.0

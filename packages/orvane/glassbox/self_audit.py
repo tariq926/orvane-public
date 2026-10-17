@@ -24,6 +24,8 @@ OPEN_LICENCES: Final = frozenset(
     {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "CC-BY-4.0", "CC0-1.0"}
 )
 """Licences that put no restriction on how Orvane may be used; others are flagged for review."""
+RUNTIME_LICENCES: Final = OPEN_LICENCES | {"Qwen"}
+"""Open for runtime models too; the Qwen licence restricts only very large commercial use."""
 _WORLD_ANY: Final = 0o007
 _GROUP_ANY: Final = 0o070
 _WORLD_WRITE: Final = 0o002
@@ -89,6 +91,25 @@ class ModelFact:
 
 
 @dataclass(frozen=True, slots=True)
+class RuntimeModelFact:
+    """A model the runtime serves for Orvane, against its pin (U20, 4.6).
+
+    Attributes:
+        name: The model's name in the runtime.
+        installed: Whether the runtime has it.
+        pinned: Whether `config/runtime-pins.yaml` pins it.
+        intact: Whether its digest matches the pin (True when there is nothing to compare).
+        licence: Its recognised licence, or `unknown`.
+    """
+
+    name: str
+    installed: bool
+    pinned: bool
+    intact: bool
+    licence: str
+
+
+@dataclass(frozen=True, slots=True)
 class AuditFacts:
     """Everything the checks look at. None means it could not be gathered: the check is skipped.
 
@@ -103,6 +124,7 @@ class AuditFacts:
         models: The installed models.
         exposed_services: Local services Orvane uses (the model runtime, search) that listen
             beyond this computer, by name and port.
+        runtime_models: The runtime's models Orvane is configured to use, against their pins.
     """
 
     uid: int
@@ -114,6 +136,7 @@ class AuditFacts:
     outbox_orphans: int | None
     models: tuple[ModelFact, ...] | None
     exposed_services: tuple[str, ...] | None = None
+    runtime_models: tuple[RuntimeModelFact, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,6 +358,40 @@ def _local_services_exposed(facts: AuditFacts) -> Finding:
     )
 
 
+def _runtime_models(facts: AuditFacts) -> Finding:
+    name = "runtime_models"
+    if facts.runtime_models is None:
+        return Finding(name, Status.SKIP, "The model runtime could not be asked about its models.")
+    changed = [m.name for m in facts.runtime_models if m.installed and m.pinned and not m.intact]
+    if changed:
+        return Finding(
+            name,
+            Status.FAIL,
+            f"These models' weights changed since they were pinned: {', '.join(changed)}.",
+            "If you updated them on purpose, run `orvane models pin`; otherwise re-pull them.",
+        )
+    missing = [m.name for m in facts.runtime_models if not m.installed]
+    unpinned = [m.name for m in facts.runtime_models if m.installed and not m.pinned]
+    restricted = [
+        f"{m.name} ({m.licence})"
+        for m in facts.runtime_models
+        if m.installed and m.licence not in RUNTIME_LICENCES
+    ]
+    problems = [
+        *(f"{n} is not installed" for n in missing),
+        *(f"{n} is not pinned" for n in unpinned),
+        *(f"{n} may restrict use" for n in restricted),
+    ]
+    if problems:
+        return Finding(
+            name,
+            Status.WARN,
+            "; ".join(problems) + ".",
+            "Run `orvane models pin`, and read each restrictive licence before relying on it.",
+        )
+    return Finding(name, Status.OK, "The runtime's models match their pins.")
+
+
 _CHECKS: Final[tuple[Callable[[AuditFacts], Finding], ...]] = (
     _not_root,
     _loopback_only,
@@ -346,4 +403,5 @@ _CHECKS: Final[tuple[Callable[[AuditFacts], Finding], ...]] = (
     _safe_mode,
     _outbox_orphans,
     _local_services_exposed,
+    _runtime_models,
 )

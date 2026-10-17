@@ -24,6 +24,8 @@ from orvane.cognition.errors import ModelConfigError
 from orvane.cognition.tiers import load_models_config
 from orvane.common.listeners import PROC_NET, ListenerLookupError, listening_sockets
 from orvane.common.log import get_logger
+from orvane.glassbox import egress_gate
+from orvane.glassbox.egress_gate import Purpose
 from orvane.glassbox.self_audit import (
     AuditFacts,
     AuditReport,
@@ -31,11 +33,19 @@ from orvane.glassbox.self_audit import (
     ModelFact,
     PathFact,
     PathRole,
+    RuntimeModelFact,
     audit,
 )
 from orvane.kernel.keychain import MASTER_KEY_ENTRY, SERVICE_NAME
 from orvane.models.errors import ModelSupplyError
 from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
+from orvane.models.runtime_pins import (
+    RUNTIME_PINS_FILENAME,
+    UNKNOWN_LICENCE,
+    configured_models,
+    load_runtime_pins,
+    runtime_digests,
+)
 from orvane.models.store import MODELS_DIRNAME, ModelStore
 from orvane.online.search import SEARCH_SETTINGS_FILENAME, load_search_settings
 from orvane_daemon.auth import CLIENT_TOKEN_ENTRY, PasswordStore
@@ -44,6 +54,7 @@ from orvane_daemon.composition import DaemonServices
 HOLDING_DIRNAME: Final = "outbox"
 _log = get_logger(__name__)
 _HTTP_PORT: Final = 80
+RUNTIME_QUERY_TIMEOUT_S: Final = 3.0
 _SOCKET: Final = re.compile(r"^socket:\[(\d+)\]$")
 _LEDGER_FILES: Final = ("ledger.db", "ledger.db-wal", "ledger.db-shm")
 _KEYS: Final = {MASTER_KEY_ENTRY: "ledger master key", CLIENT_TOKEN_ENTRY: "daemon client token"}
@@ -173,7 +184,45 @@ async def gather_facts(
         exposed_services=await asyncio.to_thread(
             exposed_services, await asyncio.to_thread(service_ports, config_dir)
         ),
+        runtime_models=await asyncio.to_thread(runtime_model_facts, config_dir),
     )
+
+
+def runtime_model_facts(
+    config_dir: Path, *, transport: httpx.BaseTransport | None = None
+) -> tuple[RuntimeModelFact, ...] | None:
+    """The configured runtime models against their pins; None if the runtime cannot be asked.
+
+    Args:
+        config_dir: Where `models.yaml` and `runtime-pins.yaml` are.
+        transport: Replaces the runtime, in tests; it is gated all the same.
+    """
+    try:
+        config = load_models_config(config_dir / "models.yaml")
+        pins = load_runtime_pins(config_dir / RUNTIME_PINS_FILENAME)
+        with egress_gate.client(
+            Purpose.LOCAL_MODEL,
+            base_url=config.backend.base_url,
+            timeout=httpx.Timeout(RUNTIME_QUERY_TIMEOUT_S),
+            transport=transport,
+        ) as ollama:
+            digests = runtime_digests(ollama)
+    except (ModelConfigError, ValueError, OSError, httpx.HTTPError):
+        return None
+    facts = []
+    for name in sorted(configured_models(config)):
+        pin = pins.pin_of(name)
+        digest = digests.get(name)
+        facts.append(
+            RuntimeModelFact(
+                name,
+                installed=digest is not None,
+                pinned=pin is not None,
+                intact=pin is None or digest is None or digest == pin.digest,
+                licence=UNKNOWN_LICENCE if pin is None else pin.license,
+            )
+        )
+    return tuple(facts)
 
 
 def service_ports(config_dir: Path) -> dict[str, int]:

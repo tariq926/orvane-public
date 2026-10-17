@@ -497,6 +497,52 @@ def cmd_models_download(args: argparse.Namespace) -> None:
         raise SystemExit(1) from None
 
 
+def pin_runtime_models(
+    config_dir: Path, *, transport: httpx.BaseTransport | None = None
+) -> tuple[str, ...]:
+    """Pin the configured models to the digests the runtime reports now; return what changed.
+
+    Raises:
+        httpx.HTTPError: The runtime cannot be reached.
+        ValueError: The existing pins file is invalid.
+    """
+    from orvane.cognition.tiers import load_models_config
+    from orvane.models.runtime_pins import (
+        RUNTIME_PINS_FILENAME,
+        configured_models,
+        load_runtime_pins,
+        pin_models,
+        write_runtime_pins,
+    )
+
+    config = load_models_config(config_dir / "models.yaml")
+    path = config_dir / RUNTIME_PINS_FILENAME
+    with egress_gate.client(
+        Purpose.LOCAL_MODEL,
+        base_url=config.backend.base_url,
+        timeout=httpx.Timeout(DEFAULT_HTTP_TIMEOUT),
+        transport=transport,
+    ) as ollama:
+        pins, changes = pin_models(ollama, configured_models(config), load_runtime_pins(path))
+    write_runtime_pins(path, pins)
+    return changes
+
+
+def cmd_models_pin(_: argparse.Namespace) -> None:
+    """Pin the configured runtime models by digest (U20)."""
+    config_dir = Path(os.environ.get("ORVANE_CONFIG", "config"))
+    try:
+        changes = pin_runtime_models(config_dir)
+    except httpx.HTTPError:
+        print(
+            "Ollama is not running, so nothing could be pinned. Start it and retry.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
+    for change in changes:
+        print(change)
+
+
 def cmd_models_verify(args: argparse.Namespace) -> None:
     """Check stored models against their pins (all of them unless ids are given)."""
     from orvane.models.errors import ModelSupplyError
@@ -590,6 +636,8 @@ def main() -> NoReturn:
     check = models_sub.add_parser("verify", help="Check stored models against their pins")
     check.add_argument("ids", nargs="*", help="Model ids (default: every listed model)")
     check.set_defaults(func=cmd_models_verify)
+    pin = models_sub.add_parser("pin", help="Pin the runtime's models by digest (Ollama)")
+    pin.set_defaults(func=cmd_models_pin)
     args = parser.parse_args()
     args.func(args)
     raise SystemExit(0)
