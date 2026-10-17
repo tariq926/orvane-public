@@ -31,6 +31,7 @@ from orvane.cognition.ollama import OllamaHttpClient
 from orvane.common.clock import SystemClock
 from orvane.common.log import get_logger
 from orvane.glassbox.approvals import ApprovalBook, CodeDisplay, Factor, SystemAuthenticator
+from orvane.glassbox.flow_policy import FlowPolicy, shipped_flow_policy
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModesConfig
 from orvane.glassbox.policy import PolicyEngine
@@ -96,6 +97,8 @@ class DaemonServices:
     """Read by the self-audit for which entries exist, never their values."""
     audit_status: Status = Status.SKIP
     """The last self-audit's result: the health badge."""
+    flow_policy: FlowPolicy = field(default_factory=shipped_flow_policy)
+    """Where untrusted values may go (U7); loaded once, from the policy shipped with the code."""
 
 
 def _fallbacks(applications: Path) -> Fallbacks:

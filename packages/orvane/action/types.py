@@ -9,6 +9,7 @@ from typing import Final
 from pydantic import JsonValue
 
 from orvane.action.manifest import ToolManifest
+from orvane.kernel.taint import Provenance
 
 Args = dict[str, JsonValue]
 """Tool arguments as plain JSON values."""
@@ -22,6 +23,8 @@ class ToolInvocation:
     args: Args
     confirmed: bool = False
     """Whether the user already approved a tier that needs confirmation."""
+    provenance: tuple[Provenance, ...] = ()
+    """The arguments whose values came from outside the trust boundary (U7, ADR 0029)."""
 
 
 @dataclass(frozen=True, slots=True)

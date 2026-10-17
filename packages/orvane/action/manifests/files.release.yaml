@@ -5,3 +5,7 @@ reversibility: R0
 postcondition: the path is back as the same object and nothing of it is held
 spend:
   kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  held: path
+  path: path

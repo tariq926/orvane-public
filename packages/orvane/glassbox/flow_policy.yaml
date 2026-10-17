@@ -1,0 +1,31 @@
+# The flow policy (blueprint 34.6, ADR 0029): how each source taints a value, and what each sink
+# does with an untrusted value. Ships with the code; it is not user configuration.
+#
+# The code adds a floor that no version of this file can lower:
+#   - path, shell and payment always deny untrusted values;
+#   - only what the user says or types is trusted, and an MCP client's request is always
+#     untrusted_instruction;
+#   - an allowed untrusted value going into a tier 2 or 3 tool still needs confirmation.
+version: 1
+sources:
+  user_utterance: trusted
+  channel_owner_typed: trusted
+  web: untrusted
+  email_body: untrusted
+  screen_ocr: untrusted
+  screen_a11y: untrusted
+  file_contents: untrusted
+  channel_forwarded: untrusted
+  mcp_client_request: untrusted_instruction
+sinks:
+  display: allow
+  speech: allow
+  text: allow
+  setting: allow
+  app: confirm
+  keystrokes: confirm
+  url: confirm
+  recipient: confirm
+  path: deny
+  shell: deny
+  payment: deny

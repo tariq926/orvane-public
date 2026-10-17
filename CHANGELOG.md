@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Handles, taint and the flow policy** (Phase 4.2, U7, ADR 0029).
+  - **Handles:** the planner refers to untrusted values only as whole handles (`$h1`), with
+    labels Orvane writes.
+  - **Every tool argument declares its sink** in its manifest (`path`, `text`, `keystrokes`,
+    `app`, `setting`...).
+  - **The flow policy,** shipped with the code (`glassbox/flow_policy.yaml`), denies untrusted
+    paths, commands and payments, a floor no file can lower. It confirms untrusted apps,
+    keystrokes, URLs and recipients, and turns any allowed untrusted value into a
+    confirmation for tier 2 and 3 tools.
+  - **The interpreter** sits between the planner and the gateway. It refuses invented handles
+    and handles mixed into other values. The gateway opens a card saying where an untrusted
+    value came from, and re-checks the floor itself.
+  - Spec `docs/specs/u07-handles-flow-policy.md`.
+
 - **The egress gate** (Phase 4.1, U14, ADR 0028): every HTTP request now leaves through
   `orvane.glassbox.egress_gate`.
   - **Callers name a purpose,** whose route is fixed in code: local model and daemon API on
