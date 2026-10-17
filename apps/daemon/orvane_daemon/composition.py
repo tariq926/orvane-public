@@ -51,6 +51,8 @@ from orvane.kernel.events import SessionId
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.writer import EventWriter
 from orvane.online.reader import WebReader
+from orvane.online.search import SEARCH_SETTINGS_FILENAME, SearchCache, load_search_settings
+from orvane.online.searcher import WebSearcher
 from orvane.reflex.matcher import Reflex
 from orvane.reflex.packs import bundled_packs
 from orvane.voice.macros import MacroConfigError, VoiceMacro, load_voice_macros
@@ -61,6 +63,7 @@ from orvane_daemon.cognition_wiring import build_model_client
 _log = get_logger(__name__)
 WEB_READ_TIMEOUT_S: Final = 20.0
 WEB_CONNECT_TIMEOUT_S: Final = 10.0
+SEARCH_TIMEOUT_S: Final = 15.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +89,10 @@ class ServiceDeps:
     """Replaces the network for web reads, in tests; it is gated all the same."""
     web_resolver: Resolver | None = None
     """Resolves host names for web reads, in tests; the system resolver by default."""
+    search_transport: httpx.AsyncBaseTransport | None = None
+    """Replaces the search service, in tests; it is gated all the same."""
+    search_cache: SearchCache | None = None
+    """Recent search results; a fresh one by default, or one with a test clock."""
 
 
 @dataclass(slots=True)
@@ -114,6 +121,8 @@ class DaemonServices:
     """Where untrusted values may go (U7); loaded once, from the policy shipped with the code."""
     web_reader: WebReader | None = None
     """Reads a web page through the egress gate and the quarantine; None without a model."""
+    web_searcher: WebSearcher | None = None
+    """Answers from web search; None without a model or without `config/search.yaml`."""
 
 
 def _fallbacks(applications: Path) -> Fallbacks:
@@ -191,6 +200,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         config_dir=deps.config_dir,
         keychain=deps.keychain,
         web_reader=_web_reader(deps, model_client, session=lambda: gateway.session),
+        web_searcher=_web_searcher(deps, model_client, session=lambda: gateway.session),
     )
     return services, http
 
@@ -210,6 +220,22 @@ def _web_reader(
         recorder=LedgerEgressRecorder(EventWriter(deps.bus, actor="system"), session=session),
     )
     return WebReader(client, model)
+
+
+def _web_searcher(
+    deps: ServiceDeps, model: ModelClient | None, *, session: Callable[[], SessionId]
+) -> WebSearcher | None:
+    """The web searcher, when there is a model and `config/search.yaml`; it records requests."""
+    settings = load_search_settings(deps.config_dir / SEARCH_SETTINGS_FILENAME)
+    if model is None or settings is None:
+        return None
+    client = egress_gate.async_client(
+        Purpose.WEB_SEARCH,
+        transport=deps.search_transport,
+        timeout=httpx.Timeout(SEARCH_TIMEOUT_S, connect=WEB_CONNECT_TIMEOUT_S),
+        recorder=LedgerEgressRecorder(EventWriter(deps.bus, actor="system"), session=session),
+    )
+    return WebSearcher(client, model, settings, deps.search_cache or SearchCache())
 
 
 def _load_macros(path: Path) -> tuple[VoiceMacro, ...]:

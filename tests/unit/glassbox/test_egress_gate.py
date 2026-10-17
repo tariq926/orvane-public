@@ -331,3 +331,24 @@ def test_a_redirect_between_public_hosts_is_followed_and_each_hop_checked() -> N
         assert gated.get("https://huggingface.co/x").text == "file"
 
     assert hops == ["https://huggingface.co/x", "https://cdn.example/x"]
+
+
+def test_search_reaches_the_local_search_service() -> None:
+    with client(Purpose.WEB_SEARCH, transport=httpx.MockTransport(_ok)) as gated:
+        assert gated.get("http://127.0.0.1:8888/search?q=nairobi+weather").text == "ok"
+
+
+def test_search_never_reaches_a_remote_service() -> None:
+    assert (
+        _denied(Purpose.WEB_SEARCH, "http://93.184.215.14/search?q=x") is DenialReason.NOT_LOOPBACK
+    )
+
+
+@pytest.mark.parametrize(
+    "query", ["mail%20me%40example.org", "call+%2B254712345678", "token%3Dghp_" + "a" * 36]
+)
+def test_a_search_query_carrying_personal_data_never_leaves(query: str) -> None:
+    # The search service forwards queries to the internet, so its route classifies them.
+    reason = _denied(Purpose.WEB_SEARCH, f"http://127.0.0.1:8888/search?q={query}")
+
+    assert reason is DenialReason.DATA_CLASS

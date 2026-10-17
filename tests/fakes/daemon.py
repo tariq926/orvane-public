@@ -19,6 +19,7 @@ from fakes.scripted_backend import (
 )
 from orvane.cognition.backend import StreamChunk
 from orvane.kernel.bus import EventBus
+from orvane.online.search import SearchCache
 from orvane_daemon.composition import DaemonServices, ServiceDeps, build_services
 from orvane_daemon.stack import new_session_id, open_ledger
 
@@ -73,6 +74,8 @@ def open_daemon_services(
     *model: StreamChunk,
     sequenced: SequencedBackend | None = None,
     web: httpx.AsyncBaseTransport | None = None,
+    searxng: httpx.AsyncBaseTransport | None = None,
+    search_cache: SearchCache | None = None,
 ) -> DaemonUnderTest:
     """Build daemon services under `root` whose reasoner answers with `model`, then stops.
 
@@ -82,6 +85,8 @@ def open_daemon_services(
         sequenced: Answers each model call in turn instead, for flows with several calls.
         web: The web, for reads; every host resolves to a public address and no request
             reaches the real network.
+        searxng: The local search service, for searches; none is reached otherwise.
+        search_cache: The search cache, for tests that move its clock.
     """
     home = root / "home"
     home.mkdir()
@@ -109,6 +114,8 @@ def open_daemon_services(
         keychain=FakeKeychain(),
         web_transport=web or httpx.MockTransport(_no_web),
         web_resolver=_public,
+        search_transport=searxng or httpx.MockTransport(_no_web),
+        search_cache=search_cache,
     )
     services, _http = build_services(deps)
     return DaemonUnderTest(services, home, screen)

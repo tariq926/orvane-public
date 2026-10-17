@@ -101,6 +101,8 @@ class AuditFacts:
         safe_mode: Whether safe mode is on.
         outbox_orphans: Holding-area slots no waiting action owns.
         models: The installed models.
+        exposed_services: Local services Orvane uses (the model runtime, search) that listen
+            beyond this computer, by name and port.
     """
 
     uid: int
@@ -111,6 +113,7 @@ class AuditFacts:
     safe_mode: bool | None
     outbox_orphans: int | None
     models: tuple[ModelFact, ...] | None
+    exposed_services: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,6 +316,25 @@ def _outbox_orphans(facts: AuditFacts) -> Finding:
     )
 
 
+def _local_services_exposed(facts: AuditFacts) -> Finding:
+    """Warn, not fail: these are other programs' sockets, which Orvane only talks to."""
+    name = "local_services_exposed"
+    if facts.exposed_services is None:
+        return Finding(name, Status.SKIP, "Which services listen beyond loopback is unknown.")
+    if facts.exposed_services:
+        return Finding(
+            name,
+            Status.WARN,
+            "Services Orvane uses can be reached from other computers: "
+            f"{', '.join(facts.exposed_services)}.",
+            "Bind them to 127.0.0.1; for Ollama, set OLLAMA_HOST=127.0.0.1:11434 and remove "
+            "OLLAMA_ORIGINS=*.",
+        )
+    return Finding(
+        name, Status.OK, "The model runtime and search service listen on this computer only."
+    )
+
+
 _CHECKS: Final[tuple[Callable[[AuditFacts], Finding], ...]] = (
     _not_root,
     _loopback_only,
@@ -323,4 +345,5 @@ _CHECKS: Final[tuple[Callable[[AuditFacts], Finding], ...]] = (
     _models,
     _safe_mode,
     _outbox_orphans,
+    _local_services_exposed,
 )

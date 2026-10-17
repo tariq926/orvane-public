@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Web search, cache and offline answers** (Phase 4.4).
+  - **Local SearXNG** set up by `scripts/setup_searxng.sh`: rootless podman, a pinned image,
+    a Quadlet user service, published on 127.0.0.1:8888 only. Configured in
+    `config/search.yaml`.
+  - **`web_search(query, question, category, then)`:**
+    - the egress gate's new `web_search` route is loopback, but forwards to the internet, so
+      queries are classified and carry Public data only;
+    - results are numbered and read by the quarantine tier, which cites them by number;
+    - the answer is said as "From bbc.com and reuters.com: …". The planner never sees results
+      or answer.
+  - **Cache:** search results are kept in memory for the daemon's lifetime, 15 minutes for
+    news and 6 hours otherwise. They are never written to disk.
+  - **Offline:** saved results are used and marked "may be outdated". With nothing saved, the
+    model answers from its own knowledge, and Orvane appends "(I'm offline, so this may be
+    outdated.)".
+  - **The egress classifier decodes URLs as forms,** so a `+` before a phone number is no
+    longer missed.
+  - **Self-audit:** `local_services_exposed` warns when Ollama or SearXNG listens beyond
+    loopback.
+  - **On the laptop:** today's Kenyan news answered with sources (MSN, AP News), and an
+    offline question answered with the warning.
+  - Spec `docs/specs/u07-web-search.md`.
+
 - **Faster, more reliable web reads** (Phase 4.3b).
   - **The planner's prompt is cache-friendly:** fixed instructions, with the clock in the
     user's turn. A planner call takes about 10 s instead of 60 s on a laptop CPU.

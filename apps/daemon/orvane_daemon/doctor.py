@@ -9,14 +9,20 @@ from __future__ import annotations
 
 import asyncio
 import grp
+import ipaddress
 import os
 import pwd
 import re
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 from typing import Final
 
-from orvane.common.listeners import ListenerLookupError, listening_sockets
+import httpx
+
+from orvane.cognition.errors import ModelConfigError
+from orvane.cognition.tiers import load_models_config
+from orvane.common.listeners import PROC_NET, ListenerLookupError, listening_sockets
 from orvane.common.log import get_logger
 from orvane.glassbox.self_audit import (
     AuditFacts,
@@ -31,11 +37,13 @@ from orvane.kernel.keychain import MASTER_KEY_ENTRY, SERVICE_NAME
 from orvane.models.errors import ModelSupplyError
 from orvane.models.manifest import MANIFEST_FILENAME, load_manifest
 from orvane.models.store import MODELS_DIRNAME, ModelStore
+from orvane.online.search import SEARCH_SETTINGS_FILENAME, load_search_settings
 from orvane_daemon.auth import CLIENT_TOKEN_ENTRY, PasswordStore
 from orvane_daemon.composition import DaemonServices
 
 HOLDING_DIRNAME: Final = "outbox"
 _log = get_logger(__name__)
+_HTTP_PORT: Final = 80
 _SOCKET: Final = re.compile(r"^socket:\[(\d+)\]$")
 _LEDGER_FILES: Final = ("ledger.db", "ledger.db-wal", "ledger.db-shm")
 _KEYS: Final = {MASTER_KEY_ENTRY: "ledger master key", CLIENT_TOKEN_ENTRY: "daemon client token"}
@@ -162,6 +170,35 @@ async def gather_facts(
         models=await asyncio.to_thread(model_facts, config_dir, services.data_dir)
         if full
         else None,
+        exposed_services=await asyncio.to_thread(
+            exposed_services, await asyncio.to_thread(service_ports, config_dir)
+        ),
+    )
+
+
+def service_ports(config_dir: Path) -> dict[str, int]:
+    """The ports of the local services Orvane talks to: the model runtime and, if set, search."""
+    ports: dict[str, int] = {}
+    with suppress(ModelConfigError, ValueError, OSError):
+        ports["Ollama"] = load_models_config(config_dir / "models.yaml").backend.port
+    with suppress(ValueError, OSError):
+        search = load_search_settings(config_dir / SEARCH_SETTINGS_FILENAME)
+        if search is not None:
+            ports["SearXNG"] = httpx.URL(search.base_url).port or _HTTP_PORT
+    return ports
+
+
+def exposed_services(
+    services: dict[str, int], *, proc_net: Path = PROC_NET
+) -> tuple[str, ...] | None:
+    """Name each of `services` that listens beyond loopback; None if the tables are unreadable."""
+    try:
+        sockets = listening_sockets(proc_net=proc_net)
+    except ListenerLookupError:
+        return None
+    exposed_ports = {s.port for s in sockets if not ipaddress.ip_address(s.address).is_loopback}
+    return tuple(
+        f"{name} (port {port})" for name, port in sorted(services.items()) if port in exposed_ports
     )
 
 

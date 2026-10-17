@@ -7,6 +7,7 @@ from pathlib import Path
 from orvane.glassbox.self_audit import Listener, PathRole
 from orvane_daemon.doctor import (
     daemon_listeners,
+    exposed_services,
     keychain_facts,
     outbox_orphans,
     path_facts,
@@ -98,3 +99,19 @@ def test_orphans_are_holding_slots_no_waiting_action_owns(tmp_path: Path) -> Non
 
     assert outbox_orphans(root, held) == 2
     assert outbox_orphans(tmp_path / "missing", held) == 0
+
+
+def test_services_listening_beyond_loopback_are_named(tmp_path: Path) -> None:
+    proc_net = tmp_path / "net"
+    proc_net.mkdir()
+    (proc_net / "tcp").write_text(TCP)
+    (proc_net / "tcp6").write_text(TCP6)
+
+    exposed = exposed_services({"Ollama": 8753, "SearXNG": 8754, "SSH": 22}, proc_net=proc_net)
+
+    # 8753 also listens on "::" and 22 on 0.0.0.0; 8754 only on IPv4-mapped loopback.
+    assert exposed == ("Ollama (port 8753)", "SSH (port 22)")
+
+
+def test_unreadable_tables_leave_service_exposure_unknown(tmp_path: Path) -> None:
+    assert exposed_services({"Ollama": 11434}, proc_net=tmp_path / "missing") is None
