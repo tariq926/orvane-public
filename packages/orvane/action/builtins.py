@@ -11,7 +11,7 @@ from typing import Final, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from orvane.action.errors import ExecutionError
+from orvane.action.errors import CannotHoldError, ExecutionError, ProtectedPathError
 from orvane.action.ports import (
     AppLauncher,
     FileStore,
@@ -264,7 +264,16 @@ class BuiltinTools:
         target = self._delete_target(args)
         if not await asyncio.to_thread(os.path.lexists, target):
             raise ExecutionError("there is nothing at that path")
-        held = await asyncio.to_thread(self.holding.hold, target)
+        refusal: ExecutionError | None = None
+        try:
+            held = await asyncio.to_thread(self.holding.hold, target)
+        except PermissionError:
+            refusal = ProtectedPathError("that path is protected from deletion")
+        except OSError:
+            refusal = CannotHoldError("it could not be held for undo, so it was not deleted")
+        if refusal is not None:
+            # Raised outside the handlers so it chains nothing: an OSError names the path.
+            raise refusal
         return ToolEffect(
             {"path": str(target), "held": str(held)},
             undo=ToolInvocation("files.release", {"held": str(held), "path": str(target)}),

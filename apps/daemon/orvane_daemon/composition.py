@@ -114,7 +114,9 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
     volume = PulseVolumeControl()
     apps = DesktopAppLauncher(deps.applications)
     notes = LocalNotesStore(deps.home / "Notes" / "orvane", trash=FreedesktopTrash(deps.trash))
-    holding = LocalHoldingArea(deps.data_dir / "outbox", protected=(deps.data_dir, deps.config_dir))
+    holding = LocalHoldingArea(
+        deps.data_dir / "outbox", protected=(deps.data_dir, deps.config_dir), home=deps.home
+    )
     builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home, holding)
     registry = build_registry(
         builtins, processes=ProcProcessProbe(), fallbacks=_fallbacks(deps.applications)

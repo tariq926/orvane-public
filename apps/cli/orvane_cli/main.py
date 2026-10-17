@@ -374,6 +374,8 @@ _REFUSALS: Final = {
     "SystemAuthenticationFailedError": "Your password was not confirmed, so nothing was done.",
     "PolicyDeniedError": "The current mode does not allow it.",
     "InvalidArgumentsError": "That can never run: it is malformed or leaves your home folder.",
+    "ProtectedPathError": "That is protected: Orvane's own data, settings and holding folders.",
+    "CannotHoldError": "Not deleted: it could not be held for undo there (a read-only disk?).",
 }
 
 

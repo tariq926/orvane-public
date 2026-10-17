@@ -3,12 +3,15 @@
 from pathlib import Path
 
 import pytest
+from assertions import assert_unchained
 from fakes.actions import FakeSystemPassword, Phase1Ports, retier
 
 from orvane.action.errors import (
     ActionNotVerifiedError,
+    CannotHoldError,
     NothingToUndoError,
     NotUndoableError,
+    ProtectedPathError,
     UndoError,
 )
 from orvane.action.types import Args, Rollback, ToolInvocation
@@ -599,3 +602,26 @@ async def test_a_system_password_card_without_polkit_is_never_granted(
         await gateway.approve(card.approval, approver=Approver.TYPED, principal="u")
 
     assert (tmp_path / "a.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "error"),
+    [
+        (PermissionError("protected"), ProtectedPathError),
+        (OSError(18, "Invalid cross-device link"), CannotHoldError),
+        (OSError(30, "Read-only file system"), CannotHoldError),
+    ],
+)
+async def test_a_delete_that_cannot_be_held_says_why(
+    tmp_path: Path, refusal: OSError, error: type[Exception]
+) -> None:
+    ports = Phase1Ports(home=tmp_path)
+    (tmp_path / "a.txt").write_text("x")
+    ports.holding.refuse = refusal
+    delete = ports.registry().handler("files.delete")
+
+    with pytest.raises(error) as caught:
+        await delete({"path": "a.txt"})
+
+    assert_unchained(caught.value)
+    assert (tmp_path / "a.txt").read_text() == "x"

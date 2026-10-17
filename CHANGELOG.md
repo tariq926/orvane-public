@@ -21,6 +21,11 @@
     that could not act is retried at once. One that acted but could not be confirmed is rolled
     back, and retried only when the rollback is confirmed, so an app is never opened twice.
     Each attempt is in the Ledger; a second method's run records `method`.
+  - **Deletes on any disk inside home**: the Outbox keeps a private holding folder per
+    filesystem (`.orvane-outbox-<uid>` at the top of that disk inside home, refused unless it is
+    yours and private), so a delete no longer fails when the file and the data folder are on
+    different filesystems. Refusals now say why (`ProtectedPathError`, `CannotHoldError`). ADR
+    0027.
   - `orvane approve` without a terminal says a terminal is needed and exits 1, instead of a
     traceback.
   - The Rust audio engine drops terminal key auto-repeat (0.7 s), as the Python one does.

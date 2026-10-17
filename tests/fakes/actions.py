@@ -189,6 +189,8 @@ class FakeHolding:
 
     home: Path
     skip_effect: bool = False
+    refuse: OSError | None = None
+    """Raised by every hold, as the real area does for a protected or unholdable path."""
     area: LocalHoldingArea = field(init=False)
 
     def __post_init__(self) -> None:
@@ -197,6 +199,8 @@ class FakeHolding:
         )
 
     def hold(self, path: Path) -> Path:
+        if self.refuse is not None:
+            raise self.refuse
         if self.skip_effect:
             return self.area.root / "skipped" / path.name
         return self.area.hold(path)

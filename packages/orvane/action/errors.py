@@ -35,6 +35,14 @@ class InvalidArgumentsError(ExecutionError):
     """
 
 
+class ProtectedPathError(ExecutionError):
+    """The path is Orvane's own data or settings, or a holding folder: it is never deleted."""
+
+
+class CannotHoldError(ExecutionError):
+    """The path could not be held for undo (a read-only disk, say), so it was not deleted."""
+
+
 class VerificationError(ActionError):
     """The postcondition did not hold after the tool ran."""
 
