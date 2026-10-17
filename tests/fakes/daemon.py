@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from fakes import StaticMasterKeySource
 from fakes.actions import FakeScreen
-from fakes.scripted_backend import STOP, ScriptedBackend, scripted_model_client
+from fakes.scripted_backend import (
+    STOP,
+    ScriptedBackend,
+    SequencedBackend,
+    scripted_model_client,
+    sequenced_model_client,
+)
 from orvane.cognition.backend import StreamChunk
 from orvane.kernel.bus import EventBus
 from orvane_daemon.composition import DaemonServices, ServiceDeps, build_services
@@ -51,12 +59,29 @@ class FakeKeychain:
 """Opens daemon services whose model streams the given chunks (the `open_daemon` fixture)."""
 
 
-def open_daemon_services(root: Path, *model: StreamChunk) -> DaemonUnderTest:
+def _no_web(request: httpx.Request) -> httpx.Response:
+    raise AssertionError("this test did not expect a web request")
+
+
+def _public(_host: str) -> Sequence[str]:
+    """Resolve every test host to a public address, so no test touches real DNS."""
+    return ["93.184.215.14"]
+
+
+def open_daemon_services(
+    root: Path,
+    *model: StreamChunk,
+    sequenced: SequencedBackend | None = None,
+    web: httpx.AsyncBaseTransport | None = None,
+) -> DaemonUnderTest:
     """Build daemon services under `root` whose reasoner answers with `model`, then stops.
 
     Args:
         root: An empty directory for the home, data and applications directories.
         model: Chunks every model call streams before `STOP`.
+        sequenced: Answers each model call in turn instead, for flows with several calls.
+        web: The web, for reads; every host resolves to a public address and no request
+            reaches the real network.
     """
     home = root / "home"
     home.mkdir()
@@ -75,9 +100,15 @@ def open_daemon_services(root: Path, *model: StreamChunk) -> DaemonUnderTest:
         session=new_session_id(),
         data_dir=data_dir,
         trash=home / ".local/share/Trash",
-        model_client=scripted_model_client(ScriptedBackend(*model, STOP)),
+        model_client=(
+            sequenced_model_client(sequenced)
+            if sequenced is not None
+            else scripted_model_client(ScriptedBackend(*model, STOP))
+        ),
         code_display=screen,
         keychain=FakeKeychain(),
+        web_transport=web or httpx.MockTransport(_no_web),
+        web_resolver=_public,
     )
     services, _http = build_services(deps)
     return DaemonUnderTest(services, home, screen)

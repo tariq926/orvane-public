@@ -11,28 +11,50 @@ from orvane.action.registry import ToolRegistry
 from orvane.action.tool_specs import public_tool_specs
 from orvane.action.types import ToolInvocation, ToolOutcome
 from orvane.cognition.client import CallContext, Completion, ModelClient, TextDelta
-from orvane.cognition.messages import ChatMessage, ChatRequest, Role, ToolCall
+from orvane.cognition.messages import ChatMessage, ChatRequest, Role, ToolCall, ToolSpec
 from orvane.cognition.tiers import Tier
 from orvane.glassbox.flow_policy import FlowPolicy, shipped_flow_policy
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.handles import HandleStore
-from orvane.glassbox.interpreter import interpret
+from orvane.glassbox.interpreter import interpret, interpret_operation
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import EventId, SessionId
+from orvane.online.reader import WEB_READ, WEB_READ_SINKS, WebReader, render
 from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.sentences import SentenceBuffer
 
 PRINCIPAL_DAEMON: Final = "user:daemon-client"
 
 
-def system_context_message() -> str:
-    """Orvane system context: local clock only, no network."""
+WEB_READ_SPEC: Final = ToolSpec(
+    name=WEB_READ,
+    description=(
+        "Read one web page the user named, by its https address, and answer the user's "
+        "question from it. The answer goes to the user directly; you will not see it."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "description": "The page's https address."},
+            "question": {"type": "string", "description": "What the user wants to know."},
+        },
+        "required": ["url"],
+        "additionalProperties": False,
+    },
+)
+
+
+def system_context_message(*, web: bool = False) -> str:
+    """Orvane system context: the local clock, and whether a web page can be read."""
     now = datetime.now(tz=UTC).astimezone()
+    reading = (
+        "To read a web page the user names, call web_read with its https address. " if web else ""
+    )
     return (
         "You are Orvane, a local assistant on the user's computer. "
         f"Current local date and time: {now.strftime('%A, %Y-%m-%d %H:%M:%S %Z')}. "
         "Use the provided tools for file, volume, app, and note actions. "
-        "Reply briefly when no tool is needed."
+        f"{reading}Reply briefly when no tool is needed."
     )
 
 
@@ -64,6 +86,8 @@ class PlannerDeps:
     """Where untrusted values may go; the model's tool call is interpreted against it (U7)."""
     handles: HandleStore = field(default_factory=HandleStore)
     """This request's handles; the model is shown their labels, never their values."""
+    reader: WebReader | None = None
+    """Reads a web page through the quarantine; None when there is no quarantine model."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -82,12 +106,15 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
     tool call, any partial sentences already yielded stay spoken and the result is `action`
     after the gateway runs. An empty or missing completion yields `empty`.
     """
+    tools = public_tool_specs(deps.registry)
     request = ChatRequest(
         messages=(
-            ChatMessage(role=Role.SYSTEM, content=system_context_message()),
+            ChatMessage(
+                role=Role.SYSTEM, content=system_context_message(web=deps.reader is not None)
+            ),
             ChatMessage(role=Role.USER, content=text),
         ),
-        tools=public_tool_specs(deps.registry),
+        tools=(*tools, WEB_READ_SPEC) if deps.reader is not None else tools,
         max_tokens=512,
     )
     context = CallContext(session=deps.session, data_class=DataClass.PERSONAL)
@@ -109,6 +136,9 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
     response = completion.response
     if response.tool_calls:
         call = response.tool_calls[0]
+        if call.name == WEB_READ and deps.reader is not None:
+            yield PlannerResult(kind="reply", text=await _read_web(call, deps, deps.reader))
+            return
         outcome = await deps.gateway.execute(
             _invocation_from_call(call, deps),
             principal=deps.principal,
@@ -141,6 +171,23 @@ async def router_reply(client: ModelClient, *, session: SessionId, text: str) ->
         if isinstance(event, TextDelta):
             parts.append(event.text)
     return "".join(parts).strip()
+
+
+async def _read_web(call: ToolCall, deps: PlannerDeps, reader: WebReader) -> str:
+    """Read the page the model asked for and say its answer; the model never sees it.
+
+    Raises:
+        StoppedError, SafeModeError: A stop came first, or safe mode is on.
+        FlowDeniedError, UnknownHandleError, HandleInterpolationError: As `interpret_operation`.
+        InvalidArgumentsError, EgressDeniedError, FetchError, ModelError: As `WebReader.read`.
+    """
+    await deps.gateway.brake.admit(since=deps.since, undo=False)
+    raw = dict(call.arguments) if isinstance(call.arguments, dict) else {}
+    arguments = interpret_operation(
+        WEB_READ, raw, sinks=WEB_READ_SINKS, store=deps.handles, policy=deps.flow_policy
+    )
+    answer = await reader.read(arguments, store=deps.handles, session=deps.session)
+    return render(answer, store=deps.handles, policy=deps.flow_policy)
 
 
 def _invocation_from_call(call: ToolCall, deps: PlannerDeps) -> ToolInvocation:

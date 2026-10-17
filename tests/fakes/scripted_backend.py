@@ -66,3 +66,35 @@ def scripted_model_client(backend: ScriptedBackend) -> ModelClient:
     return ModelClient(
         config=MODELS_CONFIG, backend=backend, clock=FakeMonotonicClock(), writers=writers
     )
+
+
+class SequencedBackend:
+    """Answers each request with the next scripted reply, then STOP, and records every body.
+
+    For flows that call the model more than once, such as the planner and then the quarantine.
+    """
+
+    def __init__(self, *replies: tuple[StreamChunk, ...]) -> None:
+        self.replies = list(replies)
+        self.bodies: list[dict[str, JsonValue]] = []
+
+    async def stream(self, body: Mapping[str, JsonValue]):
+        self.bodies.append(dict(body))
+        if not self.replies:
+            raise AssertionError("the model was called more often than the test scripted")
+        for chunk in self.replies.pop(0):
+            yield chunk
+        yield STOP
+
+    def bodies_for(self, model: str) -> list[dict[str, JsonValue]]:
+        """The request bodies sent to `model`."""
+        return [body for body in self.bodies if body.get("model") == model]
+
+
+def sequenced_model_client(backend: SequencedBackend) -> ModelClient:
+    """A real `ModelClient` over `backend`, as `scripted_model_client` builds one."""
+    sink = RecordingSink()
+    writers = {tier: EventWriter(sink, actor=tier.actor) for tier in Tier if tier != Tier.VISION}
+    return ModelClient(
+        config=MODELS_CONFIG, backend=backend, clock=FakeMonotonicClock(), writers=writers
+    )

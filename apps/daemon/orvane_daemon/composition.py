@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Final
 
+import httpx
 import keyring
 
 from orvane.action.adapters import (
@@ -30,7 +33,10 @@ from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaHttpClient
 from orvane.common.clock import SystemClock
 from orvane.common.log import get_logger
+from orvane.glassbox import egress_gate
 from orvane.glassbox.approvals import ApprovalBook, CodeDisplay, Factor, SystemAuthenticator
+from orvane.glassbox.egress_events import LedgerEgressRecorder
+from orvane.glassbox.egress_gate import Purpose, Resolver
 from orvane.glassbox.flow_policy import FlowPolicy, shipped_flow_policy
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModesConfig
@@ -44,6 +50,7 @@ from orvane.kernel.bus import EventBus
 from orvane.kernel.events import SessionId
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.writer import EventWriter
+from orvane.online.reader import WebReader
 from orvane.reflex.matcher import Reflex
 from orvane.reflex.packs import bundled_packs
 from orvane.voice.macros import MacroConfigError, VoiceMacro, load_voice_macros
@@ -52,6 +59,8 @@ from orvane_daemon.auth import PasswordStore
 from orvane_daemon.cognition_wiring import build_model_client
 
 _log = get_logger(__name__)
+WEB_READ_TIMEOUT_S: Final = 20.0
+WEB_CONNECT_TIMEOUT_S: Final = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +82,10 @@ class ServiceDeps:
     """The OS keychain; the self-audit asks it only whether Orvane's entries exist."""
     system_auth: SystemAuthenticator | None = None
     """The polkit password dialog, when its policy is installed; it then replaces the code."""
+    web_transport: httpx.AsyncBaseTransport | None = None
+    """Replaces the network for web reads, in tests; it is gated all the same."""
+    web_resolver: Resolver | None = None
+    """Resolves host names for web reads, in tests; the system resolver by default."""
 
 
 @dataclass(slots=True)
@@ -99,6 +112,8 @@ class DaemonServices:
     """The last self-audit's result: the health badge."""
     flow_policy: FlowPolicy = field(default_factory=shipped_flow_policy)
     """Where untrusted values may go (U7); loaded once, from the policy shipped with the code."""
+    web_reader: WebReader | None = None
+    """Reads a web page through the egress gate and the quarantine; None without a model."""
 
 
 def _fallbacks(applications: Path) -> Fallbacks:
@@ -175,8 +190,26 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         macros=macros,
         config_dir=deps.config_dir,
         keychain=deps.keychain,
+        web_reader=_web_reader(deps, model_client, session=lambda: gateway.session),
     )
     return services, http
+
+
+def _web_reader(
+    deps: ServiceDeps, model: ModelClient | None, *, session: Callable[[], SessionId]
+) -> WebReader | None:
+    """The web reader, recording each request in the Ledger; None without a model to read."""
+    if model is None:
+        return None
+    client = egress_gate.async_client(
+        Purpose.WEB_FETCH,
+        transport=deps.web_transport,
+        resolver=deps.web_resolver,
+        follow_redirects=True,
+        timeout=httpx.Timeout(WEB_READ_TIMEOUT_S, connect=WEB_CONNECT_TIMEOUT_S),
+        recorder=LedgerEgressRecorder(EventWriter(deps.bus, actor="system"), session=session),
+    )
+    return WebReader(client, model)
 
 
 def _load_macros(path: Path) -> tuple[VoiceMacro, ...]:

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Reading a web page through the quarantine** (Phase 4.3, U7, U14). The planner can call
+  `web_read(url, question)`.
+  - **Fetch:** the page comes through the egress gate's new `web_fetch` route (HTTPS, public
+    addresses, Public data, each redirect checked). Readable types only, 2 MiB at most,
+    reduced to visible text, at most 8,000 characters, as `UntrustedText`.
+  - **Read:** the quarantine tier reads it with no tools, into a closed, bounded
+    `PageReading`, and its answer is kept as a handle.
+  - **Say:** it is shown and spoken through the display and speech sinks ("From example.org:
+    …"), secrets shielded and control characters removed. The planner never sees the page or
+    the answer.
+  - **Recorded:** every request of the daemon's web client is an `egress.request` event, with
+    the host encrypted as Personal. A request that cannot be recorded is not sent.
+  - Spec `docs/specs/u07-web-read.md`.
+
 - **Handles, taint and the flow policy** (Phase 4.2, U7, ADR 0029).
   - **Handles:** the planner refers to untrusted values only as whole handles (`$h1`), with
     labels Orvane writes.

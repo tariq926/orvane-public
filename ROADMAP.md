@@ -43,10 +43,10 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Red-team suite (`make safety`), exposure test (`make exposure`, own CI step), threat model in `SECURITY.md`
 
 ## Phase 4: Web (v0.4)
-- [ ] Handles, quarantine, interpreter, taint, flow policy (U7): handles, interpreter, taint and the flow policy done (4.2); quarantine reads with web fetch (4.3)
+- [x] Handles, quarantine, interpreter, taint, flow policy (U7): handles, interpreter, taint and flow policy (4.2); quarantine reads of web pages, answers shown with their source (4.3)
 - [x] Egress gate and classifiers (U14): one chokepoint, routes fixed per purpose, SSRF and rebinding checks, outgoing data classified (4.1); Ledger recording with the first web caller (4.3)
 - [ ] Model manifest (U20)
-- [ ] Search, fetch, cache, connectivity, read-only browser
+- [ ] Search, fetch, cache, connectivity, read-only browser: fetch done (4.3, `web_read`); search, cache and connectivity next (4.4), browser (4.5)
 - [ ] Cloud Router, off by default [90]
 
 ## Phase 5: Reach (v0.5)
