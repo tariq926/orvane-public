@@ -7,9 +7,10 @@ import getpass
 import json
 import os
 import sys
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Final, NoReturn, TextIO
 
 import httpx
 import keyring
@@ -281,11 +282,31 @@ def cmd_approve(args: argparse.Namespace) -> None:
     card = _chosen_card(args.approval)
     code = args.code
     if card.get("factor") == "code" and code is None:
-        code = getpass.getpass("Code shown on the Orvane screen: ").strip()
+        code = _read_code(sys.stdin, getpass.getpass)
     payload: dict[str, object] = {"approval": card["approval"]}
     if code is not None:
         payload["code"] = code
     _report(_post("/v1/approve", payload))
+
+
+def _read_code(stdin: TextIO, prompt: Callable[[str], str]) -> str:
+    """Ask for the code shown on the Orvane screen; exit cleanly if it cannot be typed.
+
+    The code must be typed by a person, so without a terminal there is no one to type it and
+    nothing is read from piped input.
+    """
+    if not stdin.isatty():
+        print(
+            "Approving this needs the code shown on the Orvane screen, typed in a terminal. "
+            "Run `orvane approve` in a terminal, or pass --code.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    try:
+        return prompt("Code shown on the Orvane screen: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nNo code was given; nothing was approved.", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 def cmd_decline(args: argparse.Namespace) -> None:

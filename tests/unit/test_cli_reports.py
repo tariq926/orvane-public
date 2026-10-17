@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from orvane.action.reporting import NOTHING_TO_UNDO, UNCONFIRMED_MESSAGES
@@ -10,6 +12,7 @@ from orvane_cli.main import (
     _card_text,
     _print_stopped,
     _print_undo_list,
+    _read_code,
     _report,
     _report_cannot_undo,
     _report_held,
@@ -167,3 +170,38 @@ def test_a_refused_approval_says_why_and_exits_nonzero(
 
     assert exited.value.code == 1
     assert capsys.readouterr().err.startswith(said)
+
+
+class _Stdin(io.StringIO):
+    def __init__(self, text: str, *, tty: bool) -> None:
+        super().__init__(text)
+        self._tty = tty
+
+    def isatty(self) -> bool:
+        return self._tty
+
+
+def test_a_code_is_never_read_without_a_terminal(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exited:
+        _read_code(_Stdin("123456\n", tty=False), lambda _prompt: "123456")
+
+    assert exited.value.code == 1
+    assert "terminal" in capsys.readouterr().err
+
+
+def test_a_code_typed_at_the_terminal_is_read_trimmed() -> None:
+    assert _read_code(_Stdin("", tty=True), lambda _prompt: " 123456 \n") == "123456"
+
+
+@pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
+def test_an_abandoned_code_prompt_exits_without_a_traceback(
+    interrupt: type[BaseException], capsys: pytest.CaptureFixture[str]
+) -> None:
+    def prompt(_prompt: str) -> str:
+        raise interrupt
+
+    with pytest.raises(SystemExit) as exited:
+        _read_code(_Stdin("", tty=True), prompt)
+
+    assert exited.value.code == 1
+    assert "No code was given" in capsys.readouterr().err
