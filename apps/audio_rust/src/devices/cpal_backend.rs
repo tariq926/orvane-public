@@ -2,7 +2,7 @@
 
 use crate::protocol::{FRAME_BYTES, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, Stream, StreamConfig};
+use cpal::{SampleFormat, Stream, StreamConfig};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
@@ -108,8 +108,10 @@ impl Player {
 
     pub fn play_s16le_16k(&self, pcm: &[u8]) {
         let samples: Vec<f32> = pcm
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32768.0)
             .collect();
         if let Ok(mut q) = self.queue.lock() {
             q.extend(samples);
@@ -146,7 +148,7 @@ where
                 let mono: Vec<f32> = data
                     .chunks(channels)
                     .map(|frame| {
-                        let sum: f32 = frame.iter().map(|s| f32::from_sample(*s)).sum();
+                        let sum: f32 = frame.iter().map(|s| s.to_sample::<f32>()).sum();
                         sum / channels as f32
                     })
                     .collect();
