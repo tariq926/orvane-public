@@ -5,3 +5,8 @@ reversibility: R0
 postcondition: the reported volume equals the requested level
 spend:
   kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  level: setting
+  delta: setting
+  muted: setting

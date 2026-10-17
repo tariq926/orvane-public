@@ -20,13 +20,14 @@ def public_tool_specs(registry: ToolRegistry) -> tuple[ToolSpec, ...]:
             ToolSpec(
                 name=tool_id,
                 description=manifest.description,
-                parameters=_parameters_for(tool_id),
+                parameters=parameters_for(tool_id),
             )
         )
     return tuple(specs)
 
 
-def _parameters_for(tool_id: str) -> dict[str, object]:  # noqa: PLR0911
+def parameters_for(tool_id: str) -> dict[str, object]:  # noqa: PLR0911 - one schema per tool
+    """The JSON schema of `tool_id`'s arguments, as the model is shown them."""
     if tool_id == "files.create_folder":
         return {
             **_OBJECT,

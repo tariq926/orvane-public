@@ -5,3 +5,6 @@ reversibility: R3
 postcondition: The focused window has received the keystrokes for the given text.
 spend:
   kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  text: keystrokes

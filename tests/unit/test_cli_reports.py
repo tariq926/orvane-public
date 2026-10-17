@@ -160,6 +160,8 @@ def test_a_decided_approval_is_reported(
         ("WrongCodeError", "That code does not match."),
         ("NoSuchApprovalError", "That approval is no longer waiting"),
         ("InvalidArgumentsError", "That can never run"),
+        ("FlowDeniedError", "Not done: part of it came from content you did not write"),
+        ("UnknownHandleError", "Not done: it referred to content Orvane was never given"),
         ("SystemAuthenticationFailedError", "Your password was not confirmed"),
         ("Unheard", "Not done: Unheard."),
     ],

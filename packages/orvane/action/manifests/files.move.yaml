@@ -5,3 +5,7 @@ reversibility: R0
 postcondition: the destination path exists and the source path does not
 spend:
   kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  source: path
+  destination: path

@@ -5,3 +5,6 @@ reversibility: R0
 postcondition: the application launch was requested successfully
 spend:
   kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  app_id: app

@@ -5,3 +5,6 @@ reversibility: R3
 postcondition: nothing of the held path remains
 spend:
   kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  held: path

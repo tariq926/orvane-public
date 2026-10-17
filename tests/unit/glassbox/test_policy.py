@@ -18,6 +18,7 @@ def _manifest(*, risk: RiskTier, reversibility: Reversibility) -> ToolManifest:
         reversibility=reversibility,
         postcondition="test postcondition",
         spend=SpendDeclaration(kind=SpendKind.NONE),
+        arguments={},
     )
 
 

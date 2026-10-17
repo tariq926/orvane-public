@@ -28,6 +28,7 @@ def _manifest() -> ToolManifest:
         reversibility=Reversibility.REVERSIBLE,
         postcondition="folder exists",
         spend=SpendDeclaration(kind=SpendKind.NONE),
+        arguments={},
     )
 
 

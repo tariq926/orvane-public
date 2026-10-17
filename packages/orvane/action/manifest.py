@@ -9,6 +9,22 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_valida
 from orvane.action.errors import ManifestError
 from orvane.action.spend import SpendDeclaration
 from orvane.kernel.risk import ActionSafety, Reversibility, RiskTier
+from orvane.kernel.taint import ARGUMENT_SINKS, Sink
+
+
+def _argument_sink(value: object) -> Sink:
+    if isinstance(value, Sink):
+        sink = value
+    elif isinstance(value, str) and value in {member.value for member in Sink}:
+        sink = Sink(value)
+    else:
+        raise TypeError("an argument's sink must be one of the declared sinks")
+    if sink not in ARGUMENT_SINKS:
+        raise TypeError("an argument cannot be a display or speech sink")
+    return sink
+
+
+ArgumentSink = Annotated[Sink, BeforeValidator(_argument_sink)]
 
 
 def _coerce_tier(value: object) -> RiskTier:
@@ -47,6 +63,8 @@ class ToolManifest(BaseModel):
     postcondition: Annotated[str, Field(min_length=1, max_length=MAX_POSTCONDITION_CHARS)]
     spend: SpendDeclaration
     """What running it costs; required, so no tool can spend without saying so (ADR 0023)."""
+    arguments: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_]{0,31}$")], ArgumentSink]
+    """Each argument's sink, for the flow policy; required, even when empty (ADR 0029)."""
 
     @model_validator(mode="after")
     def _consistent_safety(self) -> Self:

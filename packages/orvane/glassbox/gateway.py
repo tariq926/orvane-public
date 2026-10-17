@@ -29,6 +29,7 @@ from orvane.action.errors import (
 )
 from orvane.action.ladder import MAX_ATTEMPTS
 from orvane.action.ledger import action_executed_draft, action_unverified_draft
+from orvane.action.manifest import ToolManifest
 from orvane.action.previews import preview
 from orvane.action.registry import ToolRegistry
 from orvane.action.runner import ActionRunner
@@ -57,6 +58,7 @@ from orvane.glassbox.approvals import (
 from orvane.glassbox.errors import (
     ApprovalExpiredError,
     ConfirmationRequiredError,
+    FlowDeniedError,
     GlassBoxError,
     NothingToExplainError,
     PolicyDeniedError,
@@ -64,6 +66,7 @@ from orvane.glassbox.errors import (
     WrongCodeError,
 )
 from orvane.glassbox.explain import explain
+from orvane.glassbox.flow_policy import NEVER_UNTRUSTED
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyDecision, PolicyEngine
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
@@ -73,6 +76,7 @@ from orvane.glassbox.tokens import BoundTokenGate, TokenStore
 from orvane.glassbox.undo import UndoEntry, UndoHistory
 from orvane.kernel.events import EventId, LedgerRecord, SessionId
 from orvane.kernel.risk import Reversibility, RiskTier
+from orvane.kernel.taint import SOURCE_WORDS, Provenance
 from orvane.kernel.writer import EventWriter
 
 SELF_CONFIRMING_UNDO_BELOW: Final = RiskTier.DESTRUCTIVE
@@ -280,20 +284,27 @@ class ActionGateway:
         """
         await self.registry.admit(runs)
         manifest = self.registry.manifest(runs.tool)
+        _refuse_untrusted_floor(manifest, runs)
         spend = await self.spending.check(manifest, runs.args)
         decision = self.policy.evaluate(manifest, self.mode, confirmed=confirmed)
         if decision is PolicyDecision.DENY:
             raise PolicyDeniedError("the policy engine denied this action")
         irreversible = manifest.reversibility is Reversibility.IRREVERSIBLE
-        if decision is PolicyDecision.ALLOW and (confirmed or not (spend or irreversible)):
+        untrusted = tuple(item for item in runs.provenance if item.confirm)
+        if decision is PolicyDecision.ALLOW and (
+            confirmed or not (spend or irreversible or untrusted)
+        ):
             return
-        # Anything that costs money or cannot be undone needs an approval, whatever its tier
-        # and mode (Spending Guardrails; blueprint 13.4 for R3).
+        # Anything that costs money, cannot be undone, or carries a value from outside the
+        # trust boundary needs an approval, whatever its tier and mode (Spending Guardrails;
+        # blueprint 13.4 for R3; U7 for untrusted values).
         shown = preview(manifest, runs.args, home=self.home, hold_s=self.hold_s)
         if spend:
             shown = replace(
                 shown, consequence=f"{shown.consequence} {self.spending.describe(spend)}"
             )
+        if untrusted:
+            shown = replace(shown, consequence=f"{shown.consequence} {_origins(untrusted)}")
         card = self.approvals.open(
             ApprovalRequest(
                 granted,
@@ -605,6 +616,31 @@ class ActionGateway:
             caused_by=about,
         )
         await self.writer.append(draft)
+
+
+def _refuse_untrusted_floor(manifest: ToolManifest, invocation: ToolInvocation) -> None:
+    """Refuse untrusted values in paths, commands or payments, or in undeclared arguments.
+
+    The interpreter refuses these first; this is the gateway's own floor, so no caller that
+    skips the interpreter can get one through (ADR 0029).
+
+    Raises:
+        FlowDeniedError: An untrusted value is in such an argument.
+    """
+    for item in invocation.provenance:
+        sink = manifest.arguments.get(item.argument)
+        if sink is None or sink in NEVER_UNTRUSTED:
+            raise FlowDeniedError(manifest.id, item.argument, sink, item.sources)
+
+
+def _origins(untrusted: tuple[Provenance, ...]) -> str:
+    """Say, in Orvane's own words, which arguments came from where."""
+    return " ".join(
+        f"The {item.argument.replace('_', ' ')} comes from "
+        f"{' and '.join(sorted({SOURCE_WORDS[source] for source in item.sources}))}, "
+        "not from you."
+        for item in untrusted
+    )
 
 
 def _is_delayable(outcome: ToolOutcome) -> bool:

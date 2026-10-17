@@ -394,6 +394,7 @@ async def _stream_plan(
         marker=request.marker,
         since=request.since,
         cause=request.cause,
+        flow_policy=services.flow_policy,
     )
     try:
         async for item in stream_plan_utterance(deps, text):

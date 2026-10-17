@@ -5,3 +5,6 @@ reversibility: R1
 postcondition: the note is no longer at its path and is in the Trash
 spend:
   kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  path: path

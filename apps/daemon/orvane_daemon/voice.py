@@ -75,6 +75,9 @@ _SPOKEN_REFUSALS: Final = MappingProxyType(
         "NoSuchApprovalError": "There's nothing waiting for a yes.",
         "InvalidArgumentsError": "I can't do that: it reaches outside what I'm allowed to touch.",
         "ProtectedPathError": "I won't delete that. It's protected.",
+        "FlowDeniedError": "I won't do that. Part of it came from something you didn't write.",
+        "UnknownHandleError": "I won't do that. It referred to something I wasn't given.",
+        "HandleInterpolationError": "I won't do that. Outside content was mixed into it.",
         "CannotHoldError": "I didn't delete it: I couldn't keep it safe for undo there.",
         "TypedApprovalRequiredError": (
             "I can't take a yes by voice. Type orvane approve to approve it."

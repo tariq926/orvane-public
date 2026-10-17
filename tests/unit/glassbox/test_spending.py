@@ -89,6 +89,7 @@ def test_a_manifest_without_a_spend_declaration_is_refused() -> None:
                 "risk": 1,
                 "reversibility": "R0",
                 "postcondition": "y",
+                "arguments": {},
             }
         )
 

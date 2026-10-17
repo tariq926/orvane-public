@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final, Literal
 
@@ -13,7 +13,10 @@ from orvane.action.types import ToolInvocation, ToolOutcome
 from orvane.cognition.client import CallContext, Completion, ModelClient, TextDelta
 from orvane.cognition.messages import ChatMessage, ChatRequest, Role, ToolCall
 from orvane.cognition.tiers import Tier
+from orvane.glassbox.flow_policy import FlowPolicy, shipped_flow_policy
 from orvane.glassbox.gateway import ActionGateway
+from orvane.glassbox.handles import HandleStore
+from orvane.glassbox.interpreter import interpret
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import EventId, SessionId
 from orvane.voice.latency import Stage, StageMarker
@@ -57,6 +60,10 @@ class PlannerDeps:
     """The stop epoch when the request began; a stop while the model thinks refuses its call."""
     cause: EventId | None = None
     """The recorded request, so the action the model chose can be explained."""
+    flow_policy: FlowPolicy = field(default_factory=shipped_flow_policy)
+    """Where untrusted values may go; the model's tool call is interpreted against it (U7)."""
+    handles: HandleStore = field(default_factory=HandleStore)
+    """This request's handles; the model is shown their labels, never their values."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -103,7 +110,7 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
     if response.tool_calls:
         call = response.tool_calls[0]
         outcome = await deps.gateway.execute(
-            _invocation_from_call(call),
+            _invocation_from_call(call, deps),
             principal=deps.principal,
             since=deps.since,
             cause=deps.cause,
@@ -136,6 +143,13 @@ async def router_reply(client: ModelClient, *, session: SessionId, text: str) ->
     return "".join(parts).strip()
 
 
-def _invocation_from_call(call: ToolCall) -> ToolInvocation:
+def _invocation_from_call(call: ToolCall, deps: PlannerDeps) -> ToolInvocation:
+    """Interpret the model's call: resolve its handles where the flow policy lets them go.
+
+    Raises:
+        UnknownHandleError, HandleInterpolationError, FlowDeniedError: As `interpret`.
+    """
     args = dict(call.arguments) if isinstance(call.arguments, dict) else {}
-    return ToolInvocation(call.name, args)
+    return interpret(
+        call.name, args, store=deps.handles, registry=deps.registry, policy=deps.flow_policy
+    )

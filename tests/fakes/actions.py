@@ -284,6 +284,7 @@ _PAID_MANIFESTS = (
             "reversibility": "R0",
             "postcondition": "the lookup returned",
             "spend": {"kind": "metered", "currency": "USD", "unit_cost_minor": 25},
+            "arguments": {},
         }
     ),
     ToolManifest.model_validate(
@@ -294,6 +295,7 @@ _PAID_MANIFESTS = (
             "reversibility": "R3",
             "postcondition": "the purchase went through",
             "spend": {"kind": "payment", "currency": "USD", "amount_arg": "amount_minor"},
+            "arguments": {"item": "text", "amount_minor": "payment"},
         }
     ),
 )
