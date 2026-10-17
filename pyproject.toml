@@ -34,7 +34,12 @@ dev = [
   "pip-audit>=2.7",
   "pre-commit>=3.7",
   "types-PyYAML>=6",
+  # Typing for the optional browser; its Chromium is not downloaded in CI.
+  "playwright==1.62.0",
 ]
+# The read-only browser for pages built by scripts (4.5): Apache-2.0. After installing, run
+# `python -m playwright install chromium` once.
+browser = ["playwright==1.62.0"]
 
 [build-system]
 requires = ["hatchling"]

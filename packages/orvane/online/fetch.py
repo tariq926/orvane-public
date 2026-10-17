@@ -21,6 +21,8 @@ from orvane.online.page_text import page_text
 from orvane.online.passages import select_passages
 
 MAX_PAGE_BYTES: Final = 2 << 20
+SCRIPT_SHELL_CHARS: Final = 200
+"""A page with scripts and less visible text than this is probably built by its scripts."""
 READABLE_TYPES: Final = frozenset({"text/html", "application/xhtml+xml", "text/plain"})
 WEB_SOURCE: Final = "web"
 _HEADERS: Final = {
@@ -37,6 +39,8 @@ class FetchFailure(StrEnum):
     ERROR_STATUS = "error_status"
     NOT_A_PAGE = "not_a_page"
     EMPTY = "empty"
+    NEEDS_SCRIPT = "needs_script"
+    """Almost no text, and scripts: the page is built in a browser (4.5)."""
 
 
 class FetchError(OrvaneError):
@@ -65,6 +69,10 @@ class FetchedPage:
     host: str
     text: UntrustedText
     read_bytes: int
+    thin: bool = False
+    """Little text and scripts: a browser might show more."""
+    chars: int = 0
+    """How much text was kept, for comparing versions without unwrapping it."""
 
 
 async def fetch_page(
@@ -102,10 +110,32 @@ async def fetch_page(
     except LookupError:
         decoded = body.decode("utf-8", errors="replace")
     text = page_text(decoded, content_type=media)
+    scripted = media != "text/plain" and "<script" in decoded.lower()
+    if not text:
+        raise FetchError(FetchFailure.NEEDS_SCRIPT if scripted else FetchFailure.EMPTY)
+    chosen = select_passages(text, focus)
+    return FetchedPage(
+        host,
+        UntrustedText(source=WEB_SOURCE, text=chosen),
+        len(body),
+        thin=scripted and len(text) < SCRIPT_SHELL_CHARS,
+        chars=len(chosen),
+    )
+
+
+def page_from_html(host: str, html: str, *, focus: str | None) -> FetchedPage:
+    """Reduce HTML a browser rendered to what is worth reading, as `fetch_page` does.
+
+    Raises:
+        FetchError: The rendered page holds no text.
+    """
+    text = page_text(html, content_type="text/html")
     if not text:
         raise FetchError(FetchFailure.EMPTY)
     chosen = select_passages(text, focus)
-    return FetchedPage(host, UntrustedText(source=WEB_SOURCE, text=chosen), len(body))
+    return FetchedPage(
+        host, UntrustedText(source=WEB_SOURCE, text=chosen), len(html.encode()), chars=len(chosen)
+    )
 
 
 async def _bounded(response: httpx.Response) -> bytes:

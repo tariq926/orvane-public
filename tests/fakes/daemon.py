@@ -116,6 +116,7 @@ def open_daemon_services(
         web_resolver=_public,
         search_transport=searxng or httpx.MockTransport(_no_web),
         search_cache=search_cache,
+        browser=False,
     )
     services, _http = build_services(deps)
     return DaemonUnderTest(services, home, screen)

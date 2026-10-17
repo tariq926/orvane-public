@@ -34,7 +34,19 @@ NETWORK_ATTRIBUTES = {
     ("socket", "create_connection"),
     ("asyncio", "open_connection"),
 }
-FORBIDDEN_IMPORTS = {"urllib.request", "http.client", "requests", "aiohttp", "urllib3", "httpcore"}
+FORBIDDEN_IMPORTS = {
+    "urllib.request",
+    "http.client",
+    "requests",
+    "aiohttp",
+    "urllib3",
+    "httpcore",
+    "playwright",
+    "playwright.async_api",
+}
+BROWSER = Path("packages/orvane/online/browser.py")
+"""The read-only browser: it may import Playwright because every request its pages make is put
+to `egress_gate.admit` before it may go (4.5)."""
 CLIENT_SUBCLASSES_ALLOWED = {
     # The model runtime's client: its network transport comes from `egress_gate.async_network`.
     (Path("packages/orvane/cognition/ollama.py"), "OllamaHttpClient"),
@@ -88,6 +100,9 @@ def test_only_the_egress_gate_opens_network_connections() -> None:
     for source in _sources():
         relative = source.relative_to(ROOT)
         if relative == GATE:
+            continue
+        if relative == BROWSER:
+            assert "await admit(" in source.read_text(encoding="utf-8")
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(relative))
         offences += _offences(relative, tree)

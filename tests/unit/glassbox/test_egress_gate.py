@@ -10,7 +10,9 @@ import pytest
 from orvane.glassbox.egress_gate import (
     DenialReason,
     EgressDeniedError,
+    EgressRecord,
     Purpose,
+    admit,
     async_client,
     client,
 )
@@ -352,3 +354,48 @@ def test_a_search_query_carrying_personal_data_never_leaves(query: str) -> None:
     reason = _denied(Purpose.WEB_SEARCH, f"http://127.0.0.1:8888/search?q={query}")
 
     assert reason is DenialReason.DATA_CLASS
+
+
+async def test_admit_checks_a_url_for_a_client_that_makes_its_own_requests() -> None:
+    await admit(Purpose.WEB_BROWSE, "https://news.example/app.js", resolver=_resolver(PUBLIC_IP))
+
+    for url, reason in (
+        ("http://news.example/", DenialReason.SCHEME),
+        ("https://127.0.0.1:11434/api/tags", DenialReason.NOT_PUBLIC_ADDRESS),
+        ("https://169.254.169.254/latest", DenialReason.NOT_PUBLIC_ADDRESS),
+        ("https://news.example/?to=me%40x.org", DenialReason.DATA_CLASS),
+    ):
+        with pytest.raises(EgressDeniedError) as caught:
+            await admit(Purpose.WEB_BROWSE, url, resolver=_resolver(PUBLIC_IP))
+        assert caught.value.reason is reason
+
+
+async def test_admit_refuses_a_name_that_resolves_privately() -> None:
+    with pytest.raises(EgressDeniedError) as caught:
+        await admit(Purpose.WEB_BROWSE, "https://rebind.example/", resolver=_resolver("10.0.0.7"))
+
+    assert caught.value.reason is DenialReason.NOT_PUBLIC_ADDRESS
+
+
+async def test_admit_records_what_it_decided() -> None:
+    records: list[EgressRecord] = []
+
+    class _Recorder:
+        async def record(self, entry: EgressRecord) -> None:
+            records.append(entry)
+
+    await admit(
+        Purpose.WEB_BROWSE,
+        "https://news.example/",
+        resolver=_resolver(PUBLIC_IP),
+        recorder=_Recorder(),
+    )
+    with pytest.raises(EgressDeniedError):
+        await admit(
+            Purpose.WEB_BROWSE,
+            "https://10.0.0.1/",
+            resolver=_resolver(PUBLIC_IP),
+            recorder=_Recorder(),
+        )
+
+    assert [(r.host, r.allowed) for r in records] == [("news.example", True), ("10.0.0.1", False)]

@@ -28,7 +28,8 @@ from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import SessionId
 from orvane.kernel.risk import RiskTier
 from orvane.kernel.taint import Sink, Source
-from orvane.online.fetch import fetch_page
+from orvane.online.browser import Renderer, RenderError
+from orvane.online.fetch import FetchedPage, FetchError, FetchFailure, fetch_page, page_from_html
 
 WEB_READ: Final = "web_read"
 """The planner operation's name."""
@@ -114,14 +115,23 @@ class WebAnswer:
 class WebReader:
     """Fetches a page through the gate and has the quarantine tier read it."""
 
-    def __init__(self, client: httpx.AsyncClient, model: ModelClient) -> None:
-        """Fetch with `client` (the gate's `web_fetch` client) and read with `model`."""
+    def __init__(
+        self, client: httpx.AsyncClient, model: ModelClient, renderer: Renderer | None = None
+    ) -> None:
+        """Fetch with `client` (the gate's `web_fetch` client) and read with `model`.
+
+        `renderer`, a read-only browser, renders pages built by scripts; without one, such
+        pages cannot be read.
+        """
         self._client = client
         self._model = model
+        self._renderer = renderer
 
     async def aclose(self) -> None:
-        """Close the web client."""
+        """Close the web client and the browser."""
         await self._client.aclose()
+        if self._renderer is not None:
+            await self._renderer.aclose()
 
     async def read(
         self, arguments: dict[str, JsonValue], *, store: HandleStore, session: SessionId
@@ -135,7 +145,7 @@ class WebReader:
             ModelError: The quarantine tier could not read it.
         """
         parsed = parse_read_arguments(arguments)
-        page = await fetch_page(self._client, parsed.url, focus=parsed.question)
+        page = await self._page(parsed.url, parsed.question)
         request = ExtractionRequest(
             instructions=READ_INSTRUCTIONS,
             content=(page.text,),
@@ -155,6 +165,37 @@ class WebReader:
         return WebAnswer(
             page.host, handle, answered, then=parsed.then, note_title=parsed.note_title
         )
+
+    async def _page(self, url: str, focus: str | None) -> FetchedPage:
+        """Fetch the page; render it in the browser when it is built by scripts.
+
+        Raises:
+            EgressDeniedError, FetchError: As `fetch_page`; `needs_script` without a browser,
+                or when the browser cannot render it either.
+        """
+        try:
+            page = await fetch_page(self._client, url, focus=focus)
+        except FetchError as failure:
+            if failure.failure is not FetchFailure.NEEDS_SCRIPT or self._renderer is None:
+                raise
+            rendered = await _rendered(self._renderer, url, focus)
+            if rendered is None:
+                raise
+            return rendered
+        if page.thin and self._renderer is not None:
+            rendered = await _rendered(self._renderer, url, focus)
+            if rendered is not None and rendered.chars > page.chars:
+                return rendered
+        return page
+
+
+async def _rendered(renderer: Renderer, url: str, focus: str | None) -> FetchedPage | None:
+    """The page as the browser renders it, or None if it could not."""
+    try:
+        rendered = await renderer.render(url)
+        return page_from_html(rendered.host, rendered.html, focus=focus)
+    except (RenderError, FetchError):
+        return None
 
 
 def render(answer: WebAnswer, *, store: HandleStore, policy: FlowPolicy) -> str:
