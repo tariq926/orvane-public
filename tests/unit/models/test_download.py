@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import httpx
 import pytest
 from fakes.model_files import MODEL_ID, ONNX_BYTES, TEXT_BYTES, store_for, write_model
 
+from orvane.glassbox.egress_gate import DenialReason, EgressDeniedError
 from orvane.models.download import download_client, fetch_model
 from orvane.models.errors import (
     ModelDownloadError,
@@ -44,6 +45,11 @@ class _Server:
         return httpx.Response(200, content=body)
 
 
+def _public(_host: str) -> Sequence[str]:
+    """Resolve every test host to a public address, so no test touches real DNS."""
+    return ["93.184.215.14"]
+
+
 @pytest.fixture
 def server() -> _Server:
     return _Server(_FILES)
@@ -51,7 +57,7 @@ def server() -> _Server:
 
 @pytest.fixture
 def client(server: _Server) -> Iterator[httpx.Client]:
-    with download_client(transport=httpx.MockTransport(server)) as opened:
+    with download_client(transport=httpx.MockTransport(server), resolver=_public) as opened:
         yield opened
 
 
@@ -193,11 +199,12 @@ def test_an_http_url_is_refused_before_any_request(root: Path) -> None:
         return httpx.Response(200)
 
     with (
-        download_client(transport=httpx.MockTransport(record)) as client,
-        pytest.raises(ModelDownloadError),
+        download_client(transport=httpx.MockTransport(record), resolver=_public) as client,
+        pytest.raises(EgressDeniedError) as caught,
     ):
         client.get("http://models.example/x")
 
+    assert caught.value.reason is DenialReason.SCHEME
     assert sent == []
 
 
