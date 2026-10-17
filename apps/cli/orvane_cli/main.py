@@ -23,6 +23,8 @@ from orvane.action.reporting import (
     unconfirmed_message,
 )
 from orvane.action.types import Rollback
+from orvane.glassbox import egress_gate
+from orvane.glassbox.egress_gate import Purpose
 from orvane.kernel.risk import Reversibility
 from orvane.models.manifest import ModelFile
 from orvane.models.store import ModelStore
@@ -65,7 +67,9 @@ def _request_json(
 ) -> dict[str, object]:
     """Call the daemon and return a JSON object, with friendly errors on failure."""
     try:
-        with httpx.Client(base_url=_base_url(), timeout=timeout) as client:
+        with egress_gate.client(
+            Purpose.DAEMON_API, base_url=_base_url(), timeout=httpx.Timeout(timeout)
+        ) as client:
             if method == "GET":
                 response = client.get(path, headers=_auth_headers())
             else:
@@ -101,7 +105,9 @@ def _try_request_json(
 ) -> dict[str, object] | None:
     """Call the daemon like `_request_json`, but return None when it is not running."""
     try:
-        with httpx.Client(base_url=_base_url(), timeout=timeout) as client:
+        with egress_gate.client(
+            Purpose.DAEMON_API, base_url=_base_url(), timeout=httpx.Timeout(timeout)
+        ) as client:
             client.get("/v1/health", headers=_auth_headers())
     except httpx.ConnectError:
         return None

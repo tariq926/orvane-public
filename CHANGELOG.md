@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **The egress gate** (Phase 4.1, U14, ADR 0028): every HTTP request now leaves through
+  `orvane.glassbox.egress_gate`.
+  - **Callers name a purpose,** whose route is fixed in code: local model and daemon API on
+    loopback literals only; model downloads over HTTPS to public addresses only.
+  - **Every redirect hop is checked again,** and internet requests re-check the connected
+    peer, against DNS rebinding.
+  - **What leaves is classified.** Decoded URLs and bodies are checked for secret shapes,
+    emails and international phone numbers, and internet routes carry Public data only.
+  - **No proxies from the environment.**
+  - **No other network path.** An AST safety test forbids any outside the gate.
+  - Model downloads, the Ollama client and the CLI all use it. Spec
+    `docs/specs/u14-egress-gate.md`.
+
 ## 0.3.1 — 2026-10-17 (Glass, finished)
 
 - Phase 3.9: finishing Glass.

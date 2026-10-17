@@ -18,6 +18,8 @@ from typing import Final
 import httpx
 
 from orvane.cognition.tiers import load_models_config
+from orvane.glassbox import egress_gate
+from orvane.glassbox.egress_gate import Purpose
 from orvane.models.hardware import (
     HardwareProfile,
     InstalledModel,
@@ -147,7 +149,11 @@ def run(*, config_dir: Path, data_dir: Path, benchmark_speed: bool, apply: bool)
     config = load_models_config(config_dir / "models.yaml")
     profile = probe(data_dir=data_dir, nvidia_vram=nvidia_vram_gb, cpu_count=os.cpu_count)
     current = config.default_model
-    with httpx.Client(base_url=config.backend.base_url, timeout=OLLAMA_TIMEOUT_S) as client:
+    with egress_gate.client(
+        Purpose.LOCAL_MODEL,
+        base_url=config.backend.base_url,
+        timeout=httpx.Timeout(OLLAMA_TIMEOUT_S),
+    ) as client:
         try:
             installed = installed_models(client)
         except httpx.HTTPError:

@@ -21,6 +21,8 @@ from typing import BinaryIO, Final
 import httpx
 
 from orvane.common.log import get_logger
+from orvane.glassbox import egress_gate
+from orvane.glassbox.egress_gate import EgressDeniedError, Purpose, Resolver
 from orvane.models.errors import (
     ModelDownloadError,
     ModelFormatError,
@@ -44,21 +46,25 @@ Progress = Callable[[ModelFile], None]
 """Called before each file that has to be downloaded, for example to tell the user."""
 
 
-def download_client(*, transport: httpx.BaseTransport | None = None) -> httpx.Client:
-    """Return an HTTP client fit for model downloads.
+def download_client(
+    *, transport: httpx.BaseTransport | None = None, resolver: Resolver | None = None
+) -> httpx.Client:
+    """Return an HTTP client fit for model downloads, through the egress gate.
 
-    Every request, including each redirect hop, must use HTTPS. Proxies from the environment are
-    honoured, since integrity comes from the pins rather than from the path the bytes took.
+    Its route (`Purpose.MODEL_DOWNLOAD`) requires HTTPS to a public address for every request,
+    each redirect hop included, and carries Public data only (ADR 0028).
 
     Args:
-        transport: Replaces the network, in tests.
+        transport: Replaces the network, in tests; it is gated all the same.
+        resolver: Resolves host names, in tests; the system resolver by default.
     """
-    return httpx.Client(
+    return egress_gate.client(
+        Purpose.MODEL_DOWNLOAD,
         transport=transport,
+        resolver=resolver,
         follow_redirects=True,
         max_redirects=MAX_REDIRECTS,
         timeout=httpx.Timeout(READ_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
-        event_hooks={"request": [_require_https]},
     )
 
 
@@ -146,7 +152,7 @@ def _stream(
                     break
                 digest.update(chunk)
                 sink.write(chunk)
-    except (httpx.HTTPError, ModelDownloadError) as err:
+    except (httpx.HTTPError, EgressDeniedError) as err:
         failure = type(err).__name__
     if failure is not None:
         raise ModelDownloadError(
@@ -159,8 +165,3 @@ def _make_private_parents(directory: Path, target: Path) -> None:
     for parent in reversed(target.relative_to(directory).parents):
         if parent != Path():
             (directory / parent).mkdir(mode=_PRIVATE_DIR, exist_ok=True)
-
-
-def _require_https(request: httpx.Request) -> None:
-    if request.url.scheme != "https":
-        raise ModelDownloadError("model downloads must use https, including redirects")

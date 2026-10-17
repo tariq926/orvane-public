@@ -35,6 +35,7 @@ from orvane.cognition.messages import (
     ToolSpec,
 )
 from orvane.cognition.tiers import KeepAlive, OllamaSettings, TierSettings
+from orvane.glassbox.egress_gate import Purpose, async_network
 from orvane.kernel.canonical import canonical_json
 
 MAX_LINE_BYTES: Final = 1 << 20
@@ -118,7 +119,7 @@ def _wire_tool(tool: ToolSpec) -> dict[str, JsonValue]:
 
 @final
 class OllamaHttpClient(httpx.AsyncClient):
-    """The runtime's HTTP client: guarded, with no proxies from the environment and no redirects.
+    """The runtime's HTTP client: guarded, through the egress gate, with no redirects.
 
     It is its own type, required by `OllamaBackend`, and cannot be built without a guard, so no
     request reaches the runtime unchecked.
@@ -139,9 +140,9 @@ class OllamaHttpClient(httpx.AsyncClient):
             guard: Verified before every request the client sends, so nothing reaches a runtime
                 it refuses, whichever code sends it.
             timeout: Connection, per-chunk read, write and pool timeouts.
-            transport: Replaces the network, for tests; it is guarded all the same.
+            transport: Replaces the network, for tests; it is gated and guarded all the same.
         """
-        network = transport or httpx.AsyncHTTPTransport(trust_env=False)
+        network = async_network(Purpose.LOCAL_MODEL, transport=transport)
         super().__init__(
             base_url=settings.base_url,
             timeout=timeout,

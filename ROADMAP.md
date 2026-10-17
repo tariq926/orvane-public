@@ -44,7 +44,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 
 ## Phase 4: Web (v0.4)
 - [ ] Handles, quarantine, interpreter, taint, flow policy (U7)
-- [ ] Egress gate and classifiers (U14)
+- [x] Egress gate and classifiers (U14): one chokepoint, routes fixed per purpose, SSRF and rebinding checks, outgoing data classified (4.1); Ledger recording with the first web caller (4.3)
 - [ ] Model manifest (U20)
 - [ ] Search, fetch, cache, connectivity, read-only browser
 - [ ] Cloud Router, off by default [90]
