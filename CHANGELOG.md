@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **A read-only browser for pages built by scripts** (Phase 4.5).
+  - **Install:** an optional `browser` extra (Playwright 1.62.0, Apache-2.0) plus
+    `python -m playwright install chromium`.
+  - **When it runs:** a page with no visible text but scripts (`needs_script`), or a thin one,
+    is rendered in headless Chromium. Its rendered HTML goes through the same untrusted
+    pipeline.
+  - **Every request is gated:** the page and each script and data call go to the new
+    `egress_gate.admit` (purpose `web_browse`), shared with the HTTP transports, and are
+    recorded.
+  - **Read-only:** only GET and HEAD go out; a page trying to post is refused and recorded
+    (reason `method`). Downloads, service workers and WebSockets are blocked; images, fonts
+    and media are not loaded. Each page gets a fresh context, and Chromium runs sandboxed.
+  - **On the laptop:** excalidraw.com went from 32 characters to 437. Of its 8 requests, 7
+    reads were allowed and its POST to sentry.io was refused.
+  - Spec `docs/specs/u07-read-only-browser.md`.
+
 - **Web search, cache and offline answers** (Phase 4.4).
   - **Local SearXNG** set up by `scripts/setup_searxng.sh`: rootless podman, a pinned image,
     a Quadlet user service, published on 127.0.0.1:8888 only. Configured in

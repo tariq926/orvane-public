@@ -56,6 +56,8 @@ class Purpose(StrEnum):
     """Model files pinned by SHA-256 in the model manifest."""
     WEB_FETCH = "web_fetch"
     """A web page the user asked Orvane to read (4.3)."""
+    WEB_BROWSE = "web_browse"
+    """Requests a read-only browser makes while rendering a page the user asked for (4.5)."""
     WEB_SEARCH = "web_search"
     """The local search service (SearXNG), which forwards each query to search engines (4.4)."""
 
@@ -85,6 +87,7 @@ ROUTES: Final = MappingProxyType(
         Purpose.DAEMON_API: Route(Reach.LOOPBACK, frozenset({"http"}), DataClass.SENSITIVE),
         Purpose.MODEL_DOWNLOAD: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
         Purpose.WEB_FETCH: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
+        Purpose.WEB_BROWSE: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
         Purpose.WEB_SEARCH: Route(
             Reach.LOOPBACK, frozenset({"http"}), DataClass.PUBLIC, forwards=True
         ),
@@ -102,6 +105,8 @@ class DenialReason(StrEnum):
     UNRESOLVED = "unresolved"
     DATA_CLASS = "data_class"
     PEER_NOT_PUBLIC = "peer_not_public"
+    METHOD = "method"
+    """A read-only client tried to write (a browser page posting a form)."""
     BODY_UNREADABLE = "body_unreadable"
     """The body is streamed, or larger than `MAX_CLASSIFIED_BODY_BYTES`, so it cannot be checked."""
 
@@ -294,16 +299,7 @@ class _GatedAsyncTransport(httpx.AsyncBaseTransport):
         return response
 
     async def _checked(self, request: httpx.Request) -> httpx.Response:
-        host = self._gate.literal_or_refuse(request)
-        if host is not None:
-            try:
-                addresses: Sequence[str] | None = await asyncio.to_thread(self._gate.resolver, host)
-            except OSError:
-                addresses = None
-            if addresses is None:
-                self._gate.unresolved()
-            else:
-                self._gate.resolved(addresses)
+        await _admitted(self._gate, request)
         await self._record(request, None)
         response = await self._inner.handle_async_request(request)
         if response.extensions.get("network_stream") is not None:
@@ -315,20 +311,73 @@ class _GatedAsyncTransport(httpx.AsyncBaseTransport):
         return response
 
     async def _record(self, request: httpx.Request, refused: DenialReason | None) -> None:
-        if self._recorder is None:
-            return
-        await self._recorder.record(
-            EgressRecord(
-                self._gate.purpose,
-                self._gate.route.reach,
-                request.url.host,
-                allowed=refused is None,
-                reason=refused,
-            )
-        )
+        await _record(self._recorder, self._gate, request, refused)
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+
+async def _admitted(gate: _Gate, request: httpx.Request) -> None:
+    """Every check before sending: scheme, data, and the address, resolved off the event loop.
+
+    Raises:
+        EgressDeniedError: The request is refused.
+    """
+    host = gate.literal_or_refuse(request)
+    if host is None:
+        return
+    try:
+        addresses: Sequence[str] | None = await asyncio.to_thread(gate.resolver, host)
+    except OSError:
+        addresses = None
+    if addresses is None:
+        gate.unresolved()
+    gate.resolved(addresses)
+
+
+async def _record(
+    recorder: EgressRecorder | None,
+    gate: _Gate,
+    request: httpx.Request,
+    refused: DenialReason | None,
+) -> None:
+    if recorder is None:
+        return
+    await recorder.record(
+        EgressRecord(
+            gate.purpose,
+            gate.route.reach,
+            request.url.host,
+            allowed=refused is None,
+            reason=refused,
+        )
+    )
+
+
+async def admit(
+    purpose: Purpose,
+    url: str,
+    *,
+    method: str = "GET",
+    resolver: Resolver | None = None,
+    recorder: EgressRecorder | None = None,
+) -> None:
+    """Check one request a client makes itself (a browser), exactly as the transports would.
+
+    For clients whose network Orvane does not own: they ask before each request and abort it
+    if refused. The decision is recorded either way.
+
+    Raises:
+        EgressDeniedError: The request is refused.
+    """
+    gate = _gate(purpose, resolver, DataClass.PUBLIC)
+    request = httpx.Request(method, url)
+    try:
+        await _admitted(gate, request)
+    except EgressDeniedError as refusal:
+        await _record(recorder, gate, request, refusal.reason)
+        raise
+    await _record(recorder, gate, request, None)
 
 
 def _gate(purpose: Purpose, resolver: Resolver | None, data_class: DataClass) -> _Gate:

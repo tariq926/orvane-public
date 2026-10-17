@@ -50,6 +50,7 @@ from orvane.kernel.bus import EventBus
 from orvane.kernel.events import SessionId
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.writer import EventWriter
+from orvane.online.browser import BrowserGate, PlaywrightRenderer, browser_available
 from orvane.online.reader import WebReader
 from orvane.online.search import SEARCH_SETTINGS_FILENAME, SearchCache, load_search_settings
 from orvane.online.searcher import WebSearcher
@@ -93,6 +94,8 @@ class ServiceDeps:
     """Replaces the search service, in tests; it is gated all the same."""
     search_cache: SearchCache | None = None
     """Recent search results; a fresh one by default, or one with a test clock."""
+    browser: bool = True
+    """Render pages built by scripts in the read-only browser, when Playwright is installed."""
 
 
 @dataclass(slots=True)
@@ -211,15 +214,21 @@ def _web_reader(
     """The web reader, recording each request in the Ledger; None without a model to read."""
     if model is None:
         return None
+    recorder = LedgerEgressRecorder(EventWriter(deps.bus, actor="system"), session=session)
     client = egress_gate.async_client(
         Purpose.WEB_FETCH,
         transport=deps.web_transport,
         resolver=deps.web_resolver,
         follow_redirects=True,
         timeout=httpx.Timeout(WEB_READ_TIMEOUT_S, connect=WEB_CONNECT_TIMEOUT_S),
-        recorder=LedgerEgressRecorder(EventWriter(deps.bus, actor="system"), session=session),
+        recorder=recorder,
     )
-    return WebReader(client, model)
+    renderer = (
+        PlaywrightRenderer(BrowserGate(resolver=deps.web_resolver, recorder=recorder))
+        if deps.browser and browser_available()
+        else None
+    )
+    return WebReader(client, model, renderer)
 
 
 def _web_searcher(
