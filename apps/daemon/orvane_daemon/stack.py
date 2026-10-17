@@ -10,6 +10,7 @@ from typing import Final
 from orvane.action.ledger import ACTION_EVENT_SPECS
 from orvane.common.clock import SystemClock
 from orvane.glassbox.approvals import APPROVAL_EVENT_SPECS
+from orvane.glassbox.egress_events import EGRESS_EVENT_SPECS
 from orvane.glassbox.explain import REQUEST_EVENT_SPECS
 from orvane.glassbox.safety import SAFETY_EVENT_SPECS
 from orvane.kernel.events import SessionId
@@ -53,6 +54,7 @@ def open_ledger(*, data_dir: Path, master_keys: MasterKeySource) -> Ledger:
             *ACTION_EVENT_SPECS,
             *SAFETY_EVENT_SPECS,
             *APPROVAL_EVENT_SPECS,
+            *EGRESS_EVENT_SPECS,
             *REQUEST_EVENT_SPECS,
             *VOICE_EVENT_SPECS,
         )

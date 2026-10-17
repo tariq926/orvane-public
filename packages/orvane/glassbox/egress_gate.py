@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final, NoReturn, final
+from typing import Final, NoReturn, Protocol, final
 from urllib.parse import unquote
 
 import httpx
@@ -54,6 +54,8 @@ class Purpose(StrEnum):
     """The CLI talking to the Orvane daemon."""
     MODEL_DOWNLOAD = "model_download"
     """Model files pinned by SHA-256 in the model manifest."""
+    WEB_FETCH = "web_fetch"
+    """A web page the user asked Orvane to read (4.3)."""
 
 
 class Reach(StrEnum):
@@ -77,6 +79,7 @@ ROUTES: Final = MappingProxyType(
         Purpose.LOCAL_MODEL: Route(Reach.LOOPBACK, frozenset({"http"}), DataClass.SENSITIVE),
         Purpose.DAEMON_API: Route(Reach.LOOPBACK, frozenset({"http"}), DataClass.SENSITIVE),
         Purpose.MODEL_DOWNLOAD: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
+        Purpose.WEB_FETCH: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
     }
 )
 
@@ -108,6 +111,33 @@ class EgressDeniedError(GlassBoxError):
         super().__init__(f"the egress gate refused a {purpose} request: {reason}")
         self.purpose = purpose
         self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class EgressRecord:
+    """One request the gate decided on, for the Ledger (the Privacy Dashboard's record).
+
+    Attributes:
+        purpose: What it was for.
+        reach: How far it went.
+        host: Where it went; personal, so it is stored only encrypted.
+        allowed: Whether the gate let it out.
+        reason: Why not, when refused.
+    """
+
+    purpose: Purpose
+    reach: Reach
+    host: str
+    allowed: bool
+    reason: DenialReason | None = None
+
+
+class EgressRecorder(Protocol):
+    """Keeps a record of each request an async client's gate decided on."""
+
+    async def record(self, entry: EgressRecord) -> None:
+        """Record `entry`. Raising stops the request: nothing leaves unrecorded."""
+        ...
 
 
 def system_resolver(host: str) -> Sequence[str]:
@@ -237,11 +267,22 @@ class _GatedTransport(httpx.BaseTransport):
 class _GatedAsyncTransport(httpx.AsyncBaseTransport):
     """The async twin of `_GatedTransport`; resolution runs off the event loop."""
 
-    def __init__(self, inner: httpx.AsyncBaseTransport, gate: _Gate) -> None:
+    def __init__(
+        self, inner: httpx.AsyncBaseTransport, gate: _Gate, recorder: EgressRecorder | None
+    ) -> None:
         self._inner = inner
         self._gate = gate
+        self._recorder = recorder
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            response = await self._checked(request)
+        except EgressDeniedError as refusal:
+            await self._record(request, refusal.reason)
+            raise
+        return response
+
+    async def _checked(self, request: httpx.Request) -> httpx.Response:
         host = self._gate.literal_or_refuse(request)
         if host is not None:
             try:
@@ -252,6 +293,7 @@ class _GatedAsyncTransport(httpx.AsyncBaseTransport):
                 self._gate.unresolved()
             else:
                 self._gate.resolved(addresses)
+        await self._record(request, None)
         response = await self._inner.handle_async_request(request)
         if response.extensions.get("network_stream") is not None:
             try:
@@ -260,6 +302,19 @@ class _GatedAsyncTransport(httpx.AsyncBaseTransport):
                 await response.aclose()
                 raise
         return response
+
+    async def _record(self, request: httpx.Request, refused: DenialReason | None) -> None:
+        if self._recorder is None:
+            return
+        await self._recorder.record(
+            EgressRecord(
+                self._gate.purpose,
+                self._gate.route.reach,
+                request.url.host,
+                allowed=refused is None,
+                reason=refused,
+            )
+        )
 
     async def aclose(self) -> None:
         await self._inner.aclose()
@@ -313,16 +368,22 @@ def async_client(  # noqa: PLR0913 - a client's options, each with a safe defaul
     data_class: DataClass = DataClass.PUBLIC,
     follow_redirects: bool = False,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
+    recorder: EgressRecorder | None = None,
 ) -> httpx.AsyncClient:
     """Return an async client whose every request passes the gate for `purpose`.
 
-    Takes the same arguments as `client`.
+    Takes the same arguments as `client`, and `recorder`, which records each request the gate
+    allowed or refused (the daemon's Ledger).
     """
     return httpx.AsyncClient(
         base_url=base_url,
         timeout=timeout,
         transport=async_network(
-            purpose, transport=transport, resolver=resolver, data_class=data_class
+            purpose,
+            transport=transport,
+            resolver=resolver,
+            data_class=data_class,
+            recorder=recorder,
         ),
         trust_env=False,
         follow_redirects=follow_redirects,
@@ -336,10 +397,11 @@ def async_network(
     transport: httpx.AsyncBaseTransport | None = None,
     resolver: Resolver | None = None,
     data_class: DataClass = DataClass.PUBLIC,
+    recorder: EgressRecorder | None = None,
 ) -> httpx.AsyncBaseTransport:
     """Return the gated network transport for `purpose`, for clients that wrap their own."""
     inner = transport or httpx.AsyncHTTPTransport(trust_env=False)
-    return _GatedAsyncTransport(inner, _gate(purpose, resolver, data_class))
+    return _GatedAsyncTransport(inner, _gate(purpose, resolver, data_class), recorder)
 
 
 def _body(request: httpx.Request) -> bytes | None:

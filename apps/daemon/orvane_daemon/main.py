@@ -115,6 +115,8 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         voice.cancel()
         await asyncio.wait({voice})
         await services.gateway.aclose()
+        if services.web_reader is not None:
+            await services.web_reader.aclose()
         if http is not None:
             await http.aclose()
         bus.close()

@@ -27,7 +27,8 @@ from orvane.action.types import ToolInvocation
 from orvane.glassbox.errors import FlowDeniedError, HandleInterpolationError
 from orvane.glassbox.flow_policy import Flow, FlowPolicy
 from orvane.glassbox.handles import HandleStore, is_handle, mentions_handle
-from orvane.kernel.taint import Provenance
+from orvane.kernel.risk import RiskTier
+from orvane.kernel.taint import Provenance, Sink
 
 
 def interpret(
@@ -50,24 +51,66 @@ def interpret(
         HandleInterpolationError: A handle is mixed into a longer value or nested.
         FlowDeniedError: An untrusted value is going where the flow policy refuses it.
     """
+    manifest = _manifest(registry, tool)
+    sinks = None if manifest is None else manifest.arguments
+    risk = RiskTier.OBSERVE if manifest is None else manifest.risk
+    resolved, provenance = _resolve(tool, arguments, sinks, risk, store=store, policy=policy)
+    return ToolInvocation(tool, resolved, provenance=provenance)
+
+
+def interpret_operation(
+    operation: str,
+    arguments: Mapping[str, JsonValue],
+    *,
+    sinks: Mapping[str, Sink],
+    store: HandleStore,
+    policy: FlowPolicy,
+) -> dict[str, JsonValue]:
+    """Resolve a planner operation that is not a registry tool, such as reading a web page.
+
+    Operations change nothing on this computer (they are tier 0), but their arguments meet the
+    flow policy all the same. They cannot ask the user yet, so a flow that would need
+    confirmation is refused.
+
+    Raises:
+        UnknownHandleError, HandleInterpolationError: As `interpret`.
+        FlowDeniedError: An untrusted value is going where it is refused or needs a yes.
+    """
+    resolved, provenance = _resolve(
+        operation, arguments, sinks, RiskTier.OBSERVE, store=store, policy=policy
+    )
+    for item in provenance:
+        if item.confirm:
+            raise FlowDeniedError(operation, item.argument, sinks.get(item.argument), item.sources)
+    return resolved
+
+
+def _resolve(  # noqa: PLR0913 - a call, where its arguments go, and the request's handles
+    name: str,
+    arguments: Mapping[str, JsonValue],
+    sinks: Mapping[str, Sink] | None,
+    risk: RiskTier,
+    *,
+    store: HandleStore,
+    policy: FlowPolicy,
+) -> tuple[dict[str, JsonValue], tuple[Provenance, ...]]:
     resolved: dict[str, JsonValue] = {}
     provenance: list[Provenance] = []
-    manifest = _manifest(registry, tool)
-    for name, value in arguments.items():
+    for argument, value in arguments.items():
         if not is_handle(value):
             _refuse_embedded(value)
-            resolved[name] = value
+            resolved[argument] = value
             continue
         handled = store.resolve(value)
-        sink = None if manifest is None else manifest.arguments.get(name)
-        if manifest is None or sink is None:
-            raise FlowDeniedError(tool, name, sink, handled.sources)
-        flow = policy.decide(sink, handled.sources, risk=manifest.risk)
+        sink = None if sinks is None else sinks.get(argument)
+        if sink is None:
+            raise FlowDeniedError(name, argument, sink, handled.sources)
+        flow = policy.decide(sink, handled.sources, risk=risk)
         if flow is Flow.DENY:
-            raise FlowDeniedError(tool, name, sink, handled.sources)
-        resolved[name] = handled.value
-        provenance.append(Provenance(name, handled.sources, confirm=flow is Flow.CONFIRM))
-    return ToolInvocation(tool, resolved, provenance=tuple(provenance))
+            raise FlowDeniedError(name, argument, sink, handled.sources)
+        resolved[argument] = handled.value
+        provenance.append(Provenance(argument, handled.sources, confirm=flow is Flow.CONFIRM))
+    return resolved, tuple(provenance)
 
 
 def _manifest(registry: ToolRegistry, tool: str) -> ToolManifest | None:
