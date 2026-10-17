@@ -48,6 +48,8 @@ from orvane.glassbox.approvals import (
     ApprovalRequest,
     Approver,
     Decision,
+    Factor,
+    SystemAuthenticator,
     approval_draft,
 )
 from orvane.glassbox.errors import (
@@ -56,6 +58,7 @@ from orvane.glassbox.errors import (
     GlassBoxError,
     NothingToExplainError,
     PolicyDeniedError,
+    SystemAuthenticationFailedError,
     WrongCodeError,
 )
 from orvane.glassbox.explain import explain
@@ -107,6 +110,8 @@ class ActionGateway:
     sleep: Sleep = asyncio.sleep
     public_tools: frozenset[str] = PUBLIC_TOOLS
     """The tools a principal may name; every other tool is internal."""
+    system_auth: SystemAuthenticator | None = None
+    """Shows the system password dialog for `Factor.SYSTEM` approvals; None without polkit."""
     _settle: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _timers: dict[EventId, asyncio.Task[None]] = field(init=False, default_factory=dict)
 
@@ -161,16 +166,26 @@ class ActionGateway:
     ) -> ToolOutcome:
         """Grant `approval` and run exactly the previewed action, re-checking brake and policy.
 
+        A `Factor.SYSTEM` approval is checked first (typed, open, in time) and only then shows
+        the system password dialog, so neither a spoken yes nor a stale approval opens one.
+
         Raises:
+            TypedApprovalRequiredError: The grant was spoken.
             NoSuchApprovalError: It is not open for this approver.
             ApprovalExpiredError: It was not granted in time.
-            SecondFactorRequiredError: It needs the code shown on the Orvane screen, typed.
+            SecondFactorRequiredError: It needs the code or the system password, not given.
             WrongCodeError: The code is wrong.
+            SystemAuthenticationFailedError: The system password was not confirmed.
             StoppedError, SafeModeError, PolicyDeniedError: As for `execute`, checked again now.
         """
         opened = self.approvals.peek(approval)
+        authenticated = False
+        if opened is not None and opened[0].factor is Factor.SYSTEM:
+            authenticated = await self._system_password(approval, approver=approver)
         try:
-            granted = self.approvals.take(approval, approver=approver, code=code)
+            granted = self.approvals.take(
+                approval, approver=approver, code=code, system_authenticated=authenticated
+            )
         except ApprovalExpiredError:
             if opened is not None:
                 await self._record_decision(*opened, Decision.EXPIRED)
@@ -201,6 +216,24 @@ class ActionGateway:
             home=self.home,
             hold_s=self.hold_s,
         )
+
+    async def _system_password(self, approval: str, *, approver: Approver) -> bool:
+        """Ask for the system password for `approval`; False when there is no polkit.
+
+        Raises:
+            TypedApprovalRequiredError, NoSuchApprovalError, ApprovalExpiredError: As `ready`.
+            SystemAuthenticationFailedError: The password was not confirmed.
+        """
+        card = self.approvals.ready(approval, approver=approver)
+        if self.system_auth is None:
+            return False
+        if await self.system_auth.authenticate(card, timeout_s=float(card.expires_in_s)):
+            return True
+        opened = self.approvals.peek(approval)
+        left = self.approvals.not_authenticated(approval)
+        if left == 0 and opened is not None:
+            await self._record_decision(*opened, Decision.NOT_AUTHENTICATED)
+        raise SystemAuthenticationFailedError(left)
 
     async def decline(self, approval: str) -> ApprovalCard:
         """Close `approval` without running it.

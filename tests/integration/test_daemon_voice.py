@@ -15,8 +15,9 @@ from fakes.daemon import OpenDaemon
 from orvane.action.types import Rollback, ToolInvocation
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
+from orvane.glassbox.approvals import ApprovalCard, Factor
 from orvane.kernel.events import Revealed
-from orvane.kernel.risk import Reversibility
+from orvane.kernel.risk import Reversibility, RiskTier
 from orvane.voice.errors import VoiceUnavailableError
 from orvane.voice.event_types import VOICE_TURN_EVENT_TYPE, VoiceTurnPayload
 from orvane.voice.latency import Stage
@@ -39,6 +40,7 @@ from orvane_daemon.utterance import (
     CannotUndo,
     Denied,
     Held,
+    NeedsApproval,
     NoMatch,
     Replied,
     Stopped,
@@ -332,3 +334,26 @@ def test_the_socket_gets_its_own_directory_in_the_runtime_dir(runtime_dir: Path)
 )
 def test_outcomes_are_spoken_without_error_details(outcome: UtteranceOutcome, said: str) -> None:
     assert spoken_reply(outcome) == said
+
+
+@pytest.mark.parametrize(
+    ("factor", "ask"),
+    [
+        (Factor.ASK, "To approve, type orvane approve, or say no."),
+        (Factor.CODE, "To approve, type orvane approve and the code on the Orvane screen."),
+        (Factor.SYSTEM, "To approve, type orvane approve, then enter your password when asked."),
+    ],
+)
+def test_a_waiting_approval_says_how_to_grant_it(factor: Factor, ask: str) -> None:
+    card = ApprovalCard(
+        approval="apr_1",
+        tool="files.delete",
+        risk=RiskTier.DESTRUCTIVE,
+        reversibility=Reversibility.DELAYABLE,
+        summary="Delete ~/a.txt for good",
+        consequence="It waits 10 seconds in the Outbox, where undo cancels it.",
+        factor=factor,
+        expires_in_s=120,
+    )
+
+    assert spoken_reply(NeedsApproval(card)) == f"{card.summary}. {card.consequence} {ask}"

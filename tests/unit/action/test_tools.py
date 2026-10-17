@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from fakes.actions import Phase1Ports, retier
+from fakes.actions import FakeSystemPassword, Phase1Ports, retier
 
 from orvane.action.errors import (
     ActionNotVerifiedError,
@@ -12,12 +12,14 @@ from orvane.action.errors import (
     UndoError,
 )
 from orvane.action.types import Args, Rollback, ToolInvocation
-from orvane.glassbox.approvals import Approver
+from orvane.glassbox.approvals import Approver, Factor
 from orvane.glassbox.errors import (
     ConfirmationRequiredError,
     NoSuchApprovalError,
     PolicyDeniedError,
     SecondFactorRequiredError,
+    SystemAuthenticationFailedError,
+    TypedApprovalRequiredError,
 )
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
@@ -503,3 +505,97 @@ async def test_an_irreversible_action_asks_for_the_code_even_where_its_tier_woul
     )
 
     assert typer.typed == ["hello"]
+
+
+# The system password (polkit) as the second factor
+
+
+async def test_the_system_password_approves_a_destructive_action(
+    tmp_path: Path, action_ledger: Ledger
+) -> None:
+    (tmp_path / "a.txt").write_text("x")
+    password = FakeSystemPassword(answers=[True])
+    ports = Phase1Ports(home=tmp_path)
+    gateway = ports.gateway(action_ledger, mode=CONFIRMING_MODE, system_password=password)
+
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(ToolInvocation("files.delete", {"path": "a.txt"}), principal="u")
+    card = caught.value.card
+    assert card is not None and card.factor is Factor.SYSTEM
+    assert ports.screen.codes == []
+
+    await gateway.approve(card.approval, approver=Approver.TYPED, principal="u")
+
+    assert password.asked == [card]
+    assert not (tmp_path / "a.txt").exists()
+    await gateway.cancel_held()
+
+
+async def test_a_refused_system_password_runs_nothing_and_closes_after_three(
+    tmp_path: Path, action_ledger: Ledger
+) -> None:
+    (tmp_path / "a.txt").write_text("x")
+    password = FakeSystemPassword(answers=[False, False, False])
+    gateway = Phase1Ports(home=tmp_path).gateway(
+        action_ledger, mode=CONFIRMING_MODE, system_password=password
+    )
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(ToolInvocation("files.delete", {"path": "a.txt"}), principal="u")
+    card = caught.value.card
+    assert card is not None
+
+    left = []
+    for _ in range(3):
+        with pytest.raises(SystemAuthenticationFailedError) as failed:
+            await gateway.approve(card.approval, approver=Approver.TYPED, principal="u")
+        left.append(failed.value.attempts_left)
+
+    assert left == [2, 1, 0]
+    assert (tmp_path / "a.txt").exists()
+    with pytest.raises(NoSuchApprovalError):
+        await gateway.approve(card.approval, approver=Approver.TYPED, principal="u")
+    decided = [
+        e.record.event.meta.get("outcome")
+        for e in action_ledger.iter_events()
+        if e.record.event.type == "approval.decided"
+    ]
+    assert decided == ["not_authenticated"]
+
+
+async def test_a_spoken_yes_never_opens_the_system_password_dialog(
+    tmp_path: Path, action_ledger: Ledger
+) -> None:
+    password = FakeSystemPassword()
+    gateway = Phase1Ports(home=tmp_path).gateway(
+        action_ledger, mode=CONFIRMING_MODE, system_password=password
+    )
+    (tmp_path / "a.txt").write_text("x")
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(ToolInvocation("files.delete", {"path": "a.txt"}), principal="u")
+    card = caught.value.card
+    assert card is not None
+
+    with pytest.raises(TypedApprovalRequiredError):
+        await gateway.approve(card.approval, approver=Approver.VOICE, principal="u")
+
+    assert password.asked == []
+    assert (tmp_path / "a.txt").exists()
+
+
+async def test_a_system_password_card_without_polkit_is_never_granted(
+    tmp_path: Path, action_ledger: Ledger
+) -> None:
+    gateway = Phase1Ports(home=tmp_path).gateway(
+        action_ledger, mode=CONFIRMING_MODE, system_password=FakeSystemPassword()
+    )
+    gateway.system_auth = None
+    (tmp_path / "a.txt").write_text("x")
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(ToolInvocation("files.delete", {"path": "a.txt"}), principal="u")
+    card = caught.value.card
+    assert card is not None
+
+    with pytest.raises(SecondFactorRequiredError):
+        await gateway.approve(card.approval, approver=Approver.TYPED, principal="u")
+
+    assert (tmp_path / "a.txt").exists()

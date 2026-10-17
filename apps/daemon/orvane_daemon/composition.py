@@ -26,7 +26,7 @@ from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaHttpClient
 from orvane.common.clock import SystemClock
 from orvane.common.log import get_logger
-from orvane.glassbox.approvals import ApprovalBook, CodeDisplay
+from orvane.glassbox.approvals import ApprovalBook, CodeDisplay, Factor, SystemAuthenticator
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModesConfig
 from orvane.glassbox.policy import PolicyEngine
@@ -63,9 +63,11 @@ class ServiceDeps:
     trash: Path
     model_client: ModelClient | None = None
     code_display: CodeDisplay = field(default_factory=lambda: TerminalCodeDisplay(sys.stdout))
+    """Where tier 3 approval codes are shown: the daemon's terminal, and nowhere else."""
     keychain: PasswordStore = field(default_factory=lambda: keyring)
     """The OS keychain; the self-audit asks it only whether Orvane's entries exist."""
-    """Where tier 3 approval codes are shown: the daemon's terminal, and nowhere else."""
+    system_auth: SystemAuthenticator | None = None
+    """The polkit password dialog, when its policy is installed; it then replaces the code."""
 
 
 @dataclass(slots=True)
@@ -115,7 +117,11 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         session=deps.session,
         history=UndoHistory(deps.ledger),
         brake=Brake(deps.ledger),
-        approvals=ApprovalBook(deps.code_display),
+        approvals=ApprovalBook(
+            deps.code_display,
+            strong=Factor.CODE if deps.system_auth is None else Factor.SYSTEM,
+        ),
+        system_auth=deps.system_auth,
         home=deps.home,
         spending=SpendingGuard(
             SpendingConfig.load(deps.config_dir / SPENDING_CONFIG_FILENAME),

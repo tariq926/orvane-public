@@ -31,6 +31,12 @@ from orvane_daemon.auth import load_or_create_client_token
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
 DEFAULT_HTTP_TIMEOUT: Final = 30.0
+SYSTEM_PASSWORD_TIMEOUT: Final = 150.0
+"""Longer than an approval stays open (120 s), so the dialog is never cut short by the CLI."""
+_FACTOR_NEEDS: Final = {
+    "code": "needs the code on the Orvane screen",
+    "system": "needs your system password",
+}
 DEFAULT_CHAT_TIMEOUT: Final = 180.0
 
 
@@ -278,7 +284,7 @@ def cmd_approvals(_: argparse.Namespace) -> None:
 
 
 def cmd_approve(args: argparse.Namespace) -> None:
-    """Grant an approval; for a tier 3 action, give the code shown on the Orvane screen."""
+    """Grant an approval; for a tier 3 action, the code on the Orvane screen or your password."""
     card = _chosen_card(args.approval)
     code = args.code
     if card.get("factor") == "code" and code is None:
@@ -286,7 +292,11 @@ def cmd_approve(args: argparse.Namespace) -> None:
     payload: dict[str, object] = {"approval": card["approval"]}
     if code is not None:
         payload["code"] = code
-    _report(_post("/v1/approve", payload))
+    timeout = DEFAULT_HTTP_TIMEOUT
+    if card.get("factor") == "system":
+        print("Enter your system password in the dialog that opens.", file=sys.stderr)
+        timeout = SYSTEM_PASSWORD_TIMEOUT
+    _report(_post("/v1/approve", payload, timeout=timeout))
 
 
 def _read_code(stdin: TextIO, prompt: Callable[[str], str]) -> str:
@@ -333,7 +343,7 @@ def _chosen_card(approval: str | None) -> dict[str, object]:
 
 
 def _card_text(card: dict[str, object]) -> str:
-    how = "needs the code on the Orvane screen" if card.get("factor") == "code" else "needs a yes"
+    how = _FACTOR_NEEDS.get(str(card.get("factor")), "needs a yes")
     return f"{card.get('approval')}  {card.get('summary')}. {card.get('consequence')} ({how})"
 
 
@@ -361,6 +371,7 @@ _REFUSALS: Final = {
     "ApprovalExpiredError": "That approval expired; ask for the action again.",
     "SafeModeError": "Safe mode is on. Type orvane resume to continue.",
     "StoppedError": "A stop came first, so it did not run.",
+    "SystemAuthenticationFailedError": "Your password was not confirmed, so nothing was done.",
     "PolicyDeniedError": "The current mode does not allow it.",
     "InvalidArgumentsError": "That can never run: it is malformed or leaves your home folder.",
 }

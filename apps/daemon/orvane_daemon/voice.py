@@ -63,6 +63,7 @@ SPOKEN_NEEDS_CONFIRMATION: Final = (
 SPOKEN_DENIED: Final = "Sorry, I can't do that."
 SPOKEN_ASK_YES: Final = "To approve, type orvane approve, or say no."
 SPOKEN_ASK_CODE: Final = "To approve, type orvane approve and the code on the Orvane screen."
+SPOKEN_ASK_SYSTEM: Final = "To approve, type orvane approve, then enter your password when asked."
 SPOKEN_DECLINED: Final = "Okay, I won't."
 _SPOKEN_REFUSALS: Final = MappingProxyType(
     {
@@ -189,7 +190,9 @@ def _approval(outcome: NeedsApproval | Declined) -> str:
     if isinstance(outcome, Declined):
         return SPOKEN_DECLINED
     card = outcome.card
-    ask = SPOKEN_ASK_YES if card.factor is Factor.ASK else SPOKEN_ASK_CODE
+    ask = {Factor.ASK: SPOKEN_ASK_YES, Factor.CODE: SPOKEN_ASK_CODE}.get(
+        card.factor, SPOKEN_ASK_SYSTEM
+    )
     return f"{card.summary}. {card.consequence} {ask}"
 
 

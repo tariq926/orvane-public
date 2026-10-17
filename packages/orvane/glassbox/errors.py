@@ -76,6 +76,19 @@ class SecondFactorRequiredError(ApprovalError):
     """This approval needs the code shown on the Orvane screen, typed; voice never suffices."""
 
 
+class SystemAuthenticationFailedError(ApprovalError):
+    """The system password was not given: refused, dismissed, or no dialog could be shown.
+
+    Attributes:
+        attempts_left: How many more tries remain; at 0 the approval is closed.
+    """
+
+    def __init__(self, attempts_left: int) -> None:
+        """Record how many attempts remain."""
+        super().__init__("the system password was not confirmed")
+        self.attempts_left = attempts_left
+
+
 class WrongCodeError(ApprovalError):
     """The code did not match. After the last attempt the approval is closed.
 

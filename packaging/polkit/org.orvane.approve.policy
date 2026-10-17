@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Orvane's second factor for destructive and irreversible actions (ADR 0025).
+  Only the user at an active local session can grant it, with their own password, and it is
+  never kept: every approval asks again. Install with scripts/install_polkit_policy.sh.
+-->
+<policyconfig>
+  <vendor>Orvane</vendor>
+
+  <action id="org.orvane.approve">
+    <description>Approve an Orvane action that is destructive or cannot be undone</description>
+    <message>Orvane is waiting for your approval of an action that is destructive or cannot be undone. Check the card in the Orvane terminal before you enter your password.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

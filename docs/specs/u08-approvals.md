@@ -15,6 +15,10 @@ granting takes an approval id (and a code), never new arguments.
 | 2 Impactful | **Ask** | `orvane approve` (typed) |
 | 3 Destructive | **Typed code** | `orvane approve` plus the 6-digit code shown in the Orvane terminal |
 
+**With the polkit policy installed** (`scripts/install_polkit_policy.sh`), tier 3 and R3 cards
+need the **system password** instead of the code. The flow is `orvane approve`, then the
+desktop's polkit dialog, with no code involved. See ADR 0025.
+
 **Irreversible (R3) actions always need the code** (increment 3.9, blueprint 13.4), whatever
 their tier, and they open a card even in a mode that would run their tier unasked. Nothing can
 take them back, so a plain yes is not enough. Today that covers `system.type_text` when a model
@@ -113,8 +117,9 @@ only as a granted approval.
 
 ## Limits and follow-ups
 
-- **polkit (OS authentication) as a factor** needs an installed polkit action policy (root). It is
-  the next factor after typed codes; paired-device approval comes with the phone (Phase 5).
+- **polkit (OS authentication) is the strong factor where its policy is installed** (3.9,
+  ADR 0025). The code remains the factor without it. Paired-device approval comes with the
+  phone (Phase 5).
 - **The HUD will show the cards and codes** (Phase 5). Until then the daemon terminal does.
 - **The shipped default mode still allows only tiers 0 and 1.** Whether to allow tiers 2 and 3
   with confirmation is a policy choice for the user (see the PR).

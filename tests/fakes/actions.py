@@ -22,7 +22,7 @@ from orvane.action.runner import ActionRunner
 from orvane.action.types import Args, ToolEffect
 from orvane.action.typing import TextTyper
 from orvane.common.clock import Clock, SystemClock
-from orvane.glassbox.approvals import ApprovalBook, ApprovalCard
+from orvane.glassbox.approvals import ApprovalBook, ApprovalCard, Factor
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
@@ -228,6 +228,18 @@ class FakeScreen:
         self.codes.append(code)
 
 
+@dataclass
+class FakeSystemPassword:
+    """Stands in for the polkit dialog: answers each authentication from `answers`, in turn."""
+
+    answers: list[bool] = field(default_factory=lambda: [True])
+    asked: list[ApprovalCard] = field(default_factory=list)
+
+    async def authenticate(self, card: ApprovalCard, *, timeout_s: float) -> bool:
+        self.asked.append(card)
+        return self.answers.pop(0)
+
+
 class SilentTyper:
     """Accepts any text and types nothing."""
 
@@ -328,11 +340,13 @@ class Phase1Ports:
         spending: SpendingConfig = NO_SPENDING,
         clock: Clock = SYSTEM_CLOCK,
         paid: bool = False,
+        system_password: FakeSystemPassword | None = None,
     ) -> ActionGateway:
         """A gateway over these ports, recording to `ledger`, with a fresh token store.
 
         Each call builds its own undo history, as a restarted daemon would. With `paid`, two
         tools that spend money are added: `test.lookup` (metered) and `test.buy` (a payment).
+        With `system_password`, the strong factor is the system password instead of the code.
         """
         registry = self.registry(retier)
         public = PUBLIC_TOOLS
@@ -349,7 +363,10 @@ class Phase1Ports:
             session=session,
             history=UndoHistory(ledger, projection=lambda: UndoProjection(public_tools=public)),
             brake=Brake(ledger),
-            approvals=ApprovalBook(self.screen),
+            approvals=ApprovalBook(
+                self.screen, strong=Factor.SYSTEM if system_password else Factor.CODE
+            ),
+            system_auth=system_password,
             home=self.home,
             spending=SpendingGuard(spending, ledger, clock=clock),
             hold_s=HOLD_S,

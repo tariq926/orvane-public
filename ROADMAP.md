@@ -36,7 +36,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Undo manager (U19): Ledger-projected undo stack across sessions, undo by id, notes to Trash
 - [x] Outbox [89] (U19): R2 actions held with a countdown, undo cancels, start-up cancels; first R2 tool `files.delete`
 - [x] R3 "cannot be undone" path: previews say so, undo refuses, and every R3 action needs the code whatever its tier or mode (3.9)
-- [x] Previews and second factor [9]: preview cards, typed approval, out-of-band 6-digit code for tier 3; polkit next
+- [x] Previews and second factor [9]: preview cards, typed approval, out-of-band 6-digit code for tier 3; the system password through polkit where its policy is installed (3.9)
 - [x] Kill switch and panic phrase [59]: stop/cancel/panic control phrases, stop key, `orvane stop|panic|resume`, Ledger-backed safe mode
 - [x] Explain-Why [57], Secrets Shield [60], Spending Guardrails [63]
 - [x] `orvane doctor` [8] and `--security` [94]: hardware tier, model choice, benchmark, `--apply`; self-audit at every start, failing closed
