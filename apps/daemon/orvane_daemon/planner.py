@@ -16,14 +16,25 @@ from orvane.cognition.tiers import Tier
 from orvane.glassbox.flow_policy import FlowPolicy, shipped_flow_policy
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.handles import HandleStore
-from orvane.glassbox.interpreter import interpret, interpret_operation
+from orvane.glassbox.interpreter import interpret, interpret_operation, render_reply
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import EventId, SessionId
-from orvane.online.reader import WEB_READ, WEB_READ_SINKS, WebReader, render
+from orvane.online.reader import (
+    DEFAULT_NOTE_TITLE,
+    MAX_QUESTION_CHARS,
+    WEB_READ,
+    WEB_READ_SINKS,
+    WebAnswer,
+    WebReader,
+    render,
+)
 from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.sentences import SentenceBuffer
 
 PRINCIPAL_DAEMON: Final = "user:daemon-client"
+MAX_PLAN_STEPS: Final = 3
+"""Model calls one request may make: a read, a step that uses it, and one more."""
+PLAN_TOO_LONG: Final = "I couldn't finish that in a few steps. Try asking for one thing at a time."
 
 
 WEB_READ_SPEC: Final = ToolSpec(
@@ -37,6 +48,18 @@ WEB_READ_SPEC: Final = ToolSpec(
         "properties": {
             "url": {"type": "string", "description": "The page's https address."},
             "question": {"type": "string", "description": "What the user wants to know."},
+            "then": {
+                "type": "string",
+                "enum": ["show", "note", "use"],
+                "description": (
+                    "show (default) tells the user the answer. note saves the answer as a note "
+                    "titled note_title. use gives you a handle such as $h1 for another step."
+                ),
+            },
+            "note_title": {
+                "type": "string",
+                "description": "With then=note: the note's title.",
+            },
         },
         "required": ["url"],
         "additionalProperties": False,
@@ -45,17 +68,28 @@ WEB_READ_SPEC: Final = ToolSpec(
 
 
 def system_context_message(*, web: bool = False) -> str:
-    """Orvane system context: the local clock, and whether a web page can be read."""
-    now = datetime.now(tz=UTC).astimezone()
+    """Orvane's fixed instructions to the planner.
+
+    They never change from one request to the next, so the model runtime keeps them, and the
+    tool list after them, in its prompt cache; on a CPU that saves most of a planner call. The
+    clock therefore goes in the user's turn (`user_turn`), after this fixed prefix.
+    """
     reading = (
         "To read a web page the user names, call web_read with its https address. " if web else ""
     )
     return (
         "You are Orvane, a local assistant on the user's computer. "
-        f"Current local date and time: {now.strftime('%A, %Y-%m-%d %H:%M:%S %Z')}. "
         "Use the provided tools for file, volume, app, and note actions. "
-        f"{reading}Reply briefly when no tool is needed."
+        f"{reading}Reply briefly when no tool is needed. "
+        "Never say you did something unless a tool call did it. "
+        "Each request starts with the local date and time."
     )
+
+
+def user_turn(text: str, *, now: datetime | None = None) -> str:
+    """The user's turn: the local time, to the minute, then what they said."""
+    moment = (now or datetime.now(tz=UTC)).astimezone()
+    return f"[{moment.strftime('%A, %Y-%m-%d %H:%M %Z')}]\n{text}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,45 +134,78 @@ async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
 
 
 async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[str | PlannerResult]:
-    """Stream reply sentences as the model writes them; yield a final `PlannerResult`.
+    """Plan in up to `MAX_PLAN_STEPS` model calls; yield reply sentences and a `PlannerResult`.
 
-    Sentences are yielded as soon as their end punctuation arrives. If the completion is a
-    tool call, any partial sentences already yielded stay spoken and the result is `action`
-    after the gateway runs. An empty or missing completion yields `empty`.
+    Each step the model replies, acts, or reads a page. A reply ends the plan, with the handles
+    it names shown to the user (`render_reply`). An action ends it once the gateway has run it.
+    A read either tells the user at once (`then: show`) or gives the model the answer's handle
+    for its next step (`then: use`), never the answer: the model plans with `$h1`, and the
+    interpreter decides where that may go.
+
+    Sentences are streamed as the model writes them while no handle exists; once one does, a
+    reply is held back until its handles are filled in, so speech never reads `$h1` aloud.
     """
     tools = public_tool_specs(deps.registry)
-    request = ChatRequest(
-        messages=(
-            ChatMessage(
-                role=Role.SYSTEM, content=system_context_message(web=deps.reader is not None)
-            ),
-            ChatMessage(role=Role.USER, content=text),
-        ),
-        tools=(*tools, WEB_READ_SPEC) if deps.reader is not None else tools,
-        max_tokens=512,
-    )
+    messages: list[ChatMessage] = [
+        ChatMessage(role=Role.SYSTEM, content=system_context_message(web=deps.reader is not None)),
+        ChatMessage(role=Role.USER, content=user_turn(text)),
+    ]
+    offered = (*tools, WEB_READ_SPEC) if deps.reader is not None else tools
     context = CallContext(session=deps.session, data_class=DataClass.PERSONAL)
-    completion: Completion | None = None
     marker = deps.marker
-    buffer = SentenceBuffer()
-    async for event in deps.client.chat(Tier.REASONER, request, context):
-        if marker is not None:
-            marker.mark(Stage.FIRST_MODEL_TEXT)
-            marker = None
-        if isinstance(event, TextDelta):
-            for sentence in buffer.push(event.text):
+    for _ in range(MAX_PLAN_STEPS):
+        request = ChatRequest(messages=tuple(messages), tools=offered, max_tokens=512)
+        completion: Completion | None = None
+        buffer = SentenceBuffer()
+        streaming = len(deps.handles) == 0
+        async for event in deps.client.chat(Tier.REASONER, request, context):
+            if marker is not None:
+                marker.mark(Stage.FIRST_MODEL_TEXT)
+                marker = None
+            if isinstance(event, TextDelta) and streaming:
+                for sentence in buffer.push(event.text):
+                    yield sentence
+            elif isinstance(event, Completion):
+                completion = event
+        if completion is None:
+            yield PlannerResult(kind="empty")
+            return
+        response = completion.response
+        if not response.tool_calls:
+            for sentence in buffer.flush():
                 yield sentence
-        elif isinstance(event, Completion):
-            completion = event
-    if completion is None:
-        yield PlannerResult(kind="empty")
-        return
-    response = completion.response
-    if response.tool_calls:
+            content = render_reply(
+                response.content.strip(), store=deps.handles, policy=deps.flow_policy
+            )
+            yield (
+                PlannerResult(kind="reply", text=content)
+                if content
+                else PlannerResult(kind="empty")
+            )
+            return
         call = response.tool_calls[0]
         if call.name == WEB_READ and deps.reader is not None:
-            yield PlannerResult(kind="reply", text=await _read_web(call, deps, deps.reader))
-            return
+            answer = await _read_web(call, deps, deps.reader, request=text)
+            if answer.then == "show" or not answer.answered:
+                yield PlannerResult(
+                    kind="reply",
+                    text=render(answer, store=deps.handles, policy=deps.flow_policy),
+                )
+                return
+            if answer.then == "note":
+                outcome = await deps.gateway.execute(
+                    _invocation_from_call(_note_call(answer), deps),
+                    principal=deps.principal,
+                    since=deps.since,
+                    cause=deps.cause,
+                )
+                yield PlannerResult(kind="action", outcome=outcome)
+                return
+            messages += [
+                ChatMessage(role=Role.ASSISTANT, content="", tool_calls=(call,)),
+                ChatMessage(role=Role.TOOL, content=_handle_result(answer), tool_name=WEB_READ),
+            ]
+            continue
         outcome = await deps.gateway.execute(
             _invocation_from_call(call, deps),
             principal=deps.principal,
@@ -147,13 +214,35 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
         )
         yield PlannerResult(kind="action", outcome=outcome)
         return
-    for sentence in buffer.flush():
-        yield sentence
-    content = response.content.strip()
-    if content:
-        yield PlannerResult(kind="reply", text=content)
-    else:
-        yield PlannerResult(kind="empty")
+    yield PlannerResult(kind="reply", text=PLAN_TOO_LONG)
+
+
+def _note_call(answer: WebAnswer) -> ToolCall:
+    """Save a read answer as a note, by handle: the interpreter and gateway decide as for any call.
+
+    Reading and saving is one planner step because a small model plans it reliably that way;
+    as two steps it often claimed the note was saved without calling the tool (live tests).
+    """
+    title = answer.note_title or DEFAULT_NOTE_TITLE
+    return ToolCall(name="notes.create", arguments={"title": title, "body": answer.handle})
+
+
+def _handle_result(answer: WebAnswer) -> str:
+    """What the model learns from a read it will use: the handle and its label, not the answer."""
+    if not answer.answered:
+        return (
+            f"{answer.handle} is empty: the page does not contain what was asked. Nothing was "
+            "saved or done. Tell the user that the page does not say, and do nothing else."
+        )
+    ref = answer.handle
+    # Worded for a small model: it must be told plainly that nothing has happened yet, or it
+    # tends to reply that it saved the answer instead of calling the tool (seen in live tests).
+    return (
+        f"Read done. The page's answer is stored as {ref}; you cannot see its text. Nothing else "
+        "has happened yet. If the user asked you to do something with it, call that tool now "
+        f'with {ref} as the whole argument (for example notes.create with body "{ref}"). '
+        f"Otherwise reply and write {ref} where the answer belongs."
+    )
 
 
 async def router_reply(client: ModelClient, *, session: SessionId, text: str) -> str:
@@ -161,7 +250,7 @@ async def router_reply(client: ModelClient, *, session: SessionId, text: str) ->
     request = ChatRequest(
         messages=(
             ChatMessage(role=Role.SYSTEM, content=system_context_message()),
-            ChatMessage(role=Role.USER, content=text),
+            ChatMessage(role=Role.USER, content=user_turn(text)),
         ),
         max_tokens=256,
     )
@@ -173,8 +262,13 @@ async def router_reply(client: ModelClient, *, session: SessionId, text: str) ->
     return "".join(parts).strip()
 
 
-async def _read_web(call: ToolCall, deps: PlannerDeps, reader: WebReader) -> str:
-    """Read the page the model asked for and say its answer; the model never sees it.
+async def _read_web(
+    call: ToolCall, deps: PlannerDeps, reader: WebReader, *, request: str
+) -> WebAnswer:
+    """Read the page the model asked for, keeping its answer as a handle the model never reads.
+
+    Without a question from the model, the user's own words (`request`, trusted) are the
+    question, so a read keeps the passages about what they asked rather than the page's opening.
 
     Raises:
         StoppedError, SafeModeError: A stop came first, or safe mode is on.
@@ -183,11 +277,12 @@ async def _read_web(call: ToolCall, deps: PlannerDeps, reader: WebReader) -> str
     """
     await deps.gateway.brake.admit(since=deps.since, undo=False)
     raw = dict(call.arguments) if isinstance(call.arguments, dict) else {}
+    if not raw.get("question"):
+        raw["question"] = request[:MAX_QUESTION_CHARS]
     arguments = interpret_operation(
         WEB_READ, raw, sinks=WEB_READ_SINKS, store=deps.handles, policy=deps.flow_policy
     )
-    answer = await reader.read(arguments, store=deps.handles, session=deps.session)
-    return render(answer, store=deps.handles, policy=deps.flow_policy)
+    return await reader.read(arguments, store=deps.handles, session=deps.session)
 
 
 def _invocation_from_call(call: ToolCall, deps: PlannerDeps) -> ToolInvocation:

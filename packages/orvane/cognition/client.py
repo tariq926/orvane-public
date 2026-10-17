@@ -326,7 +326,10 @@ def _quarantine_messages(request: ExtractionRequest) -> tuple[ChatMessage, ...]:
     parts = (
         ChatMessage(role=Role.USER, content=part.text_for_quarantine()) for part in request.content
     )
-    return (instructions, *parts)
+    closing = (
+        () if request.closing is None else (ChatMessage(role=Role.SYSTEM, content=request.closing),)
+    )
+    return (instructions, *parts, *closing)
 
 
 async def _completion(events: AsyncGenerator[StreamEvent, None]) -> Completion:

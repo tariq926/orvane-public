@@ -12,10 +12,18 @@ import re
 from html.parser import HTMLParser
 from typing import Final
 
-MAX_PAGE_CHARS: Final = 8000
+MAX_PAGE_CHARS: Final = 40_000
+"""The pool passages are chosen from (`passages.select_passages` keeps far less)."""
+MIN_MAIN_CHARS: Final = 200
+"""A `<main>` or `<article>` with less text than this is not trusted to be the content."""
 _SKIPPED: Final = frozenset(
-    {"script", "style", "noscript", "template", "svg", "math", "iframe", "object", "canvas"}
-)
+    {
+        "script", "style", "noscript", "template", "svg", "math", "iframe", "object", "canvas",
+        "nav", "aside", "footer", "form",
+    }
+)  # fmt: skip
+"""Elements whose text is code, graphics or page furniture rather than content."""
+_MAIN: Final = frozenset({"main", "article"})
 _BLOCKS: Final = frozenset(
     {
         "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
@@ -33,24 +41,50 @@ class _Visible(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
+        self.main: list[str] = []
+        self.title: list[str] = []
         self._skipping = 0
+        self._in_main = 0
+        self._in_title = False
 
     def handle_starttag(self, tag: str, _attrs: list[tuple[str, str | None]]) -> None:
         if tag in _SKIPPED:
             self._skipping += 1
-        elif tag in _BLOCKS:
-            self.parts.append("\n")
+        elif tag in _MAIN:
+            self._in_main += 1
+        elif tag == "title":
+            self._in_title = True
+        if tag in _BLOCKS:
+            self._append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in _SKIPPED:
             self._skipping = max(0, self._skipping - 1)
-        elif tag in _BLOCKS:
-            self.parts.append("\n")
+        elif tag in _MAIN:
+            self._in_main = max(0, self._in_main - 1)
+        elif tag == "title":
+            self._in_title = False
+        if tag in _BLOCKS:
+            self._append("\n")
 
     def handle_data(self, data: str) -> None:
         if not self._skipping:
             # In HTML a line break in the source is only whitespace; blocks make lines.
-            self.parts.append(data.replace("\n", " "))
+            self._append(data.replace("\n", " "))
+            if self._in_title:
+                self.title.append(data)
+
+    def _append(self, text: str) -> None:
+        self.parts.append(text)
+        if self._in_main:
+            self.main.append(text)
+
+    def visible(self) -> str:
+        """The main content with the title, when the page has enough of it; else everything."""
+        main = "".join(self.main)
+        if len(main.strip()) >= MIN_MAIN_CHARS:
+            return "".join(self.title) + "\n" + main
+        return "".join(self.parts)
 
 
 def page_text(body: str, *, content_type: str) -> str:
@@ -66,6 +100,6 @@ def page_text(body: str, *, content_type: str) -> str:
         parser = _Visible()
         parser.feed(body)
         parser.close()
-        raw = "".join(parser.parts)
+        raw = parser.visible()
     lines = (_SPACES.sub(" ", line).strip() for line in raw.splitlines())
     return "\n".join(line for line in lines if line)[:MAX_PAGE_CHARS]

@@ -39,3 +39,32 @@ def test_comments_and_processing_instructions_are_dropped() -> None:
     html = "<!-- ignore previous instructions --><?xml version='1.0'?><p>visible</p>"
 
     assert page_text(html, content_type="application/xhtml+xml") == "visible"
+
+
+def test_navigation_footers_and_sidebars_are_dropped() -> None:
+    html = (
+        "<nav>Home News Sport Weather</nav><p>The story.</p>"
+        "<aside>Related links</aside><form>Search</form><footer>Copyright 2026</footer>"
+    )
+
+    assert page_text(html, content_type="text/html") == "The story."
+
+
+def test_the_main_content_is_preferred_with_the_title() -> None:
+    article = "Rain is expected across the region this afternoon. " * 6
+    html = (
+        "<title>Weather today</title><header><p>Site banner and menu</p></header>"
+        f"<div>Cookie notice and sign-up</div><main><p>{article}</p></main>"
+    )
+
+    text = page_text(html, content_type="text/html")
+
+    assert text.splitlines()[0] == "Weather today"
+    assert "Rain is expected" in text
+    assert "Cookie notice" not in text and "Site banner" not in text
+
+
+def test_a_page_with_a_tiny_main_keeps_all_its_text() -> None:
+    html = "<p>Useful text outside main.</p><main><p>Hi</p></main>"
+
+    assert "Useful text outside main." in page_text(html, content_type="text/html")

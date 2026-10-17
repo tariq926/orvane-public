@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Faster, more reliable web reads** (Phase 4.3b).
+  - **The planner's prompt is cache-friendly:** fixed instructions, with the clock in the
+    user's turn. A planner call takes about 10 s instead of 60 s on a laptop CPU.
+  - **Pages are cut to what matters:** boilerplate dropped, main content preferred, and the
+    passages that best match the question chosen (2,400 characters). The reader's
+    instructions are a fixed, cached prefix, with the question after the page.
+  - **`web_read` can save a note in the same step** (`then: note`), and can hand the planner
+    a handle for another step (`then: use`), up to 3 steps. Replies fill in the handles they
+    name, for display only.
+  - **Fixes from live tests:** summaries and "what does <url> say" no longer come back "not
+    answered"; without a question the user's words are used; the planner is told plainly
+    that nothing was saved when a read finds nothing; the user agent carries the project URL,
+    so Wikipedia stops refusing it.
+  - On the laptop: Wikipedia's figure for Nairobi's population in 66 s (over 4 minutes
+    before), and example.com in 29 s (110 s).
+
 - **Reading a web page through the quarantine** (Phase 4.3, U7, U14). The planner can call
   `web_read(url, question)`.
   - **Fetch:** the page comes through the egress gate's new `web_fetch` route (HTTPS, public

@@ -12,7 +12,7 @@ from orvane.action.registry import ToolRegistry
 from orvane.glassbox.errors import FlowDeniedError, HandleInterpolationError, UnknownHandleError
 from orvane.glassbox.flow_policy import shipped_flow_policy
 from orvane.glassbox.handles import HandleStore
-from orvane.glassbox.interpreter import interpret
+from orvane.glassbox.interpreter import interpret, render_reply
 from orvane.kernel.taint import Provenance, Sink, Source
 
 POLICY = shipped_flow_policy()
@@ -151,3 +151,31 @@ def test_an_unknown_tool_with_only_trusted_values_is_left_to_the_gateway(
 
     assert invocation.tool == "shell.run"
     assert invocation.provenance == ()
+
+
+def test_a_reply_shows_handle_values_with_where_they_came_from() -> None:
+    store = HandleStore()
+    store.put(
+        "Rain this afternoon.", sources=WEB, label="answer from a web page", origin="news.example"
+    )
+
+    said = render_reply("Here is the forecast: $h1 Stay dry.", store=store, policy=POLICY)
+
+    assert said == "Here is the forecast: Rain this afternoon. (from news.example) Stay dry."
+
+
+def test_a_reply_never_shows_a_handle_it_was_not_given() -> None:
+    assert render_reply("See $h4.", store=HandleStore(), policy=POLICY) == "See [unavailable]."
+
+
+def test_a_handle_value_is_made_safe_to_show() -> None:
+    store = HandleStore()
+    store.put("ok\x1b[2Jtoken ghp_" + "a" * 36, sources=WEB, label="answer from a web page")
+
+    said = render_reply("$h1", store=store, policy=POLICY)
+
+    assert "\x1b" not in said and "ghp_" not in said
+
+
+def test_a_reply_without_handles_is_unchanged() -> None:
+    assert render_reply("Done, $5 saved.", store=HandleStore(), policy=POLICY) == "Done, $5 saved."

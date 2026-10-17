@@ -9,6 +9,7 @@ import pytest
 
 from orvane.glassbox.egress_gate import EgressDeniedError, Purpose, async_client
 from orvane.online.fetch import MAX_PAGE_BYTES, FetchError, FetchFailure, fetch_page
+from orvane.online.passages import MAX_READ_CHARS
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -127,3 +128,15 @@ async def test_the_gate_still_decides_where_it_may_go() -> None:
             await fetch_page(client, "http://news.example/")
         with pytest.raises(EgressDeniedError):
             await fetch_page(client, "https://169.254.169.254/latest/meta-data")
+
+
+async def test_a_long_page_is_cut_to_the_passages_about_the_question() -> None:
+    filler = "".join(f"<p>Paragraph {n} about railways and trade routes.</p>" for n in range(300))
+    html = f"<h1>Nairobi</h1>{filler}<p>The population of Nairobi was 4.4 million.</p>{filler}"
+
+    async with _client(_page(html)) as client:
+        page = await fetch_page(client, "https://wiki.example/Nairobi", focus="population?")
+
+    text = page.text.text_for_quarantine()
+    assert "4.4 million" in text
+    assert len(text) <= MAX_READ_CHARS

@@ -16,7 +16,9 @@ approval card that says where the value came from.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+from typing import Final
 
 from pydantic import JsonValue
 
@@ -24,9 +26,10 @@ from orvane.action.errors import UnknownToolError
 from orvane.action.manifest import ToolManifest
 from orvane.action.registry import ToolRegistry
 from orvane.action.types import ToolInvocation
-from orvane.glassbox.errors import FlowDeniedError, HandleInterpolationError
+from orvane.common.display import displayable
+from orvane.glassbox.errors import FlowDeniedError, HandleInterpolationError, UnknownHandleError
 from orvane.glassbox.flow_policy import Flow, FlowPolicy
-from orvane.glassbox.handles import HandleStore, is_handle, mentions_handle
+from orvane.glassbox.handles import HANDLE_REFERENCE, HandleStore, is_handle, mentions_handle
 from orvane.kernel.risk import RiskTier
 from orvane.kernel.taint import Provenance, Sink
 
@@ -140,3 +143,31 @@ def _refuse_embedded(value: JsonValue) -> None:
             if is_handle(item):
                 raise HandleInterpolationError("a handle cannot be nested in an object")
             _refuse_embedded(item)
+
+
+UNAVAILABLE: Final = "[unavailable]"
+
+
+def render_reply(text: str, *, store: HandleStore, policy: FlowPolicy) -> str:
+    """Show a planner's reply to the user, with each handle it names replaced by its value.
+
+    Values go to the display and speech sinks, so the flow policy must allow both; each is made
+    safe to show and followed by where it was found. A handle this request was not given shows
+    as `UNAVAILABLE`. The planner wrote `text` without ever seeing a value.
+
+    Raises:
+        FlowDeniedError: The flow policy does not let a value be shown or said.
+    """
+
+    def value_of(match: re.Match[str]) -> str:
+        try:
+            handled = store.resolve(match.group(0))
+        except UnknownHandleError:
+            return UNAVAILABLE
+        for sink in (Sink.DISPLAY, Sink.SPEECH):
+            if policy.decide(sink, handled.sources, risk=RiskTier.OBSERVE) is not Flow.ALLOW:
+                raise FlowDeniedError("reply", match.group(0), sink, handled.sources)
+        shown = displayable(str(handled.value))
+        return shown if handled.origin is None else f"{shown} (from {displayable(handled.origin)})"
+
+    return HANDLE_REFERENCE.sub(value_of, text)

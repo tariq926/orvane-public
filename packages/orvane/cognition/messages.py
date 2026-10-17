@@ -287,11 +287,15 @@ class ExtractionRequest:
         instructions: What to extract. They are Orvane's own: never build them from content.
         content: The untrusted parts to read, at least one and at most `MAX_UNTRUSTED_PARTS`.
         max_tokens: Most tokens the answer may have.
+        closing: Orvane's own words after the content, such as the user's question, or None.
+            Sent as a final system message, so instructions that never change stay a prefix
+            the model runtime can cache. Never build it from content.
     """
 
     instructions: str
     content: tuple[UntrustedText, ...]
     max_tokens: int
+    closing: str | None = None
 
     def __post_init__(self) -> None:
         """Refuse malformed requests before anything is sent.
@@ -308,6 +312,12 @@ class ExtractionRequest:
             raise ValueError(f"instructions are 1 to {MAX_MESSAGE_CHARS} characters")
         if _SURROGATE.search(self.instructions) is not None:
             raise ValueError("instructions must be valid Unicode")
+        if self.closing is not None and (
+            not isinstance(self.closing, str)
+            or not 0 < len(self.closing) <= MAX_MESSAGE_CHARS
+            or _SURROGATE.search(self.closing) is not None
+        ):
+            raise ValueError(f"a closing is 1 to {MAX_MESSAGE_CHARS} characters of valid Unicode")
         if (
             not isinstance(self.content, tuple)
             or not 0 < len(self.content) <= MAX_UNTRUSTED_PARTS
