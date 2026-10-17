@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.1 — 2026-10-17 (Glass, finished)
+
 - Phase 3.9: finishing Glass.
   - **Admission before approval**: every tool binds an admission check, the same parsing and
     containment its handler applies, and the registry refuses a tool without one. The gateway
