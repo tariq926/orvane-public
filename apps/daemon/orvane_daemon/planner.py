@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final, Literal
 
+from orvane.action.errors import UnknownToolError
 from orvane.action.registry import ToolRegistry
 from orvane.action.tool_specs import public_tool_specs
 from orvane.action.types import ToolInvocation, ToolOutcome
@@ -28,13 +29,52 @@ from orvane.online.reader import (
     WebReader,
     render,
 )
+from orvane.online.search import SearchError
+from orvane.online.searcher import WEB_SEARCH, WEB_SEARCH_SINKS, WebSearcher
 from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.sentences import SentenceBuffer
 
 PRINCIPAL_DAEMON: Final = "user:daemon-client"
+OFFLINE_INSTRUCTIONS: Final = (
+    "You are Orvane, a local assistant. The web cannot be reached right now. Answer the "
+    "user's question briefly from what you already know, in at most three sentences."
+)
+OFFLINE_NOTE: Final = "(I'm offline, so this may be outdated.)"
 MAX_PLAN_STEPS: Final = 3
 """Model calls one request may make: a read, a step that uses it, and one more."""
 PLAN_TOO_LONG: Final = "I couldn't finish that in a few steps. Try asking for one thing at a time."
+
+
+WEB_SEARCH_SPEC: Final = ToolSpec(
+    name=WEB_SEARCH,
+    description=(
+        "Search the web and answer the user's question from the results, with their sources. "
+        "The answer goes to the user directly; you will not see it."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "What to search for."},
+            "question": {"type": "string", "description": "What the user wants to know."},
+            "category": {
+                "type": "string",
+                "enum": ["general", "news"],
+                "description": "news for current events; general otherwise.",
+            },
+            "then": {
+                "type": "string",
+                "enum": ["show", "note", "use"],
+                "description": (
+                    "show (default) tells the user. note saves the answer as a note titled "
+                    "note_title. use gives you a handle such as $h1 for another step."
+                ),
+            },
+            "note_title": {"type": "string", "description": "With then=note: the note's title."},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
 
 
 WEB_READ_SPEC: Final = ToolSpec(
@@ -67,7 +107,7 @@ WEB_READ_SPEC: Final = ToolSpec(
 )
 
 
-def system_context_message(*, web: bool = False) -> str:
+def system_context_message(*, web: bool = False, search: bool = False) -> str:
     """Orvane's fixed instructions to the planner.
 
     They never change from one request to the next, so the model runtime keeps them, and the
@@ -77,6 +117,10 @@ def system_context_message(*, web: bool = False) -> str:
     reading = (
         "To read a web page the user names, call web_read with its https address. " if web else ""
     )
+    if search:
+        reading += (
+            "To look something up or get the news, call web_search; use category news for news. "
+        )
     return (
         "You are Orvane, a local assistant on the user's computer. "
         "Use the provided tools for file, volume, app, and note actions. "
@@ -122,6 +166,8 @@ class PlannerDeps:
     """This request's handles; the model is shown their labels, never their values."""
     reader: WebReader | None = None
     """Reads a web page through the quarantine; None when there is no quarantine model."""
+    searcher: WebSearcher | None = None
+    """Answers from web search results through the quarantine; None when search is off."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -147,10 +193,19 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
     """
     tools = public_tool_specs(deps.registry)
     messages: list[ChatMessage] = [
-        ChatMessage(role=Role.SYSTEM, content=system_context_message(web=deps.reader is not None)),
+        ChatMessage(
+            role=Role.SYSTEM,
+            content=system_context_message(
+                web=deps.reader is not None, search=deps.searcher is not None
+            ),
+        ),
         ChatMessage(role=Role.USER, content=user_turn(text)),
     ]
-    offered = (*tools, WEB_READ_SPEC) if deps.reader is not None else tools
+    offered = (
+        *tools,
+        *((WEB_READ_SPEC,) if deps.reader is not None else ()),
+        *((WEB_SEARCH_SPEC,) if deps.searcher is not None else ()),
+    )
     context = CallContext(session=deps.session, data_class=DataClass.PERSONAL)
     marker = deps.marker
     for _ in range(MAX_PLAN_STEPS):
@@ -184,27 +239,12 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
             )
             return
         call = response.tool_calls[0]
-        if call.name == WEB_READ and deps.reader is not None:
-            answer = await _read_web(call, deps, deps.reader, request=text)
-            if answer.then == "show" or not answer.answered:
-                yield PlannerResult(
-                    kind="reply",
-                    text=render(answer, store=deps.handles, policy=deps.flow_policy),
-                )
+        if call.name in {WEB_READ, WEB_SEARCH}:
+            step = await _lookup_step(call, deps, text)
+            if isinstance(step, PlannerResult):
+                yield step
                 return
-            if answer.then == "note":
-                outcome = await deps.gateway.execute(
-                    _invocation_from_call(_note_call(answer), deps),
-                    principal=deps.principal,
-                    since=deps.since,
-                    cause=deps.cause,
-                )
-                yield PlannerResult(kind="action", outcome=outcome)
-                return
-            messages += [
-                ChatMessage(role=Role.ASSISTANT, content="", tool_calls=(call,)),
-                ChatMessage(role=Role.TOOL, content=_handle_result(answer), tool_name=WEB_READ),
-            ]
+            messages += step
             continue
         outcome = await deps.gateway.execute(
             _invocation_from_call(call, deps),
@@ -215,6 +255,39 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
         yield PlannerResult(kind="action", outcome=outcome)
         return
     yield PlannerResult(kind="reply", text=PLAN_TOO_LONG)
+
+
+async def _lookup_step(
+    call: ToolCall, deps: PlannerDeps, text: str
+) -> PlannerResult | list[ChatMessage]:
+    """Carry out a read or search: the plan's result, or what the model learns for its next step.
+
+    Offline with nothing saved, the answer comes from the model's own knowledge, marked as
+    possibly outdated. `show` (or nothing found) tells the user; `note` saves a note through the
+    gateway; `use` returns the messages that give the model the answer's handle.
+    """
+    try:
+        answer = await _look_up(call, deps, request=text)
+    except SearchError as failure:
+        if not failure.offline:
+            raise
+        return PlannerResult(kind="reply", text=await _offline_answer(deps, text))
+    if answer.then == "show" or not answer.answered:
+        return PlannerResult(
+            kind="reply", text=render(answer, store=deps.handles, policy=deps.flow_policy)
+        )
+    if answer.then == "note":
+        outcome = await deps.gateway.execute(
+            _invocation_from_call(_note_call(answer), deps),
+            principal=deps.principal,
+            since=deps.since,
+            cause=deps.cause,
+        )
+        return PlannerResult(kind="action", outcome=outcome)
+    return [
+        ChatMessage(role=Role.ASSISTANT, content="", tool_calls=(call,)),
+        ChatMessage(role=Role.TOOL, content=_handle_result(answer), tool_name=call.name),
+    ]
 
 
 def _note_call(answer: WebAnswer) -> ToolCall:
@@ -262,10 +335,8 @@ async def router_reply(client: ModelClient, *, session: SessionId, text: str) ->
     return "".join(parts).strip()
 
 
-async def _read_web(
-    call: ToolCall, deps: PlannerDeps, reader: WebReader, *, request: str
-) -> WebAnswer:
-    """Read the page the model asked for, keeping its answer as a handle the model never reads.
+async def _look_up(call: ToolCall, deps: PlannerDeps, *, request: str) -> WebAnswer:
+    """Read a page or search the web, keeping the answer as a handle the model never reads.
 
     Without a question from the model, the user's own words (`request`, trusted) are the
     question, so a read keeps the passages about what they asked rather than the page's opening.
@@ -274,15 +345,49 @@ async def _read_web(
         StoppedError, SafeModeError: A stop came first, or safe mode is on.
         FlowDeniedError, UnknownHandleError, HandleInterpolationError: As `interpret_operation`.
         InvalidArgumentsError, EgressDeniedError, FetchError, ModelError: As `WebReader.read`.
+        SearchError: As `WebSearcher.search`.
+        UnknownToolError: The model named a lookup that is not offered.
     """
     await deps.gateway.brake.admit(since=deps.since, undo=False)
     raw = dict(call.arguments) if isinstance(call.arguments, dict) else {}
+    if call.name == WEB_SEARCH and deps.searcher is not None:
+        arguments = interpret_operation(
+            WEB_SEARCH, raw, sinks=WEB_SEARCH_SINKS, store=deps.handles, policy=deps.flow_policy
+        )
+        return await deps.searcher.search(
+            arguments, store=deps.handles, session=deps.session, request=request
+        )
+    if call.name != WEB_READ or deps.reader is None:
+        raise UnknownToolError("that lookup is not available")
     if not raw.get("question"):
         raw["question"] = request[:MAX_QUESTION_CHARS]
     arguments = interpret_operation(
         WEB_READ, raw, sinks=WEB_READ_SINKS, store=deps.handles, policy=deps.flow_policy
     )
-    return await reader.read(arguments, store=deps.handles, session=deps.session)
+    return await deps.reader.read(arguments, store=deps.handles, session=deps.session)
+
+
+async def _offline_answer(deps: PlannerDeps, text: str) -> str:
+    """Answer from the model's own knowledge when the web is unreachable, and say so.
+
+    The warning is Orvane's, appended after the model's words, so it never depends on the model
+    remembering to give it.
+    """
+    request = ChatRequest(
+        messages=(
+            ChatMessage(role=Role.SYSTEM, content=OFFLINE_INSTRUCTIONS),
+            ChatMessage(role=Role.USER, content=user_turn(text)),
+        ),
+        max_tokens=200,
+    )
+    context = CallContext(session=deps.session, data_class=DataClass.PERSONAL)
+    parts = [
+        event.text
+        async for event in deps.client.chat(Tier.REASONER, request, context)
+        if isinstance(event, TextDelta)
+    ]
+    answer = "".join(parts).strip() or "I can't look that up right now."
+    return f"{answer} {OFFLINE_NOTE}"
 
 
 def _invocation_from_call(call: ToolCall, deps: PlannerDeps) -> ToolInvocation:

@@ -84,7 +84,7 @@ def _is_loopback_literal(host: str) -> bool:
     return address == ipaddress.IPv6Address("::1")
 
 
-def _loopback_http_url(url: str) -> str:
+def loopback_http_url(url: str) -> str:
     """Require an `http` URL whose host is a loopback IP literal and that has nothing else.
 
     A hostname is refused even if it is `localhost`, because name resolution could send it
@@ -130,7 +130,7 @@ class OllamaSettings(BaseModel):
     model_config = _STRICT
 
     kind: Literal["ollama"]
-    base_url: Annotated[str, AfterValidator(_loopback_http_url)]
+    base_url: Annotated[str, AfterValidator(loopback_http_url)]
     keep_alive: KeepAlive
     trusted_users: tuple[SystemUser, ...] = Field(max_length=8)
 

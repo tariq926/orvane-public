@@ -1,0 +1,5 @@
+# Web search through the local SearXNG (Phase 4.4): set it up with scripts/setup_searxng.sh.
+# The address must be this computer (http and a loopback IP); delete this file to turn search off.
+backend: searxng
+base_url: http://127.0.0.1:8888
+max_results: 6

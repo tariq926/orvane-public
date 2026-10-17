@@ -40,6 +40,7 @@ def test_a_sound_setup_passes_every_check() -> None:
         "models",
         "safe_mode",
         "outbox_orphans",
+        "local_services_exposed",
     }
 
 
@@ -154,3 +155,20 @@ def test_world_access_fails_even_with_a_private_group(role: PathRole, mode: int)
     world = PathFact(role, Path("/x"), mode, UID, group_private=True)
 
     assert audit(replace(SOUND, paths=(world,))).status is Status.FAIL
+
+
+def test_a_service_reachable_from_other_computers_is_a_warning() -> None:
+    exposed = replace(SOUND, exposed_services=("Ollama (port 11434)",))
+
+    assert _status(exposed, "local_services_exposed") is Status.WARN
+    finding = next(f for f in audit(exposed).findings if f.check == "local_services_exposed")
+    assert "Ollama (port 11434)" in finding.detail
+    assert finding.fix is not None and "127.0.0.1" in finding.fix
+
+
+def test_local_services_on_this_computer_only_pass() -> None:
+    assert _status(replace(SOUND, exposed_services=()), "local_services_exposed") is Status.OK
+
+
+def test_unknown_service_exposure_is_skipped() -> None:
+    assert _status(replace(SOUND, exposed_services=None), "local_services_exposed") is Status.SKIP

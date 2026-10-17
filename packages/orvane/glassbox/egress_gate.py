@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, NoReturn, Protocol, final
-from urllib.parse import unquote
+from urllib.parse import unquote_plus
 
 import httpx
 
@@ -56,6 +56,8 @@ class Purpose(StrEnum):
     """Model files pinned by SHA-256 in the model manifest."""
     WEB_FETCH = "web_fetch"
     """A web page the user asked Orvane to read (4.3)."""
+    WEB_SEARCH = "web_search"
+    """The local search service (SearXNG), which forwards each query to search engines (4.4)."""
 
 
 class Reach(StrEnum):
@@ -72,6 +74,9 @@ class Route:
     reach: Reach
     schemes: frozenset[str]
     highest: DataClass
+    forwards: bool = False
+    """Whether a loopback destination passes requests on to the internet, so what they carry
+    is classified as for an internet route."""
 
 
 ROUTES: Final = MappingProxyType(
@@ -80,6 +85,9 @@ ROUTES: Final = MappingProxyType(
         Purpose.DAEMON_API: Route(Reach.LOOPBACK, frozenset({"http"}), DataClass.SENSITIVE),
         Purpose.MODEL_DOWNLOAD: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
         Purpose.WEB_FETCH: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
+        Purpose.WEB_SEARCH: Route(
+            Reach.LOOPBACK, frozenset({"http"}), DataClass.PUBLIC, forwards=True
+        ),
     }
 )
 
@@ -174,6 +182,8 @@ class _Gate:
                 self._refuse(DenialReason.HOSTNAME_NOT_ALLOWED)
             if not address.is_loopback:
                 self._refuse(DenialReason.NOT_LOOPBACK)
+            if self.route.forwards:
+                self._check_data(request)
             return None
         self._check_data(request)
         if address is None:
@@ -225,7 +235,8 @@ class _Gate:
         if body is None or len(body) > MAX_CLASSIFIED_BODY_BYTES:
             self._refuse(DenialReason.BODY_UNREADABLE)
         found = most_sensitive(
-            classify_outgoing(unquote(str(request.url))),
+            # A query string encodes spaces as `+`, so decode it as a form would.
+            classify_outgoing(unquote_plus(str(request.url))),
             classify_outgoing(body.decode("utf-8", errors="replace")),
         )
         if rank(most_sensitive(found, self.declared)) > rank(self.route.highest):
