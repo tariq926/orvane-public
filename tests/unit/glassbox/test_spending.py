@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeClock
-from fakes.actions import Phase1Ports
+from fakes.actions import FakeScreen, Phase1Ports
 from pydantic import ValidationError
 
 from orvane.action.manifest import ToolManifest
@@ -37,11 +37,13 @@ def _buy(amount: object) -> ToolInvocation:
     return ToolInvocation("test.buy", {"item": "book", "amount_minor": amount})
 
 
-async def _granted(gateway: ActionGateway, invocation: ToolInvocation, code: str | None) -> None:
+async def _granted(gateway: ActionGateway, invocation: ToolInvocation, screen: FakeScreen) -> None:
+    """Approve `invocation` as the user would, typing the screen's code when the card asks."""
     with pytest.raises(ConfirmationRequiredError) as caught:
         await gateway.execute(invocation, principal="user:local")
     card = caught.value.card
     assert card is not None
+    code = screen.codes[-1] if card.factor is Factor.CODE else None
     await gateway.approve(card.approval, approver=Approver.TYPED, principal="u", code=code)
 
 
@@ -112,6 +114,15 @@ async def test_any_spend_needs_an_approval_even_at_tier_1(gateway: ActionGateway
     assert "costs 0.25 USD" in caught.value.card.consequence
 
 
+async def test_a_small_payment_still_needs_the_code_since_it_cannot_be_undone(
+    gateway: ActionGateway,
+) -> None:
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(_buy(50), principal="user:local")
+
+    assert caught.value.card is not None and caught.value.card.factor is Factor.CODE
+
+
 async def test_a_large_spend_needs_the_code(gateway: ActionGateway, ports: Phase1Ports) -> None:
     with pytest.raises(ConfirmationRequiredError) as caught:
         await gateway.execute(_buy(400), principal="user:local")
@@ -126,23 +137,25 @@ async def test_a_large_spend_needs_the_code(gateway: ActionGateway, ports: Phase
 
 
 async def test_the_daily_cap_holds_until_the_next_day(
-    gateway: ActionGateway, clock: FakeClock
+    gateway: ActionGateway, ports: Phase1Ports, clock: FakeClock
 ) -> None:
-    await _granted(gateway, _buy(250), None)
-    await _granted(gateway, _buy(250), None)
+    await _granted(gateway, _buy(250), ports.screen)
+    await _granted(gateway, _buy(250), ports.screen)
 
     with pytest.raises(SpendingCapError) as caught:
         await gateway.execute(LOOKUP, principal="user:local")
     assert caught.value.period == "day"
 
     clock.advance(timedelta(days=1))
-    await _granted(gateway, LOOKUP, None)
+    await _granted(gateway, LOOKUP, ports.screen)
 
 
-async def test_the_monthly_cap_holds_across_days(gateway: ActionGateway, clock: FakeClock) -> None:
+async def test_the_monthly_cap_holds_across_days(
+    gateway: ActionGateway, ports: Phase1Ports, clock: FakeClock
+) -> None:
     for _ in range(4):
-        await _granted(gateway, _buy(250), None)
-        await _granted(gateway, _buy(250), None)
+        await _granted(gateway, _buy(250), ports.screen)
+        await _granted(gateway, _buy(250), ports.screen)
         clock.advance(timedelta(days=1))
 
     with pytest.raises(SpendingCapError) as caught:
@@ -179,8 +192,8 @@ async def test_forgetting_cannot_reset_what_was_spent(
         paid=True,
         session=SessionId("ses_spend"),
     )
-    await _granted(gateway, _buy(250), None)
-    await _granted(gateway, _buy(250), None)
+    await _granted(gateway, _buy(250), ports.screen)
+    await _granted(gateway, _buy(250), ports.screen)
     action_ledger.forget_subject(SubjectId("ses_spend"), session=SessionId("ses_x"), actor="user")
 
     restarted = ports.gateway(
@@ -191,9 +204,9 @@ async def test_forgetting_cannot_reset_what_was_spent(
 
 
 async def test_what_was_spent_is_recorded_on_the_action(
-    gateway: ActionGateway, action_ledger: Ledger
+    gateway: ActionGateway, ports: Phase1Ports, action_ledger: Ledger
 ) -> None:
-    await _granted(gateway, _buy(120), None)
+    await _granted(gateway, _buy(120), ports.screen)
 
     executed = [e for e in action_ledger.iter_events() if e.record.event.type == "action.executed"]
     assert executed[-1].record.event.meta["spent_minor"] == 120

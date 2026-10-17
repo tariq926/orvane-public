@@ -8,6 +8,9 @@
     admits a request before spending, policy or any card, so an impossible request (a path
     outside home, malformed arguments, a forged undo) is refused outright as
     `InvalidArgumentsError`; you are never asked to approve it.
+  - **R3 always needs the code**: an action that cannot be undone opens a card with the screen
+    code whatever its tier, even in a mode that would run its tier unasked. That covers
+    model-requested typing (`system.type_text`) and every payment, however small.
   - `orvane approve` without a terminal says a terminal is needed and exits 1, instead of a
     traceback.
   - The Rust audio engine drops terminal key auto-repeat (0.7 s), as the Python one does.

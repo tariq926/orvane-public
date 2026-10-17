@@ -468,3 +468,38 @@ async def test_a_tier_3_undo_goes_through_an_approval(
     )
 
     assert not (tmp_path / "Orvane Test").exists()
+
+
+class _RecordingTyper:
+    def __init__(self) -> None:
+        self.typed: list[str] = []
+
+    async def type_text(self, text: str) -> None:
+        self.typed.append(text)
+
+
+async def test_an_irreversible_action_asks_for_the_code_even_where_its_tier_would_not(
+    tmp_path: Path, action_ledger: Ledger
+) -> None:
+    typer = _RecordingTyper()
+    ports = Phase1Ports(home=tmp_path, typer=typer)
+    unconfirmed = ModeDefinition(
+        allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL)
+    )
+    gateway = ports.gateway(action_ledger, mode=unconfirmed)
+    typing = ToolInvocation("system.type_text", {"text": "hello"})
+
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(typing, principal="u")
+    card = caught.value.card
+    assert card is not None and card.consequence == "This cannot be undone."
+    assert typer.typed == []
+    with pytest.raises(SecondFactorRequiredError):
+        await gateway.approve(card.approval, approver=Approver.TYPED, principal="u")
+    assert typer.typed == []
+
+    await gateway.approve(
+        card.approval, approver=Approver.TYPED, principal="u", code=ports.screen.codes[-1]
+    )
+
+    assert typer.typed == ["hello"]

@@ -11,6 +11,7 @@ from orvane.action.registry import load_manifests
 from orvane.action.types import ToolInvocation
 from orvane.glassbox.approvals import (
     APPROVAL_TTL_S,
+    CODE_FROM_TIER,
     MAX_CODE_ATTEMPTS,
     ApprovalBook,
     ApprovalCard,
@@ -112,6 +113,20 @@ def test_a_destructive_action_needs_the_code_shown_on_screen(
     assert len(screen.codes) == 1 and screen.codes[0].isdigit() and len(screen.codes[0]) == 6
     granted = book.take(card.approval, approver=Approver.TYPED, code=screen.codes[0])
     assert granted.invocation.confirmed
+
+
+def test_an_irreversible_action_needs_the_code_whatever_its_tier(
+    book: ApprovalBook, screen: _Screen
+) -> None:
+    typing = ToolInvocation("system.type_text", {"text": "hello"})
+    assert MANIFESTS["system.type_text"].risk < CODE_FROM_TIER
+
+    card = _open(book, typing)
+
+    assert card.factor is Factor.CODE
+    assert len(screen.codes) == 1
+    with pytest.raises(SecondFactorRequiredError):
+        book.take(card.approval, approver=Approver.TYPED)
 
 
 def test_without_the_code_a_destructive_action_is_not_granted(

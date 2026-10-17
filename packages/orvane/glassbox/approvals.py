@@ -183,11 +183,16 @@ class ApprovalBook:
     def open(self, request: ApprovalRequest) -> ApprovalCard:
         """Open an approval for exactly `request.invocation`.
 
-        Tier 3 always needs the code; `request.require_code` asks for it below that too, as a
+        Tier 3 and every irreversible (R3) action always need the code, since nothing can take
+        them back (blueprint 13.4); `request.require_code` asks for it below that too, as a
         large spend does.
         """
         manifest = request.manifest
-        needs_code = manifest.risk >= CODE_FROM_TIER or request.require_code
+        needs_code = (
+            manifest.risk >= CODE_FROM_TIER
+            or manifest.reversibility is Reversibility.IRREVERSIBLE
+            or request.require_code
+        )
         factor = Factor.CODE if needs_code else Factor.ASK
         card = ApprovalCard(
             approval=f"apr_{secrets.token_hex(8)}",

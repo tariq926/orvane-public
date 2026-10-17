@@ -249,9 +249,11 @@ class ActionGateway:
         decision = self.policy.evaluate(manifest, self.mode, confirmed=confirmed)
         if decision is PolicyDecision.DENY:
             raise PolicyDeniedError("the policy engine denied this action")
-        if decision is PolicyDecision.ALLOW and not (spend and not confirmed):
+        irreversible = manifest.reversibility is Reversibility.IRREVERSIBLE
+        if decision is PolicyDecision.ALLOW and (confirmed or not (spend or irreversible)):
             return
-        # Anything that costs money needs an approval, whatever its tier (Spending Guardrails).
+        # Anything that costs money or cannot be undone needs an approval, whatever its tier
+        # and mode (Spending Guardrails; blueprint 13.4 for R3).
         shown = preview(manifest, runs.args, home=self.home, hold_s=self.hold_s)
         if spend:
             shown = replace(

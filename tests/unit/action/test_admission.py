@@ -109,4 +109,4 @@ async def test_an_impossible_delete_is_refused_without_a_card(
 
     assert gateway.approvals.cards() == ()
     assert ports.screen.codes == []
-    assert all(e.type != "approval.requested" for e in action_ledger.iter_events())
+    assert all(e.record.event.type != "approval.requested" for e in action_ledger.iter_events())

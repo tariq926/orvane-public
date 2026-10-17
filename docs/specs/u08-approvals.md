@@ -15,6 +15,11 @@ granting takes an approval id (and a code), never new arguments.
 | 2 Impactful | **Ask** | `orvane approve` (typed) |
 | 3 Destructive | **Typed code** | `orvane approve` plus the 6-digit code shown in the Orvane terminal |
 
+**Irreversible (R3) actions always need the code** (increment 3.9, blueprint 13.4), whatever
+their tier, and they open a card even in a mode that would run their tier unasked. Nothing can
+take them back, so a plain yes is not enough. Today that covers `system.type_text` when a model
+asks for it, and any payment. Your own dictation in `orvane-audio` does not go through it.
+
 **Voice never approves, at any tier.** This keeps the Phase 2 rule (`u18-phase2-voice-core.md`),
 chosen by the user over blueprint 13.2's spoken yes for tier 2. A television, another person or a
 replayed recording can say "yes" as well as the user can. Voice can ask for an action, hear its
