@@ -6,7 +6,7 @@
 use std::env;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
@@ -223,10 +223,7 @@ impl ShortcutPump {
 
     /// Non-blocking poll for the next key event.
     pub fn try_recv(&self) -> Option<ShortcutEvent> {
-        match self.rx.try_recv() {
-            Ok(event) => Some(event),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
-        }
+        self.rx.try_recv().ok()
     }
 }
 
@@ -274,7 +271,7 @@ fn spawn_terminal(tx: Sender<ShortcutEvent>) -> io::Result<JoinHandle<()>> {
         stop = "Esc",
         "audio.shortcuts"
     );
-    Ok(thread::Builder::new()
+    thread::Builder::new()
         .name("orvane-keys".into())
         .spawn(move || {
             let _guard = saved;
@@ -299,7 +296,7 @@ fn spawn_terminal(tx: Sender<ShortcutEvent>) -> io::Result<JoinHandle<()>> {
                     Err(_) => break,
                 }
             }
-        })?)
+        })
 }
 
 struct TermiosGuard {

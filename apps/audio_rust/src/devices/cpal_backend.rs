@@ -44,10 +44,14 @@ impl Capture {
                 build_input::<u16>(&device, &config.into(), sample_rate, channels, buf)?
             }
             other => {
-                return Err(DeviceError::Cpal(format!("unsupported input format {other:?}")))
+                return Err(DeviceError::Cpal(format!(
+                    "unsupported input format {other:?}"
+                )))
             }
         };
-        stream.play().map_err(|e| DeviceError::Cpal(e.to_string()))?;
+        stream
+            .play()
+            .map_err(|e| DeviceError::Cpal(e.to_string()))?;
         Ok(Self {
             _stream: stream,
             buffer,
@@ -88,10 +92,14 @@ impl Player {
                 build_output::<i16>(&device, &config.into(), sample_rate, channels, q)?
             }
             other => {
-                return Err(DeviceError::Cpal(format!("unsupported output format {other:?}")))
+                return Err(DeviceError::Cpal(format!(
+                    "unsupported output format {other:?}"
+                )))
             }
         };
-        stream.play().map_err(|e| DeviceError::Cpal(e.to_string()))?;
+        stream
+            .play()
+            .map_err(|e| DeviceError::Cpal(e.to_string()))?;
         Ok(Self {
             _stream: stream,
             queue,
@@ -115,10 +123,7 @@ impl Player {
     }
 
     pub fn playing(&self) -> bool {
-        self.queue
-            .lock()
-            .map(|q| !q.is_empty())
-            .unwrap_or(false)
+        self.queue.lock().map(|q| !q.is_empty()).unwrap_or(false)
     }
 }
 

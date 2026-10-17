@@ -29,6 +29,9 @@
   - `orvane approve` without a terminal says a terminal is needed and exits 1, instead of a
     traceback.
   - The Rust audio engine drops terminal key auto-repeat (0.7 s), as the Python one does.
+  - The Rust audio engine passes `cargo fmt` and `clippy -D warnings` again, without the
+    `unwrap`s in the VAD. It declares `rust-version = "1.88"`, and a new `rust-audio` CI job
+    (with ALSA, so every feature is linted) and `make rust` keep it that way.
 
 ## 0.3.0 — 2026-10-17 (Glass)
 

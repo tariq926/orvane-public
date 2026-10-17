@@ -51,18 +51,18 @@ impl SileroVad {
             return Err(VadError::FrameSize);
         }
         let mut samples = Vec::with_capacity(FRAME_SAMPLES);
-        for chunk in frame.chunks_exact(2) {
-            let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;
-            samples.push(s);
+        for pair in frame.as_chunks::<2>().0 {
+            samples.push(f32::from(i16::from_le_bytes(*pair)) / 32768.0);
         }
         // Silero v5/v6 expects context || frame as input and returns (prob, state, context).
-        let mut input = self.context.as_slice().unwrap().to_vec();
+        let mut input: Vec<f32> = self.context.iter().copied().collect();
         input.extend_from_slice(&samples);
         let input_arr = Array2::from_shape_vec((1, input.len()), input)
             .map_err(|e| VadError::Onnx(e.to_string()))?;
         let sr = Array1::from_vec(vec![SAMPLE_RATE as i64]);
 
-        let input_tensor = Tensor::from_array(input_arr).map_err(|e| VadError::Onnx(e.to_string()))?;
+        let input_tensor =
+            Tensor::from_array(input_arr).map_err(|e| VadError::Onnx(e.to_string()))?;
         let state_tensor =
             Tensor::from_array(self.state.clone()).map_err(|e| VadError::Onnx(e.to_string()))?;
         let sr_tensor = Tensor::from_array(sr).map_err(|e| VadError::Onnx(e.to_string()))?;
@@ -85,20 +85,18 @@ impl SileroVad {
         }
 
         if let Ok((_shape, data)) = outputs[1].try_extract_tensor::<f32>() {
-            if data.len() == self.state.len() {
-                self.state
-                    .as_slice_mut()
-                    .unwrap()
-                    .copy_from_slice(data);
+            if let Some(state) = self.state.as_slice_mut().filter(|s| s.len() == data.len()) {
+                state.copy_from_slice(data);
             }
         }
         if outputs.len() > 2 {
             if let Ok((_shape, data)) = outputs[2].try_extract_tensor::<f32>() {
-                if data.len() == self.context.len() {
-                    self.context
-                        .as_slice_mut()
-                        .unwrap()
-                        .copy_from_slice(data);
+                if let Some(context) = self
+                    .context
+                    .as_slice_mut()
+                    .filter(|c| c.len() == data.len())
+                {
+                    context.copy_from_slice(data);
                 }
             }
         }

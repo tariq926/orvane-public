@@ -2,6 +2,8 @@
 name = "orvane-audio"
 version = "0.2.0"
 edition = "2021"
+# `is_multiple_of` and `as_chunks` (stable since 1.87 and 1.88).
+rust-version = "1.88"
 license = "Apache-2.0"
 description = "Phase 2b Rust real-time audio engine for the Orvane voice socket"
 publish = false
