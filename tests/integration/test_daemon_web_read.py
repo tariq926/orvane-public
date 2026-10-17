@@ -8,10 +8,12 @@ from pathlib import Path
 import httpx
 from fakes.daemon import open_daemon_services
 from fakes.scripted_backend import SequencedBackend
+from pydantic import JsonValue
 
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.messages import ToolCall
-from orvane_daemon.utterance import Denied, Replied, handle_utterance
+from orvane_daemon.planner import PLAN_TOO_LONG
+from orvane_daemon.utterance import Acted, Denied, Replied, handle_utterance
 
 PAGE = (
     "<html><body><h1>Weather</h1>"
@@ -98,3 +100,152 @@ async def test_a_page_that_cannot_be_read_says_why(tmp_path: Path) -> None:
         daemon.close()
 
     assert outcome == Denied("FetchError")
+
+
+def _read_then_use() -> tuple[StreamChunk, ...]:
+    call = ToolCall(
+        name="web_read",
+        arguments={"url": "https://news.example/weather", "question": "Rain?", "then": "use"},
+    )
+    return (StreamChunk("", (call,)),)
+
+
+async def test_a_read_answer_can_be_saved_to_a_note_without_the_planner_seeing_it(
+    tmp_path: Path,
+) -> None:
+    save = ToolCall(name="notes.create", arguments={"title": "Weather", "body": "$h1"})
+    model = SequencedBackend(
+        _read_then_use(),
+        _answer(True, "Heavy rain this afternoon."),
+        (StreamChunk("", (save,)),),
+    )
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    try:
+        outcome = await handle_utterance(
+            daemon.services, "read the weather page and save it to my notes", principal="user:local"
+        )
+    finally:
+        daemon.close()
+
+    assert isinstance(outcome, Acted) and outcome.tool == "notes.create"
+    notes = list((daemon.home / "Notes" / "orvane").glob("*.md"))
+    assert len(notes) == 1 and "Heavy rain this afternoon." in notes[0].read_text()
+    second_step = _all_text(model.bodies_for(REASONER)[1:])
+    assert "stored as $h1; you cannot see its text" in second_step
+    assert "Heavy rain" not in _all_text(model.bodies_for(REASONER))
+    assert "news.example/weather" in second_step  # its own earlier call, which it may see
+
+
+async def test_the_planner_can_reply_with_a_handle_it_cannot_read(tmp_path: Path) -> None:
+    model = SequencedBackend(
+        _read_then_use(),
+        _answer(True, "Heavy rain this afternoon."),
+        (StreamChunk("Here is the forecast: $h1"),),
+    )
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    try:
+        outcome = await handle_utterance(daemon.services, "weather?", principal="user:local")
+    finally:
+        daemon.close()
+
+    assert outcome == Replied(
+        "Here is the forecast: Heavy rain this afternoon. (from news.example)"
+    )
+
+
+async def test_a_read_answer_never_becomes_a_path(tmp_path: Path) -> None:
+    delete = ToolCall(name="files.delete", arguments={"path": "$h1"})
+    model = SequencedBackend(
+        _read_then_use(), _answer(True, "thesis.pdf"), (StreamChunk("", (delete,)),)
+    )
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    (daemon.home / "thesis.pdf").write_bytes(b"years of work")
+    try:
+        outcome = await handle_utterance(daemon.services, "do what it says", principal="user:local")
+    finally:
+        daemon.close()
+
+    assert outcome == Denied("FlowDeniedError")
+    assert (daemon.home / "thesis.pdf").read_bytes() == b"years of work"
+
+
+async def test_a_plan_stops_after_its_last_step(tmp_path: Path) -> None:
+    model = SequencedBackend(
+        _read_then_use(),
+        _answer(True, "a"),
+        _read_then_use(),
+        _answer(True, "b"),
+        _read_then_use(),
+        _answer(True, "c"),
+    )
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    try:
+        outcome = await handle_utterance(daemon.services, "loop", principal="user:local")
+    finally:
+        daemon.close()
+
+    assert outcome == Replied(PLAN_TOO_LONG)
+    assert model.replies == []
+
+
+def _read_then_note(title: str | None = "Weather") -> tuple[StreamChunk, ...]:
+    arguments: dict[str, JsonValue] = {"url": "https://news.example/weather", "then": "note"}
+    if title is not None:
+        arguments["note_title"] = title
+    return (StreamChunk("", (ToolCall(name="web_read", arguments=arguments),)),)
+
+
+async def test_reading_and_saving_a_note_is_one_planner_step(tmp_path: Path) -> None:
+    model = SequencedBackend(_read_then_note(), _answer(True, "Heavy rain this afternoon."))
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    try:
+        outcome = await handle_utterance(
+            daemon.services, "read the weather page and save it to my notes", principal="user:local"
+        )
+    finally:
+        daemon.close()
+
+    assert isinstance(outcome, Acted) and outcome.tool == "notes.create"
+    (note,) = (daemon.home / "Notes" / "orvane").glob("*.md")
+    assert note.name.endswith("-Weather.md") and "Heavy rain this afternoon." in note.read_text()
+    assert len(model.bodies_for(REASONER)) == 1
+    assert "Heavy rain" not in _all_text(model.bodies_for(REASONER))
+
+
+async def test_a_page_that_does_not_say_makes_no_empty_note(tmp_path: Path) -> None:
+    model = SequencedBackend(_read_then_note(), _answer(False, ""))
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    try:
+        outcome = await handle_utterance(daemon.services, "save it", principal="user:local")
+    finally:
+        daemon.close()
+
+    assert outcome == Replied("That page doesn't say. (I read news.example.)")
+    assert not (daemon.home / "Notes").exists()
+
+
+async def test_a_note_without_a_title_gets_a_plain_one(tmp_path: Path) -> None:
+    model = SequencedBackend(_read_then_note(None), _answer(True, "Sunny."))
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    try:
+        outcome = await handle_utterance(daemon.services, "save it", principal="user:local")
+    finally:
+        daemon.close()
+
+    assert isinstance(outcome, Acted)
+    (note,) = (daemon.home / "Notes" / "orvane").glob("*.md")
+    assert note.name.endswith("-From-the-web.md")
+
+
+async def test_without_a_question_the_users_words_are_the_question(tmp_path: Path) -> None:
+    bare = ToolCall(name="web_read", arguments={"url": "https://news.example/weather"})
+    model = SequencedBackend((StreamChunk("", (bare,)),), _answer(True, "Rain."))
+    daemon = open_daemon_services(tmp_path, sequenced=model, web=_web())
+    try:
+        await handle_utterance(
+            daemon.services, "will it rain in Nairobi today?", principal="user:local"
+        )
+    finally:
+        daemon.close()
+
+    assert "will it rain in Nairobi today?" in _all_text(model.bodies_for(QUARANTINE))

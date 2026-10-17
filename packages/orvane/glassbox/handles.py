@@ -33,6 +33,10 @@ def mentions_handle(text: str) -> bool:
     return _HANDLE.search(text) is not None
 
 
+HANDLE_REFERENCE: Final = _HANDLE
+"""Finds handle references in text, for showing a reply's handles to the user."""
+
+
 @dataclass(frozen=True, slots=True)
 class Handled:
     """The value behind a handle, with where it came from and what the planner was told.
@@ -41,11 +45,14 @@ class Handled:
         value: The value itself; it is never shown in a representation.
         sources: Where it came from; never empty.
         label: Orvane's own description of it, which is all the planner sees.
+        origin: Where it was found, such as a page's host, to tell the user; never shown to the
+            planner, since a redirect can choose it.
     """
 
     value: HandleValue = field(repr=False)
     sources: frozenset[Source]
     label: str
+    origin: str | None = field(default=None, repr=False)
 
 
 @final
@@ -64,7 +71,14 @@ class HandleStore:
         """How many handles this request has."""
         return len(self._values)
 
-    def put(self, value: HandleValue, *, sources: frozenset[Source], label: str) -> str:
+    def put(
+        self,
+        value: HandleValue,
+        *,
+        sources: frozenset[Source],
+        label: str,
+        origin: str | None = None,
+    ) -> str:
         """Keep `value` and return its handle.
 
         Args:
@@ -72,6 +86,7 @@ class HandleStore:
             sources: Where it came from.
             label: What the planner is told it is: lowercase plain words written by Orvane,
                 at most `MAX_LABEL_CHARS`, never naming a handle.
+            origin: Where it was found, for the user only.
 
         Raises:
             ValueError: The label is malformed, or no source is given.
@@ -84,7 +99,7 @@ class HandleStore:
         if len(self._values) >= MAX_HANDLES:
             raise HandleError("this request already has as many handles as it may")
         ref = f"$h{len(self._values) + 1}"
-        self._values[ref] = Handled(value, frozenset(sources), label)
+        self._values[ref] = Handled(value, frozenset(sources), label, origin)
         return ref
 
     def resolve(self, ref: str) -> Handled:

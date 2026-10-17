@@ -86,8 +86,44 @@ This is the start of the Privacy Dashboard's record.
    page and the answer are not stored outside the model-call record.
 5. **Undo:** nothing to undo.
 
+## Speed and multi-step (4.3b)
+
+Measured on the target laptop (4-core i5-10310U, about 16 tokens/s prompt reading):
+- **The planner's system message is fixed.** The clock moved into the user's turn, to the
+  minute, so Ollama reuses its prompt cache for the instructions and the tool list. A planner
+  call went from about 60 s to about 10 s.
+- **The reader takes in less.** Navigation, footers, sidebars and forms are dropped, and
+  `<main>`/`<article>` is preferred. Then `select_passages` keeps the title and the lines that
+  share the most words with the question, up to 2,400 characters (about 650 tokens), or the
+  page's opening for a summary. This happens before the text is wrapped as untrusted.
+  Without a question from the planner, the user's own words are the question.
+- **The reader's instructions are fixed,** with the user's request after the page
+  (`ExtractionRequest.closing`), so they cache too.
+- **The live tests caught three wording problems, and each now has a regression test:**
+  - a summary request read as "not answered";
+  - a URL inside the question making the page read as "not answered";
+  - the planner claiming a note was saved without calling the tool.
+- **Results:** Nairobi's population from Wikipedia in 66 s (over 4 minutes before); "what does
+  example.com say" in 29 s (110 s before).
+
+**`then`** decides what a read does:
+- **`show`** (the default) tells the user;
+- **`note`** saves the answer as a note titled `note_title`. Orvane builds `notes.create` with
+  the answer's handle, and the interpreter and gateway decide as for any call;
+- **`use`** gives the planner the handle for another step, of up to 3 model calls. The planner
+  may pass the handle as a whole argument, or write it in its reply, which Orvane fills in for
+  display only, with the source attached.
+
+Reading and saving is one step because the 4B model chose it correctly 20 times out of 20,
+while as two steps it often replied that it had saved the note without calling the tool.
+Request bodies are canonical JSON, so a replayed tool call reaches the model with sorted keys,
+and that alone changed the 4B model's second step from right to wrong.
+
+The fetcher's user agent carries the project URL: Wikimedia refuses anonymous agents with
+403.
+
 ## Limits
 
-- **One read per request,** with no follow-up planning over the answer. Multi-step plans over
-  handles come with search (4.4).
+- **General multi-step plans (`use`) depend on the model.** The 4B model handles `show` and
+  `note` reliably, and `use` only sometimes.
 - **No JavaScript.** Pages that need a browser come with 4.5.

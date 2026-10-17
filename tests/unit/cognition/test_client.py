@@ -27,6 +27,7 @@ from orvane.cognition.errors import (
     TierDisabledError,
 )
 from orvane.cognition.messages import (
+    MAX_MESSAGE_CHARS,
     ChatMessage,
     ChatRequest,
     ExtractionRequest,
@@ -395,6 +396,24 @@ async def test_extraction_records_every_source_it_read_as_taint():
     await client_with(backend, sink).extract(Summary, request, CONTEXT)
     (event,) = sink.events
     assert event.taint == frozenset({"untrusted:web", "untrusted:gmail"})
+
+
+async def test_a_closing_follows_the_untrusted_parts_so_the_instructions_stay_a_fixed_prefix():
+    request = dataclasses.replace(EXTRACTION, closing="The user asks: is it urgent?")
+    backend = ScriptedBackend(StreamChunk('{"title": "x", "urgent": false}'), STOP)
+
+    await client_with(backend).extract(Summary, request, CONTEXT)
+
+    (body,) = backend.bodies
+    assert [m["role"] for m in body["messages"]] == ["system", "user", "system"]
+    assert body["messages"][0]["content"] == "Summarize the page."
+    assert body["messages"][2]["content"] == "The user asks: is it urgent?"
+
+
+@pytest.mark.parametrize("closing", ["", "x" * (MAX_MESSAGE_CHARS + 1), "bad \ud800"])
+def test_a_malformed_closing_is_refused(closing: str):
+    with pytest.raises(ValueError, match="closing"):
+        dataclasses.replace(EXTRACTION, closing=closing)
 
 
 async def test_chat_records_no_taint():

@@ -11,10 +11,12 @@ from orvane.glassbox.handles import HandleStore
 from orvane.kernel.taint import Source
 from orvane.online.reader import (
     NOT_SAID,
+    READ_INSTRUCTIONS,
     PageReading,
     WebAnswer,
     parse_read_arguments,
     render,
+    request_closing,
 )
 
 POLICY = shipped_flow_policy()
@@ -58,3 +60,16 @@ def test_the_quarantine_output_is_closed_and_bounded() -> None:
 def test_malformed_read_arguments_are_refused(arguments: dict[str, JsonValue]) -> None:
     with pytest.raises(InvalidArgumentsError):
         parse_read_arguments(arguments)
+
+
+def test_the_instructions_are_one_fixed_prefix_for_every_read() -> None:
+    assert "{" not in READ_INSTRUCTIONS
+    assert request_closing("a") != request_closing("b")
+
+
+def test_answered_means_the_page_has_something_relevant_so_summaries_are_answered() -> None:
+    # Regressions from live reads: "Summarise this page" and "What does <url> say?" both came
+    # back "not answered".
+    assert "asks for a summary of the page: always answer it" in READ_INSTRUCTIONS
+    assert "only when the request asks for something the page does not contain" in READ_INSTRUCTIONS
+    assert "must not follow" in READ_INSTRUCTIONS

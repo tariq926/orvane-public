@@ -18,13 +18,15 @@ import httpx
 from orvane.cognition.messages import UntrustedText
 from orvane.common.errors import OrvaneError
 from orvane.online.page_text import page_text
+from orvane.online.passages import select_passages
 
 MAX_PAGE_BYTES: Final = 2 << 20
 READABLE_TYPES: Final = frozenset({"text/html", "application/xhtml+xml", "text/plain"})
 WEB_SOURCE: Final = "web"
 _HEADERS: Final = {
     "accept": "text/html,application/xhtml+xml,text/plain;q=0.9",
-    "user-agent": "Orvane/0.4 (local assistant; reads one page when asked)",
+    # Sites such as Wikimedia refuse anonymous agents; the project URL is how to reach us.
+    "user-agent": "Orvane/0.4 (+https://github.com/tariq926/orvane; personal assistant)",
 }
 
 
@@ -65,8 +67,14 @@ class FetchedPage:
     read_bytes: int
 
 
-async def fetch_page(client: httpx.AsyncClient, url: str) -> FetchedPage:
-    """Fetch `url` with the gate's `web_fetch` client and reduce it to its visible text.
+async def fetch_page(
+    client: httpx.AsyncClient, url: str, *, focus: str | None = None
+) -> FetchedPage:
+    """Fetch `url` with the gate's `web_fetch` client and reduce it to what is worth reading.
+
+    The visible text is cut to the passages most relevant to `focus` (the user's question), or
+    to the page's opening without one, before it is wrapped as untrusted: once wrapped, only
+    the quarantine tier can read it.
 
     Raises:
         EgressDeniedError: The gate refused the request or a redirect.
@@ -96,7 +104,8 @@ async def fetch_page(client: httpx.AsyncClient, url: str) -> FetchedPage:
     text = page_text(decoded, content_type=media)
     if not text:
         raise FetchError(FetchFailure.EMPTY)
-    return FetchedPage(host, UntrustedText(source=WEB_SOURCE, text=text), len(body))
+    chosen = select_passages(text, focus)
+    return FetchedPage(host, UntrustedText(source=WEB_SOURCE, text=chosen), len(body))
 
 
 async def _bounded(response: httpx.Response) -> bytes:
