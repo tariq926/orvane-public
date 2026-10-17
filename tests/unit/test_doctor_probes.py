@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
-from orvane.glassbox.self_audit import Listener, PathRole
+import httpx
+
+from orvane.glassbox.self_audit import Listener, PathRole, RuntimeModelFact
 from orvane_daemon.doctor import (
     daemon_listeners,
     exposed_services,
     keychain_facts,
     outbox_orphans,
     path_facts,
+    runtime_model_facts,
 )
+
+CONFIG = Path(__file__).resolve().parents[2] / "config"
 
 _REST = "00000000:00000000 00:00000000 00000000"
 TCP = (
@@ -115,3 +121,46 @@ def test_services_listening_beyond_loopback_are_named(tmp_path: Path) -> None:
 
 def test_unreadable_tables_leave_service_exposure_unknown(tmp_path: Path) -> None:
     assert exposed_services({"Ollama": 11434}, proc_net=tmp_path / "missing") is None
+
+
+def _fake_ollama(digests: dict[str, str]) -> httpx.MockTransport:
+    def answer(request: httpx.Request) -> httpx.Response:
+        tags = [{"name": name, "digest": digest} for name, digest in digests.items()]
+        return httpx.Response(200, json={"models": tags})
+
+    return httpx.MockTransport(answer)
+
+
+def _config(tmp_path: Path, pins: str) -> Path:
+    config = tmp_path / "config"
+    shutil.copytree(CONFIG, config)
+    (config / "runtime-pins.yaml").write_text(pins)
+    return config
+
+
+PLANNER = "huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M"
+
+
+def test_runtime_models_are_compared_with_their_pins(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        "version: 1\nmodels:\n"
+        f"  - name: {PLANNER}\n    digest: sha256:{'a' * 64}\n    license: Apache-2.0\n",
+    )
+
+    same = runtime_model_facts(config, transport=_fake_ollama({PLANNER: "a" * 64}))
+    swapped = runtime_model_facts(config, transport=_fake_ollama({PLANNER: "b" * 64}))
+    gone = runtime_model_facts(config, transport=_fake_ollama({}))
+
+    assert same == (RuntimeModelFact(PLANNER, True, True, True, "Apache-2.0"),)
+    assert swapped == (RuntimeModelFact(PLANNER, True, True, False, "Apache-2.0"),)
+    assert gone == (RuntimeModelFact(PLANNER, False, True, True, "Apache-2.0"),)
+
+
+def test_an_unreachable_runtime_leaves_its_models_unknown(tmp_path: Path) -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    config = _config(tmp_path, "version: 1\nmodels: []\n")
+
+    assert runtime_model_facts(config, transport=httpx.MockTransport(refused)) is None

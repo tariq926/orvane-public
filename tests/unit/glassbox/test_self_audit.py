@@ -15,6 +15,7 @@ from orvane.glassbox.self_audit import (
     ModelFact,
     PathFact,
     PathRole,
+    RuntimeModelFact,
     Status,
     audit,
 )
@@ -41,6 +42,7 @@ def test_a_sound_setup_passes_every_check() -> None:
         "safe_mode",
         "outbox_orphans",
         "local_services_exposed",
+        "runtime_models",
     }
 
 
@@ -172,3 +174,39 @@ def test_local_services_on_this_computer_only_pass() -> None:
 
 def test_unknown_service_exposure_is_skipped() -> None:
     assert _status(replace(SOUND, exposed_services=None), "local_services_exposed") is Status.SKIP
+
+
+def _runtime(
+    *, installed: bool = True, pinned: bool = True, intact: bool = True, licence: str = "Apache-2.0"
+) -> AuditFacts:
+    fact = RuntimeModelFact("planner:4b", installed, pinned, intact, licence)
+    return replace(SOUND, runtime_models=(fact,))
+
+
+def test_a_runtime_model_whose_weights_changed_fails() -> None:
+    facts = _runtime(intact=False)
+
+    assert _status(facts, "runtime_models") is Status.FAIL
+    finding = next(f for f in audit(facts).findings if f.check == "runtime_models")
+    assert "planner:4b" in finding.detail
+    assert finding.fix is not None and "orvane models pin" in finding.fix
+
+
+def test_an_unpinned_runtime_model_warns() -> None:
+    assert _status(_runtime(pinned=False), "runtime_models") is Status.WARN
+
+
+def test_a_configured_model_that_is_not_installed_warns() -> None:
+    assert _status(_runtime(installed=False), "runtime_models") is Status.WARN
+
+
+def test_a_runtime_model_under_an_unknown_licence_warns() -> None:
+    assert _status(_runtime(licence="unknown"), "runtime_models") is Status.WARN
+
+
+def test_pinned_intact_openly_licensed_runtime_models_pass() -> None:
+    assert _status(_runtime(), "runtime_models") is Status.OK
+
+
+def test_an_unreachable_runtime_is_skipped() -> None:
+    assert _status(replace(SOUND, runtime_models=None), "runtime_models") is Status.SKIP
