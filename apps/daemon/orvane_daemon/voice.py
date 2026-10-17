@@ -72,6 +72,7 @@ _SPOKEN_REFUSALS: Final = MappingProxyType(
             "That needs the code on the Orvane screen. Type orvane approve to give it."
         ),
         "NoSuchApprovalError": "There's nothing waiting for a yes.",
+        "InvalidArgumentsError": "I can't do that: it reaches outside what I'm allowed to touch.",
         "TypedApprovalRequiredError": (
             "I can't take a yes by voice. Type orvane approve to approve it."
         ),

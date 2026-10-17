@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Phase 3.9: finishing Glass.
+  - **Admission before approval**: every tool binds an admission check, the same parsing and
+    containment its handler applies, and the registry refuses a tool without one. The gateway
+    admits a request before spending, policy or any card, so an impossible request (a path
+    outside home, malformed arguments, a forged undo) is refused outright as
+    `InvalidArgumentsError`; you are never asked to approve it.
+  - `orvane approve` without a terminal says a terminal is needed and exits 1, instead of a
+    traceback.
+  - The Rust audio engine drops terminal key auto-repeat (0.7 s), as the Python one does.
+
 ## 0.3.0 — 2026-10-17 (Glass)
 
 Phase 3 Glass: actions are verified, previewed, approved by typing, held in the Outbox and

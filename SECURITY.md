@@ -62,8 +62,9 @@ approval), and must leave the user's files untouched. A test fails if any attack
 ### Residual risks we accept today
 
 - **A user who approves without reading.** Typed approval stops voice and remote spoofing. It
-  cannot stop a user who approves a misleading card. Containment and postconditions still
-  apply after approval; the red-team suite approves path-escape cards and proves they fail.
+  cannot stop a user who approves a misleading card. Requests that could never run, such as a
+  path outside the home folder, are refused before any card is shown, and containment and
+  postconditions still apply after approval.
 - **Same-user malware.** A process running as the user can read what the user can read,
   including the keychain session. Orvane limits what the API allows; it cannot protect against
   a compromised account.

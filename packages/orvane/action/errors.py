@@ -27,6 +27,14 @@ class ExecutionError(ActionError):
     """The tool ran but failed, or the environment blocked it."""
 
 
+class InvalidArgumentsError(ExecutionError):
+    """The arguments could never run: malformed, or reaching outside what the tool may touch.
+
+    Raised by admission, before policy, spending or any approval card, so a user is never asked
+    to approve what would be refused anyway.
+    """
+
+
 class VerificationError(ActionError):
     """The postcondition did not hold after the tool ran."""
 

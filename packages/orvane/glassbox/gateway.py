@@ -135,6 +135,7 @@ class ActionGateway:
 
         Raises:
             PolicyDeniedError: The tool is internal, or the mode does not allow it.
+            InvalidArgumentsError: The arguments could never run; nothing was asked or done.
             ConfirmationRequiredError: The tool's tier needs confirmation first.
             ExecutionError: The tool failed without reporting success.
             ActionNotVerifiedError: The tool ran but its effect could not be confirmed; the
@@ -232,12 +233,17 @@ class ActionGateway:
         `runs` is what will run and be previewed (for an undo, its compensation); `granted` is
         what granting the approval re-submits.
 
+        Admission comes first: arguments that could never run are refused before spending,
+        policy or a card, so the user is never asked to approve the impossible.
+
         Raises:
+            InvalidArgumentsError: The arguments could never run.
             SpendingError: It spends money the budget cannot account for.
             SpendingCapError: It would go over a spending cap.
             PolicyDeniedError: The mode does not allow it.
             ConfirmationRequiredError: It needs confirmation; the error carries the card.
         """
+        await self.registry.admit(runs)
         manifest = self.registry.manifest(runs.tool)
         spend = await self.spending.check(manifest, runs.args)
         decision = self.policy.evaluate(manifest, self.mode, confirmed=confirmed)

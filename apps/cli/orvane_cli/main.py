@@ -362,6 +362,7 @@ _REFUSALS: Final = {
     "SafeModeError": "Safe mode is on. Type orvane resume to continue.",
     "StoppedError": "A stop came first, so it did not run.",
     "PolicyDeniedError": "The current mode does not allow it.",
+    "InvalidArgumentsError": "That can never run: it is malformed or leaves your home folder.",
 }
 
 

@@ -315,6 +315,7 @@ class Phase1Ports:
             manifests,
             {m.id: registry.handler(m.id) for m in manifests},
             {m.id: registry.postcondition(m.id) for m in manifests},
+            {m.id: registry.admission(m.id) for m in manifests},
         )
 
     def gateway(  # noqa: PLR0913 - a test builder; every option but the Ledger has a default
@@ -370,6 +371,10 @@ async def _paid(_args: Args) -> ToolEffect:
     return ToolEffect({"ok": True})
 
 
+async def _admit_anything(_args: Args) -> None:
+    """The paid test tools take any arguments."""
+
+
 class _Holds:
     """A postcondition that holds: the paid test tools have no effect to check."""
 
@@ -386,7 +391,9 @@ def _with_paid_tools(registry: ToolRegistry) -> ToolRegistry:
     postconditions = {
         m.id: registry.postcondition(m.id) for m in manifests if m.id not in PAID_TOOLS
     }
+    admissions = {m.id: registry.admission(m.id) for m in manifests if m.id not in PAID_TOOLS}
     for manifest in _PAID_MANIFESTS:
         handlers[manifest.id] = _paid
         postconditions[manifest.id] = _Holds()
-    return ToolRegistry(manifests, handlers, postconditions)
+        admissions[manifest.id] = _admit_anything
+    return ToolRegistry(manifests, handlers, postconditions, admissions)

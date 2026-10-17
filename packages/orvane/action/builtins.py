@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Self
+from typing import Final, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -24,6 +25,21 @@ from orvane.action.types import Args, ToolEffect, ToolInvocation
 MAX_PATH_CHARS: Final = 4096
 MAX_NOTE_TITLE_CHARS: Final = 200
 MAX_NOTE_BODY_CHARS: Final = 32_768
+
+_Model = TypeVar("_Model", bound=BaseModel)
+
+
+def parse_args(model: type[_Model], args: Args) -> _Model:
+    """Validate `args` strictly as `model`.
+
+    Raises:
+        ExecutionError: The arguments do not fit the model (its message never quotes them).
+    """
+    try:
+        return model.model_validate(args, strict=True)
+    except (ValidationError, ValueError):
+        pass
+    raise ExecutionError("invalid arguments")
 
 
 def resolve_entry(root: Path, raw: str) -> Path:
@@ -156,11 +172,7 @@ class BuiltinTools:
 
     async def files_create_folder(self, args: Args) -> ToolEffect:
         """Create a folder under the configured home directory."""
-        try:
-            parsed = CreateFolderArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
-        target = resolve_under(self.home, parsed.path)
+        parsed, target = self._folder(args)
         if target.exists():
             raise ExecutionError("a file or folder already exists at that path")
         self.folders.create_folder(target)
@@ -169,22 +181,13 @@ class BuiltinTools:
 
     async def files_remove_empty_folder(self, args: Args) -> ToolEffect:
         """Remove an empty folder (compensation for create)."""
-        try:
-            parsed = CreateFolderArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
-        target = resolve_under(self.home, parsed.path)
+        _, target = self._folder(args)
         self.folders.remove_folder(target)
         return ToolEffect({"path": str(target), "removed": True})
 
     async def files_move(self, args: Args) -> ToolEffect:
         """Move a file or folder within the home directory."""
-        try:
-            parsed = MoveFileArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
-        source = resolve_under(self.home, parsed.source)
-        destination = resolve_under(self.home, parsed.destination)
+        parsed, source, destination = self._move(args)
         if not source.exists():
             raise ExecutionError("source does not exist")
         self.files.move(source, destination)
@@ -196,10 +199,7 @@ class BuiltinTools:
 
     async def system_set_volume(self, args: Args) -> ToolEffect:
         """Set, adjust, or mute the audio volume."""
-        try:
-            parsed = SetVolumeArgs.model_validate(args, strict=True)
-        except (ValidationError, ValueError) as err:
-            raise ExecutionError("invalid arguments") from err
+        parsed = parse_args(SetVolumeArgs, args)
         if parsed.muted is not None:
             was_muted = self.volume.is_muted()
             previous = self.volume.get_percent()
@@ -226,10 +226,7 @@ class BuiltinTools:
 
     async def apps_open(self, args: Args) -> ToolEffect:
         """Launch an installed application."""
-        try:
-            parsed = OpenAppArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
+        parsed = parse_args(OpenAppArgs, args)
         try:
             receipt = self.apps.launch(parsed.app_id)
         except OSError as err:
@@ -243,10 +240,7 @@ class BuiltinTools:
 
     async def notes_create(self, args: Args) -> ToolEffect:
         """Write a note file under the Orvane notes directory."""
-        try:
-            parsed = CreateNoteArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
+        parsed = parse_args(CreateNoteArgs, args)
         path = self.notes.append(parsed.title, parsed.body)
         undo = ToolInvocation("notes.trash", {"path": str(path)})
         return ToolEffect({"path": str(path), "title": parsed.title}, undo=undo)
@@ -257,10 +251,7 @@ class BuiltinTools:
         The notes store refuses anything but a note file in its own folder, whatever the
         arguments say, so a corrupted or forged undo record cannot discard other files.
         """
-        try:
-            parsed = TrashNoteArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
+        parsed = parse_args(TrashNoteArgs, args)
         trashed = self.notes.discard(Path(parsed.path))
         return ToolEffect({"path": parsed.path, "trashed": str(trashed)})
 
@@ -270,11 +261,7 @@ class BuiltinTools:
         The effect now is reversible (the path is moved into the holding area); the commit
         deletes it for good and the undo, before then, moves it back (ADR 0020).
         """
-        try:
-            parsed = DeleteArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
-        target = resolve_entry(self.home, parsed.path)
+        target = self._delete_target(args)
         if not await asyncio.to_thread(os.path.lexists, target):
             raise ExecutionError("there is nothing at that path")
         held = await asyncio.to_thread(self.holding.hold, target)
@@ -286,19 +273,54 @@ class BuiltinTools:
 
     async def files_release(self, args: Args) -> ToolEffect:
         """Put a held path back where it was (the cancel of a delete)."""
-        try:
-            parsed = ReleaseArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
+        parsed = parse_args(ReleaseArgs, args)
         original = resolve_entry(self.home, parsed.path)
         await asyncio.to_thread(self.holding.release, Path(parsed.held), original)
         return ToolEffect({"path": str(original), "held": parsed.held})
 
     async def files_purge(self, args: Args) -> ToolEffect:
         """Permanently delete a held path (the commit of a delete)."""
-        try:
-            parsed = PurgeArgs.model_validate(args, strict=True)
-        except ValidationError as err:
-            raise ExecutionError("invalid arguments") from err
+        parsed = parse_args(PurgeArgs, args)
         await asyncio.to_thread(self.holding.purge, Path(parsed.held))
         return ToolEffect({"held": parsed.held})
+
+    def admissions(self) -> dict[str, Callable[[Args], Awaitable[None]]]:
+        """Each tool's admission check: the same parsing and containment its handler applies.
+
+        They read the filesystem only to resolve links and change nothing, so they can run
+        before an approval card is shown; what exists at a path is still checked at run time.
+        """
+
+        def check(parse: Callable[[Args], object]) -> Callable[[Args], Awaitable[None]]:
+            async def admit(args: Args) -> None:
+                await asyncio.to_thread(parse, args)
+
+            return admit
+
+        return {
+            "files.create_folder": check(self._folder),
+            "files.remove_empty_folder": check(self._folder),
+            "files.move": check(self._move),
+            "system.set_volume": check(lambda args: parse_args(SetVolumeArgs, args)),
+            "apps.open": check(lambda args: parse_args(OpenAppArgs, args)),
+            "notes.create": check(lambda args: parse_args(CreateNoteArgs, args)),
+            "notes.trash": check(lambda args: parse_args(TrashNoteArgs, args)),
+            "files.delete": check(self._delete_target),
+            "files.release": check(self._released),
+            "files.purge": check(lambda args: parse_args(PurgeArgs, args)),
+        }
+
+    def _folder(self, args: Args) -> tuple[CreateFolderArgs, Path]:
+        parsed = parse_args(CreateFolderArgs, args)
+        return parsed, resolve_under(self.home, parsed.path)
+
+    def _move(self, args: Args) -> tuple[MoveFileArgs, Path, Path]:
+        parsed = parse_args(MoveFileArgs, args)
+        source = resolve_under(self.home, parsed.source)
+        return parsed, source, resolve_under(self.home, parsed.destination)
+
+    def _delete_target(self, args: Args) -> Path:
+        return resolve_entry(self.home, parse_args(DeleteArgs, args).path)
+
+    def _released(self, args: Args) -> Path:
+        return resolve_entry(self.home, parse_args(ReleaseArgs, args).path)

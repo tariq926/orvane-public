@@ -159,6 +159,7 @@ def test_a_decided_approval_is_reported(
     [
         ("WrongCodeError", "That code does not match."),
         ("NoSuchApprovalError", "That approval is no longer waiting"),
+        ("InvalidArgumentsError", "That can never run"),
         ("Unheard", "Not done: Unheard."),
     ],
 )

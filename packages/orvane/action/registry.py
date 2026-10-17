@@ -8,15 +8,22 @@ from importlib.resources import files
 from typing import Protocol, final
 
 from orvane.action.builtins import BuiltinTools
-from orvane.action.errors import ManifestError, UnknownToolError
+from orvane.action.errors import (
+    ExecutionError,
+    InvalidArgumentsError,
+    ManifestError,
+    UnknownToolError,
+)
 from orvane.action.manifest import ToolManifest
 from orvane.action.ports import ProcessProbe
 from orvane.action.postconditions import Postcondition, Sleep, phase1_postconditions
-from orvane.action.types import Args, ToolEffect
+from orvane.action.types import Args, ToolEffect, ToolInvocation
 from orvane.action.typing import DesktopTextTyper, TextTyper, parse_type_text_args
 from orvane.common.documents import load_document
 
 Handler = Callable[[Args], Awaitable[ToolEffect]]
+Admission = Callable[[Args], Awaitable[None]]
+"""Checks that arguments could run at all, without side effects; raises `ExecutionError` if not."""
 
 
 class ToolHandler(Protocol):
@@ -36,25 +43,29 @@ class ToolRegistry:
         manifests: Sequence[ToolManifest],
         handlers: Mapping[str, ToolHandler],
         postconditions: Mapping[str, Postcondition],
+        admissions: Mapping[str, Admission],
     ) -> None:
-        """Bind every manifest to exactly one handler and one postcondition.
+        """Bind every manifest to exactly one handler, postcondition and admission check.
 
-        A tool without an executable postcondition could report success it never checked, so
-        the registry refuses it here rather than letting it pass at run time (AGENTS.md
+        A tool without an executable postcondition could report success it never checked, and
+        one without an admission check could put an impossible request in front of the user
+        for approval, so the registry refuses both here rather than at run time (AGENTS.md
         invariant 3).
 
         Raises:
-            ValueError: Ids repeat, or a manifest lacks a handler or postcondition, or either
-                exists without a manifest.
+            ValueError: Ids repeat, or a manifest lacks a handler, postcondition or admission
+                check, or one exists without a manifest.
         """
         ids = {manifest.id for manifest in manifests}
         if len(ids) != len(manifests):
             raise ValueError("tool ids must be unique")
         _require_exactly(ids, set(handlers), "handlers")
         _require_exactly(ids, set(postconditions), "postconditions")
+        _require_exactly(ids, set(admissions), "admissions")
         self._manifests: Mapping[str, ToolManifest] = {m.id: m for m in manifests}
         self._handlers = dict(handlers)
         self._postconditions = dict(postconditions)
+        self._admissions = dict(admissions)
 
     def manifest(self, tool_id: str) -> ToolManifest:
         """Return the manifest for `tool_id`.
@@ -88,6 +99,31 @@ class ToolRegistry:
             return self._postconditions[tool_id]
         except KeyError as err:
             raise UnknownToolError(f"unknown tool: {tool_id}") from err
+
+    def admission(self, tool_id: str) -> Admission:
+        """Return the admission check for `tool_id`.
+
+        Raises:
+            UnknownToolError: If the tool is not registered.
+        """
+        try:
+            return self._admissions[tool_id]
+        except KeyError as err:
+            raise UnknownToolError(f"unknown tool: {tool_id}") from err
+
+    async def admit(self, invocation: ToolInvocation) -> None:
+        """Refuse `invocation` if its arguments could never run; touch nothing either way.
+
+        Raises:
+            UnknownToolError: If the tool is not registered.
+            InvalidArgumentsError: The arguments are malformed or reach outside what the tool
+                may touch.
+        """
+        check = self.admission(invocation.tool)
+        try:
+            await check(invocation.args)
+        except ExecutionError as err:
+            raise InvalidArgumentsError("these arguments can never run") from err
 
     @property
     def tool_ids(self) -> frozenset[str]:
@@ -158,7 +194,12 @@ def build_registry(
         "files.purge": builtins.files_purge,
         "system.type_text": system_type_text,
     }
+
+    async def admit_type_text(args: Args) -> None:
+        parse_type_text_args(args)
+
     postconditions = phase1_postconditions(
         home=builtins.home, volume=builtins.volume, processes=processes, sleep=sleep
     )
-    return ToolRegistry(load_manifests(), handlers, postconditions)
+    admissions = {**builtins.admissions(), "system.type_text": admit_type_text}
+    return ToolRegistry(load_manifests(), handlers, postconditions, admissions)
