@@ -32,6 +32,14 @@
   - The Rust audio engine passes `cargo fmt` and `clippy -D warnings` again, without the
     `unwrap`s in the VAD. It declares `rust-version = "1.88"`, and a new `rust-audio` CI job
     (with ALSA, so every feature is linted) and `make rust` keep it that way.
+  - **Real-time-safe audio callbacks**: the Rust engine's input and output callbacks no longer
+    lock a mutex or allocate. Each direction is a wait-free `rtrb` ring buffer (MIT OR
+    Apache-2.0, no dependencies).
+    - Long replies wait in a backlog on the control thread, so none is cut off.
+    - A cancel is a flush the callback carries out in O(1).
+    - A full capture ring drops and counts samples, logged off the audio thread.
+    - Measured at about 2.5 µs per 10 ms callback at 48 kHz.
+    - A hardware smoke test on the real devices passes.
 
 ## 0.3.0 — 2026-10-17 (Glass)
 
