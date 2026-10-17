@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- Phase 3.9: finishing Glass.
+  - **Admission before approval**: every tool binds an admission check, the same parsing and
+    containment its handler applies, and the registry refuses a tool without one. The gateway
+    admits a request before spending, policy or any card, so an impossible request (a path
+    outside home, malformed arguments, a forged undo) is refused outright as
+    `InvalidArgumentsError`; you are never asked to approve it.
+  - **R3 always needs the code**: an action that cannot be undone opens a card with the screen
+    code whatever its tier, even in a mode that would run its tier unasked. That covers
+    model-requested typing (`system.type_text`) and every payment, however small.
+  - **polkit as the second factor**: with `scripts/install_polkit_policy.sh` run once (sudo),
+    tier 3 and irreversible approvals ask for your system password in the desktop's polkit
+    dialog instead of a terminal code. The policy allows only an active local session and keeps
+    nothing; three failed passwords close the approval. Without the policy, the code stays.
+    ADR 0025.
+  - **Retry once on another method** (first Reliability Ladder slice, ADR 0026): volume falls
+    back from `pactl` to `wpctl` and app launching from `gtk-launch` to `gio launch`. A method
+    that could not act is retried at once. One that acted but could not be confirmed is rolled
+    back, and retried only when the rollback is confirmed, so an app is never opened twice.
+    Each attempt is in the Ledger; a second method's run records `method`.
+  - **Deletes on any disk inside home**: the Outbox keeps a private holding folder per
+    filesystem (`.orvane-outbox-<uid>` at the top of that disk inside home, refused unless it is
+    yours and private), so a delete no longer fails when the file and the data folder are on
+    different filesystems. Refusals now say why (`ProtectedPathError`, `CannotHoldError`). ADR
+    0027.
+  - `orvane approve` without a terminal says a terminal is needed and exits 1, instead of a
+    traceback.
+  - The Rust audio engine drops terminal key auto-repeat (0.7 s), as the Python one does.
+  - The Rust audio engine passes `cargo fmt` and `clippy -D warnings` again, without the
+    `unwrap`s in the VAD. It declares `rust-version = "1.88"`, and a new `rust-audio` CI job
+    (with ALSA, so every feature is linted) and `make rust` keep it that way.
+  - **Real-time-safe audio callbacks**: the Rust engine's input and output callbacks no longer
+    lock a mutex or allocate. Each direction is a wait-free `rtrb` ring buffer (MIT OR
+    Apache-2.0, no dependencies).
+    - Long replies wait in a backlog on the control thread, so none is cut off.
+    - A cancel is a flush the callback carries out in O(1).
+    - A full capture ring drops and counts samples, logged off the audio thread.
+    - Measured at about 2.5 µs per 10 ms callback at 48 kHz.
+    - A hardware smoke test on the real devices passes.
+
 ## 0.3.0 — 2026-10-17 (Glass)
 
 Phase 3 Glass: actions are verified, previewed, approved by typing, held in the Outbox and

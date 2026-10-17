@@ -19,7 +19,7 @@ impl Capture {
         Err(DeviceError::Unavailable)
     }
 
-    pub fn next_frame(&self) -> Option<Vec<u8>> {
+    pub fn next_frame(&mut self) -> Option<Vec<u8>> {
         let _ = FRAME_BYTES;
         None
     }
@@ -32,11 +32,11 @@ impl Player {
         Err(DeviceError::Unavailable)
     }
 
-    pub fn play_s16le_16k(&self, _pcm: &[u8]) {}
+    pub fn play_s16le_16k(&mut self, _pcm: &[u8]) {}
 
-    pub fn cancel(&self) {}
+    pub fn cancel(&mut self) {}
 
-    pub fn playing(&self) -> bool {
+    pub fn playing(&mut self) -> bool {
         false
     }
 }

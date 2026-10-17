@@ -134,7 +134,8 @@ impl AudioEngine {
             ShortcutKind::PttDown => {
                 self.ptt_held = true;
                 if !self.in_turn {
-                    self.start_turn(self.player.playing())?;
+                    let barging = self.player.playing();
+                    self.start_turn(barging)?;
                 }
             }
             ShortcutKind::PttUp => {
@@ -147,7 +148,8 @@ impl AudioEngine {
                 // Dictate Anywhere typing stays Python-side; treat as hold-to-talk for STT.
                 self.ptt_held = true;
                 if !self.in_turn {
-                    self.start_turn(self.player.playing())?;
+                    let barging = self.player.playing();
+                    self.start_turn(barging)?;
                 }
             }
             ShortcutKind::DictateUp => {

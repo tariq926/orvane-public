@@ -45,6 +45,7 @@ def _registry_with(ports: Phase1Ports, tool: str, postcondition: _Postcondition)
         manifests,
         {m.id: base.handler(m.id) for m in manifests},
         {m.id: postcondition if m.id == tool else base.postcondition(m.id) for m in manifests},
+        {m.id: base.admission(m.id) for m in manifests},
     )
 
 
@@ -81,7 +82,12 @@ def test_a_tool_without_a_postcondition_cannot_be_registered(tmp_path: Path) -> 
     postconditions = {m.id: base.postcondition(m.id) for m in manifests if m.id != "apps.open"}
 
     with pytest.raises(ValueError, match="postconditions missing"):
-        ToolRegistry(manifests, {m.id: base.handler(m.id) for m in manifests}, postconditions)
+        ToolRegistry(
+            manifests,
+            {m.id: base.handler(m.id) for m in manifests},
+            postconditions,
+            {m.id: base.admission(m.id) for m in manifests},
+        )
 
 
 def test_a_postcondition_without_a_tool_cannot_be_registered(tmp_path: Path) -> None:
@@ -94,4 +100,5 @@ def test_a_postcondition_without_a_tool_cannot_be_registered(tmp_path: Path) -> 
             manifests,
             {m.id: base.handler(m.id) for m in manifests},
             {**postconditions, "files.shred": _Postcondition()},
+            {m.id: base.admission(m.id) for m in manifests},
         )

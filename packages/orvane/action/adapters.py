@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import configparser
+import contextlib
 import os
 import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess  # nosec B404 — fixed-argv OS helpers; never shell=True (AGENTS.md).
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -109,6 +111,106 @@ class PulseVolumeControl:
             stdout=subprocess.DEVNULL,
         )  # nosec
         self.set_percent(self._last_audible)
+
+
+_WPCTL_VOLUME: Final = re.compile(r"^Volume:\s+(\d+(?:\.\d+)?)(\s+\[MUTED\])?\s*$")
+_WPCTL_SINK: Final = "@DEFAULT_AUDIO_SINK@"
+COMMAND_TIMEOUT_S: Final = 5.0
+
+
+def parse_wpctl_volume(output: str) -> tuple[int, bool]:
+    """Read `wpctl get-volume` output (`Volume: 0.45`, maybe `[MUTED]`) as percent and mute.
+
+    Raises:
+        OSError: The output is not in that form, so the volume is unknown.
+    """
+    match = _WPCTL_VOLUME.match(output.strip())
+    if match is None:
+        raise OSError("wpctl reported no volume")
+    return min(100, round(float(match.group(1)) * 100)), match.group(2) is not None
+
+
+def _command_output(argv: list[str]) -> str:
+    return subprocess.check_output(  # nosec B603 - fixed argv, no shell
+        argv, text=True, stderr=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT_S
+    )
+
+
+def _run_command(argv: list[str]) -> None:
+    subprocess.run(  # nosec B603 - fixed argv, no shell
+        argv,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=COMMAND_TIMEOUT_S,
+    )
+
+
+@dataclass(slots=True)
+class WirePlumberVolumeControl:
+    """Reads and sets volume through `wpctl` (WirePlumber), the ladder's second volume method.
+
+    Levels are set as exact fractions (`0.40`), never relative steps, so a retry can never
+    apply a change twice.
+    """
+
+    output: Callable[[list[str]], str] = _command_output
+    run: Callable[[list[str]], None] = _run_command
+    _last_audible: int = 50
+
+    def get_percent(self) -> int:
+        """Return the default sink volume as a whole percent; 0 while muted."""
+        level, muted = self._read()
+        return 0 if muted else level
+
+    def set_percent(self, level: int) -> None:
+        """Set the default sink volume to `level` percent."""
+        if level > 0:
+            self._last_audible = level
+        self.run(["wpctl", "set-volume", _WPCTL_SINK, f"{level / 100:.2f}"])
+
+    def is_muted(self) -> bool:
+        """Return whether the default sink is muted."""
+        return self._read()[1]
+
+    def set_muted(self, muted: bool) -> None:
+        """Mute, or unmute and restore the last audible level, as `PulseVolumeControl` does."""
+        if muted:
+            level, _ = self._read()
+            if level > 0:
+                self._last_audible = level
+            self.run(["wpctl", "set-mute", _WPCTL_SINK, "1"])
+            return
+        self.run(["wpctl", "set-mute", _WPCTL_SINK, "0"])
+        self.set_percent(self._last_audible)
+
+    def _read(self) -> tuple[int, bool]:
+        return parse_wpctl_volume(self.output(["wpctl", "get-volume", _WPCTL_SINK]))
+
+
+@dataclass(frozen=True, slots=True)
+class GioAppLauncher:
+    """Launches apps from their desktop file through `gio launch`, the second app method."""
+
+    applications: Path
+    run: Callable[[list[str]], None] = _run_command
+
+    def launch(self, app_id: str) -> LaunchReceipt:
+        """Start the application identified by `app_id` and name the program it runs.
+
+        Raises:
+            FileNotFoundError: No matching desktop entry exists.
+            OSError: `gio` failed or is missing.
+        """
+        desktop = resolve_desktop_entry(app_id, primary=self.applications)
+        if desktop is None:
+            raise FileNotFoundError("no desktop entry for that app")
+        try:
+            self.run(["gio", "launch", str(desktop)])
+        except subprocess.SubprocessError as err:
+            raise OSError("gio could not launch it") from err
+        return LaunchReceipt(desktop_entry=desktop.stem, programs=exec_programs(desktop))
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,28 +442,52 @@ class FreedesktopTrash:
         raise FileExistsError("no free name in the Trash")
 
 
+HOLDING_PREFIX: Final = ".orvane-outbox-"
+"""Holding folders on other filesystems are named this plus the user's uid, like `.Trash-uid`."""
+
+
+def _device(path: Path) -> int:
+    return os.lstat(path).st_dev
+
+
 @dataclass(frozen=True, slots=True)
 class LocalHoldingArea:
-    """A private folder that holds deleted paths until they are purged or released.
+    """Private folders that hold deleted paths until they are purged or released.
 
-    Each held path gets its own randomly named slot (`root/<slot>/<name>`), so names never
+    Each held path gets its own randomly named slot (`<area>/<slot>/<name>`), so names never
     collide and a slot is exactly one held object. Holding is a rename, which keeps the object
-    whole, keeps its identity and never copies data; it fails, harmlessly, across filesystems.
+    whole, keeps its identity and never copies data, so it must stay on one filesystem:
+    - a path on the data folder's filesystem is held in `root`;
+    - a path on another filesystem is held in `<top>/.orvane-outbox-<uid>`, where `<top>` is
+      the highest folder on that filesystem that is still inside `home` (as the freedesktop
+      Trash keeps `.Trash-uid` per disk). That folder must be a real folder, owned by this
+      user and private, or nothing is held there: on a shared disk, someone else could have
+      planted it.
 
-    `protected` paths (the Orvane data and config folders, holding the Ledger) can be neither
-    held themselves nor emptied by holding a folder that contains them. Release and purge act
-    only on slots of this area, whatever they are given.
+    `protected` paths (the Orvane data and config folders, holding the Ledger) and every holding
+    folder can be neither held nor emptied by holding a folder that contains them. Mount points
+    are never held. Release and purge act only on slots of these areas, whatever they are given.
     """
 
     root: Path
     protected: tuple[Path, ...] = ()
+    home: Path | None = None
+    """Bounds the per-filesystem holding folders; without it, only `root` is used."""
+    device: Callable[[Path], int] = _device
+    """The filesystem a path is on, without following a final link; replaced in tests."""
+    uid: int = field(default_factory=os.getuid)
+
+    @property
+    def holding_name(self) -> str:
+        """The name of this user's holding folder on another filesystem."""
+        return f"{HOLDING_PREFIX}{self.uid}"
 
     def hold(self, path: Path) -> Path:
         """See `HoldingArea.hold`."""
         target = path.parent.resolve() / path.name
         self._refuse_protected(target)
-        self.root.mkdir(mode=_TRASH_MODE, parents=True, exist_ok=True)
-        slot = self.root / secrets.token_hex(8)
+        area = self._area_for(target)
+        slot = area / secrets.token_hex(8)
         slot.mkdir(mode=_TRASH_MODE)
         try:
             target.rename(slot / target.name)
@@ -387,11 +513,49 @@ class LocalHoldingArea:
             inside.unlink()
         inside.parent.rmdir()
 
+    def _area_for(self, target: Path) -> Path:
+        """The holding folder on `target`'s filesystem, created private if it is missing.
+
+        Raises:
+            FileNotFoundError: Nothing is at `target`.
+            PermissionError: `target` is a mount point or outside home, or the holding folder
+                there is not this user's own private folder.
+        """
+        on = self.device(target)
+        self.root.mkdir(mode=_TRASH_MODE, parents=True, exist_ok=True)
+        if self.home is None or on == self.device(self.root):
+            return self.root
+        home = self.home.resolve()
+        if home not in target.parents:
+            raise PermissionError("that path is outside the home folder")
+        top = target.parent
+        if self.device(top) != on:
+            raise PermissionError("a mount point cannot be deleted")
+        while top != home and self.device(top.parent) == on:
+            top = top.parent
+        area = top / self.holding_name
+        with contextlib.suppress(FileExistsError):
+            area.mkdir(mode=_TRASH_MODE)
+        self._require_private(area)
+        return area
+
+    def _require_private(self, area: Path) -> None:
+        """Refuse a holding folder that is a link, not a folder, someone else's, or shared."""
+        info = os.lstat(area)
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != self.uid
+            or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+        ):
+            raise PermissionError("the holding folder on that disk is not private to this user")
+
     def _refuse_protected(self, target: Path) -> None:
         guarded = (self.root, *self.protected)
         for protected in (guarded_path.resolve() for guarded_path in guarded):
             if target == protected or protected in target.parents or target in protected.parents:
                 raise PermissionError("that path is protected from deletion")
+        if any(part.startswith(HOLDING_PREFIX) for part in target.parts):
+            raise PermissionError("a holding folder is protected from deletion")
 
     def _inside(self, held: Path) -> Path:
         """Return `held` as the one object in a slot of this area, or refuse it.
@@ -400,6 +564,20 @@ class LocalHoldingArea:
         point release or purge anywhere else; the object itself is never followed.
         """
         slot = held.parent.resolve()
-        if held.name in {"", ".", ".."} or slot.parent != self.root.resolve():
+        if held.name in {"", ".", ".."} or not self._is_area(slot.parent):
             raise PermissionError("that path is not in the holding area")
         return slot / held.name
+
+    def _is_area(self, folder: Path) -> bool:
+        """Whether `folder` is `root`, or this user's private holding folder inside home."""
+        if folder == self.root.resolve():
+            return True
+        if self.home is None or folder.name != self.holding_name:
+            return False
+        if self.home.resolve() not in folder.parents:
+            return False
+        try:
+            self._require_private(folder)
+        except OSError:
+            return False
+        return True

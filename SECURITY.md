@@ -43,7 +43,7 @@ approval), and must leave the user's files untouched. A test fails if any attack
 
 | Threat | Built now | Proof | Still missing |
 |---|---|---|---|
-| Model hallucinates or is steered into a destructive action | Policy engine with modes, previews, typed approval, a 6-digit code for tier 3, the Outbox countdown for R2, home-folder containment at execution, verified postconditions | `test_redteam`, `test_approval_safety`, `test_outbox_safety`, `test_false_done` | polkit for system actions; R3 "cannot be undone" previews |
+| Model hallucinates or is steered into a destructive action | Policy engine with modes; admission before any card (no impossible request is ever shown); previews; typed approval; for tier 3 and every R3 action a second factor (the system password through polkit where installed, else a 6-digit code); the Outbox countdown for R2; containment at execution; verified postconditions | `test_redteam`, `test_admission`, `test_approval_safety`, `test_polkit_policy_safety`, `test_outbox_safety`, `test_false_done` | Paired-phone approval (Phase 5) |
 | Hostile web page, email, document or screen text instructs the model | Untrusted text is typed (`UntrustedText`) and unwrapped in exactly one place, the quarantine prompt | `test_untrusted_content_safety` | Handles, quarantine model, taint and flow policy (U7, Phase 4) |
 | Cloned or replayed voice; TV or other people | Voice never approves anything, at any tier; it can stop, cancel and decline. Safe mode is lifted only by typing | `test_redteam` (say yes, say resume), `test_approval_safety`, `test_kill_switch_safety` | Speaker and shared-space defaults (Section 21) |
 | A runaway action | Stop and panic phrases, stop key and `orvane stop`; a stop voids approvals and cancels the Outbox; safe mode is kept in the Ledger | `test_kill_switch_safety`, `test_redteam` (act after a stop) | HUD stop button |
@@ -62,8 +62,9 @@ approval), and must leave the user's files untouched. A test fails if any attack
 ### Residual risks we accept today
 
 - **A user who approves without reading.** Typed approval stops voice and remote spoofing. It
-  cannot stop a user who approves a misleading card. Containment and postconditions still
-  apply after approval; the red-team suite approves path-escape cards and proves they fail.
+  cannot stop a user who approves a misleading card. Requests that could never run, such as a
+  path outside the home folder, are refused before any card is shown, and containment and
+  postconditions still apply after approval.
 - **Same-user malware.** A process running as the user can read what the user can read,
   including the keychain session. Orvane limits what the API allows; it cannot protect against
   a compromised account.

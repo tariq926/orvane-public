@@ -2,6 +2,8 @@
 name = "orvane-audio"
 version = "0.2.0"
 edition = "2021"
+# `is_multiple_of` and `as_chunks` (stable since 1.87 and 1.88).
+rust-version = "1.88"
 license = "Apache-2.0"
 description = "Phase 2b Rust real-time audio engine for the Orvane voice socket"
 publish = false
@@ -34,6 +36,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ndarray = "0.16"
 ort = { version = "=2.0.0-rc.10", features = ["ndarray"] }
+# Wait-free single-producer single-consumer ring buffer for the real-time audio callbacks
+# (no locks or allocation there). MIT OR Apache-2.0, no dependencies.
+rtrb = "0.4"
 
 [dev-dependencies]
 tempfile = "3"

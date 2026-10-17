@@ -22,10 +22,12 @@ from pydantic import JsonValue
 from orvane.action.errors import (
     ActionError,
     ActionNotVerifiedError,
+    ExecutionError,
     NothingToUndoError,
     NotUndoableError,
     UndoError,
 )
+from orvane.action.ladder import MAX_ATTEMPTS
 from orvane.action.ledger import action_executed_draft, action_unverified_draft
 from orvane.action.previews import preview
 from orvane.action.registry import ToolRegistry
@@ -48,6 +50,8 @@ from orvane.glassbox.approvals import (
     ApprovalRequest,
     Approver,
     Decision,
+    Factor,
+    SystemAuthenticator,
     approval_draft,
 )
 from orvane.glassbox.errors import (
@@ -56,6 +60,7 @@ from orvane.glassbox.errors import (
     GlassBoxError,
     NothingToExplainError,
     PolicyDeniedError,
+    SystemAuthenticationFailedError,
     WrongCodeError,
 )
 from orvane.glassbox.explain import explain
@@ -107,6 +112,8 @@ class ActionGateway:
     sleep: Sleep = asyncio.sleep
     public_tools: frozenset[str] = PUBLIC_TOOLS
     """The tools a principal may name; every other tool is internal."""
+    system_auth: SystemAuthenticator | None = None
+    """Shows the system password dialog for `Factor.SYSTEM` approvals; None without polkit."""
     _settle: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _timers: dict[EventId, asyncio.Task[None]] = field(init=False, default_factory=dict)
 
@@ -135,6 +142,7 @@ class ActionGateway:
 
         Raises:
             PolicyDeniedError: The tool is internal, or the mode does not allow it.
+            InvalidArgumentsError: The arguments could never run; nothing was asked or done.
             ConfirmationRequiredError: The tool's tier needs confirmation first.
             ExecutionError: The tool failed without reporting success.
             ActionNotVerifiedError: The tool ran but its effect could not be confirmed; the
@@ -160,16 +168,26 @@ class ActionGateway:
     ) -> ToolOutcome:
         """Grant `approval` and run exactly the previewed action, re-checking brake and policy.
 
+        A `Factor.SYSTEM` approval is checked first (typed, open, in time) and only then shows
+        the system password dialog, so neither a spoken yes nor a stale approval opens one.
+
         Raises:
+            TypedApprovalRequiredError: The grant was spoken.
             NoSuchApprovalError: It is not open for this approver.
             ApprovalExpiredError: It was not granted in time.
-            SecondFactorRequiredError: It needs the code shown on the Orvane screen, typed.
+            SecondFactorRequiredError: It needs the code or the system password, not given.
             WrongCodeError: The code is wrong.
+            SystemAuthenticationFailedError: The system password was not confirmed.
             StoppedError, SafeModeError, PolicyDeniedError: As for `execute`, checked again now.
         """
         opened = self.approvals.peek(approval)
+        authenticated = False
+        if opened is not None and opened[0].factor is Factor.SYSTEM:
+            authenticated = await self._system_password(approval, approver=approver)
         try:
-            granted = self.approvals.take(approval, approver=approver, code=code)
+            granted = self.approvals.take(
+                approval, approver=approver, code=code, system_authenticated=authenticated
+            )
         except ApprovalExpiredError:
             if opened is not None:
                 await self._record_decision(*opened, Decision.EXPIRED)
@@ -200,6 +218,24 @@ class ActionGateway:
             home=self.home,
             hold_s=self.hold_s,
         )
+
+    async def _system_password(self, approval: str, *, approver: Approver) -> bool:
+        """Ask for the system password for `approval`; False when there is no polkit.
+
+        Raises:
+            TypedApprovalRequiredError, NoSuchApprovalError, ApprovalExpiredError: As `ready`.
+            SystemAuthenticationFailedError: The password was not confirmed.
+        """
+        card = self.approvals.ready(approval, approver=approver)
+        if self.system_auth is None:
+            return False
+        if await self.system_auth.authenticate(card, timeout_s=float(card.expires_in_s)):
+            return True
+        opened = self.approvals.peek(approval)
+        left = self.approvals.not_authenticated(approval)
+        if left == 0 and opened is not None:
+            await self._record_decision(*opened, Decision.NOT_AUTHENTICATED)
+        raise SystemAuthenticationFailedError(left)
 
     async def decline(self, approval: str) -> ApprovalCard:
         """Close `approval` without running it.
@@ -232,20 +268,27 @@ class ActionGateway:
         `runs` is what will run and be previewed (for an undo, its compensation); `granted` is
         what granting the approval re-submits.
 
+        Admission comes first: arguments that could never run are refused before spending,
+        policy or a card, so the user is never asked to approve the impossible.
+
         Raises:
+            InvalidArgumentsError: The arguments could never run.
             SpendingError: It spends money the budget cannot account for.
             SpendingCapError: It would go over a spending cap.
             PolicyDeniedError: The mode does not allow it.
             ConfirmationRequiredError: It needs confirmation; the error carries the card.
         """
+        await self.registry.admit(runs)
         manifest = self.registry.manifest(runs.tool)
         spend = await self.spending.check(manifest, runs.args)
         decision = self.policy.evaluate(manifest, self.mode, confirmed=confirmed)
         if decision is PolicyDecision.DENY:
             raise PolicyDeniedError("the policy engine denied this action")
-        if decision is PolicyDecision.ALLOW and not (spend and not confirmed):
+        irreversible = manifest.reversibility is Reversibility.IRREVERSIBLE
+        if decision is PolicyDecision.ALLOW and (confirmed or not (spend or irreversible)):
             return
-        # Anything that costs money needs an approval, whatever its tier (Spending Guardrails).
+        # Anything that costs money or cannot be undone needs an approval, whatever its tier
+        # and mode (Spending Guardrails; blueprint 13.4 for R3).
         shown = preview(manifest, runs.args, home=self.home, hold_s=self.hold_s)
         if spend:
             shown = replace(
@@ -376,25 +419,73 @@ class ActionGateway:
         Either becomes the run's `caused_by`. An undo that cannot be confirmed is not undone in
         turn: rolling back a rollback has no end, so it is reported as `NOT_POSSIBLE` and left to
         the user.
+
+        A tool with a second method (U4) is retried on it once: at once when the first could
+        not act, and after a confirmed rollback when its effect could not be confirmed. Every
+        run is recorded, so the Ledger shows each attempt and its rollback.
         """
         role = RunRole.ACTION if reverses is None else RunRole.UNDO
         caused_by = cause if reverses is None else reverses.action
-        report, record = await self._run_and_record(
-            invocation, principal=principal, role=role, caused_by=caused_by
-        )
-        if isinstance(report, Verified):
-            if role is RunRole.ACTION and _is_delayable(report.outcome):
-                self._start_countdown(record.event.id)
-            return report.outcome
-        rollback = (
-            Rollback.NOT_POSSIBLE
-            if role is RunRole.UNDO
-            else await self._roll_back(report.outcome, record.event.id, principal=principal)
-        )
-        await self._record_unverified(
-            report, rollback=rollback, compensating=role is RunRole.UNDO, about=record.event.id
-        )
-        raise ActionNotVerifiedError(report.outcome.manifest.id, rollback)
+        ways = min(len(self.registry.methods(invocation.tool)), MAX_ATTEMPTS)
+        method = 0
+        while True:
+            report, record, method = await self._attempt(
+                invocation,
+                principal=principal,
+                role=role,
+                caused_by=caused_by,
+                method=method,
+                ways=ways,
+            )
+            if isinstance(report, Verified):
+                if role is RunRole.ACTION and _is_delayable(report.outcome):
+                    self._start_countdown(record.event.id)
+                return report.outcome
+            rollback = (
+                Rollback.NOT_POSSIBLE
+                if role is RunRole.UNDO
+                else await self._roll_back(report.outcome, record.event.id, principal=principal)
+            )
+            await self._record_unverified(
+                report, rollback=rollback, compensating=role is RunRole.UNDO, about=record.event.id
+            )
+            retry = role is RunRole.ACTION and rollback is Rollback.ROLLED_BACK
+            if not retry or method + 1 >= ways:
+                raise ActionNotVerifiedError(report.outcome.manifest.id, rollback)
+            method += 1
+            _log.info("action.retry_other_method", tool=invocation.tool, after="unverified")
+
+    async def _attempt(  # noqa: PLR0913 - one run's identity: what, who, why, and which way
+        self,
+        invocation: ToolInvocation,
+        *,
+        principal: str,
+        role: RunRole,
+        caused_by: EventId | None,
+        method: int,
+        ways: int,
+    ) -> tuple[RunReport, LedgerRecord, int]:
+        """Run on `method`; if it could not act at all, once more on the next of `ways` methods.
+
+        A method that raised did nothing (handlers fail before their effect), so the next one is
+        tried without a rollback. Returns the report, its record and the method that ran.
+
+        Raises:
+            ExecutionError: The last method tried could not act either.
+        """
+        try:
+            report, record = await self._run_and_record(
+                invocation, principal=principal, role=role, caused_by=caused_by, method=method
+            )
+        except ExecutionError:
+            if method + 1 >= ways:
+                raise
+            _log.info("action.retry_other_method", tool=invocation.tool, after="failed")
+            method += 1
+            report, record = await self._run_and_record(
+                invocation, principal=principal, role=role, caused_by=caused_by, method=method
+            )
+        return report, record, method
 
     async def _run_and_record(
         self,
@@ -403,11 +494,14 @@ class ActionGateway:
         principal: str,
         role: RunRole,
         caused_by: EventId | None,
+        method: int = 0,
     ) -> tuple[RunReport, LedgerRecord]:
         """Mint a token, run and verify, and record the run: it happened, confirmed or not."""
         token = self.tokens.mint(invocation, principal=principal)
         gate = BoundTokenGate(self.tokens, token.token_id)
-        report = await self.runner.run(invocation, principal=principal, token_gate=gate)
+        report = await self.runner.run(
+            invocation, principal=principal, token_gate=gate, method=method
+        )
         draft = action_executed_draft(
             session=self.session, outcome=report.outcome, role=role, caused_by=caused_by
         )

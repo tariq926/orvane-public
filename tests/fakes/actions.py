@@ -14,6 +14,7 @@ from pathlib import Path
 
 from orvane.action.adapters import LocalHoldingArea
 from orvane.action.builtins import BuiltinTools
+from orvane.action.ladder import Fallbacks, ToolMethod
 from orvane.action.manifest import ToolManifest
 from orvane.action.ports import LaunchReceipt
 from orvane.action.postconditions import PendingCheck
@@ -22,7 +23,7 @@ from orvane.action.runner import ActionRunner
 from orvane.action.types import Args, ToolEffect
 from orvane.action.typing import TextTyper
 from orvane.common.clock import Clock, SystemClock
-from orvane.glassbox.approvals import ApprovalBook, ApprovalCard
+from orvane.glassbox.approvals import ApprovalBook, ApprovalCard, Factor
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.policy import PolicyEngine
@@ -87,12 +88,17 @@ class FakeVolume:
     level: int = 50
     muted: bool = False
     skip_effect: bool = False
+    broken: bool = False
+    """Every call fails, as when the mixer's command is missing."""
+    calls: int = 0
     _last_audible: int = 50
 
     def get_percent(self) -> int:
+        self._use()
         return 0 if self.muted else self.level
 
     def set_percent(self, level: int) -> None:
+        self._use()
         if self.skip_effect:
             return
         self.muted = False
@@ -101,9 +107,11 @@ class FakeVolume:
         self.level = level
 
     def is_muted(self) -> bool:
+        self._use()
         return self.muted
 
     def set_muted(self, muted: bool) -> None:
+        self._use()
         if self.skip_effect:
             return
         if muted:
@@ -114,6 +122,11 @@ class FakeVolume:
             return
         self.muted = False
         self.level = self._last_audible
+
+    def _use(self) -> None:
+        self.calls += 1
+        if self.broken:
+            raise OSError("the mixer command is not installed")
 
 
 @dataclass
@@ -134,10 +147,14 @@ class FakeApps:
 
     processes: FakeProcesses
     skip_effect: bool = False
+    broken: bool = False
+    """Every launch fails, as when the launcher command is missing."""
     programs: frozenset[str] = frozenset({"firefox-esr"})
     launched: list[str] = field(default_factory=list)
 
     def launch(self, app_id: str) -> LaunchReceipt:
+        if self.broken:
+            raise OSError("the launcher is not installed")
         self.launched.append(app_id)
         if not self.skip_effect:
             self.processes.running_programs |= self.programs
@@ -172,6 +189,8 @@ class FakeHolding:
 
     home: Path
     skip_effect: bool = False
+    refuse: OSError | None = None
+    """Raised by every hold, as the real area does for a protected or unholdable path."""
     area: LocalHoldingArea = field(init=False)
 
     def __post_init__(self) -> None:
@@ -180,6 +199,8 @@ class FakeHolding:
         )
 
     def hold(self, path: Path) -> Path:
+        if self.refuse is not None:
+            raise self.refuse
         if self.skip_effect:
             return self.area.root / "skipped" / path.name
         return self.area.hold(path)
@@ -226,6 +247,18 @@ class FakeScreen:
 
     def show(self, card: ApprovalCard, code: str) -> None:
         self.codes.append(code)
+
+
+@dataclass
+class FakeSystemPassword:
+    """Stands in for the polkit dialog: answers each authentication from `answers`, in turn."""
+
+    answers: list[bool] = field(default_factory=lambda: [True])
+    asked: list[ApprovalCard] = field(default_factory=list)
+
+    async def authenticate(self, card: ApprovalCard, *, timeout_s: float) -> bool:
+        self.asked.append(card)
+        return self.answers.pop(0)
 
 
 class SilentTyper:
@@ -278,6 +311,8 @@ class Phase1Ports:
     typer: TextTyper = field(default_factory=SilentTyper)
     timer: HandFiredTimer = field(default_factory=HandFiredTimer)
     screen: FakeScreen = field(default_factory=FakeScreen)
+    fallbacks: Fallbacks = field(default_factory=Fallbacks)
+    """Second methods for volume and apps (U4 ladder); none by default."""
     apps: FakeApps = field(init=False)
     notes: FakeNotes = field(init=False)
     holding: FakeHolding = field(init=False)
@@ -306,7 +341,11 @@ class Phase1Ports:
             holding=self.holding,
         )
         registry = build_registry(
-            builtins, typer=self.typer, processes=self.processes, sleep=no_wait
+            builtins,
+            typer=self.typer,
+            processes=self.processes,
+            sleep=no_wait,
+            fallbacks=self.fallbacks,
         )
         if retier is None:
             return registry
@@ -315,6 +354,8 @@ class Phase1Ports:
             manifests,
             {m.id: registry.handler(m.id) for m in manifests},
             {m.id: registry.postcondition(m.id) for m in manifests},
+            {m.id: registry.admission(m.id) for m in manifests},
+            {m.id: _alternates(registry, m.id) for m in manifests},
         )
 
     def gateway(  # noqa: PLR0913 - a test builder; every option but the Ledger has a default
@@ -327,11 +368,13 @@ class Phase1Ports:
         spending: SpendingConfig = NO_SPENDING,
         clock: Clock = SYSTEM_CLOCK,
         paid: bool = False,
+        system_password: FakeSystemPassword | None = None,
     ) -> ActionGateway:
         """A gateway over these ports, recording to `ledger`, with a fresh token store.
 
         Each call builds its own undo history, as a restarted daemon would. With `paid`, two
         tools that spend money are added: `test.lookup` (metered) and `test.buy` (a payment).
+        With `system_password`, the strong factor is the system password instead of the code.
         """
         registry = self.registry(retier)
         public = PUBLIC_TOOLS
@@ -348,13 +391,20 @@ class Phase1Ports:
             session=session,
             history=UndoHistory(ledger, projection=lambda: UndoProjection(public_tools=public)),
             brake=Brake(ledger),
-            approvals=ApprovalBook(self.screen),
+            approvals=ApprovalBook(
+                self.screen, strong=Factor.SYSTEM if system_password else Factor.CODE
+            ),
+            system_auth=system_password,
             home=self.home,
             spending=SpendingGuard(spending, ledger, clock=clock),
             hold_s=HOLD_S,
             sleep=self.timer,
             public_tools=public,
         )
+
+
+def _alternates(registry: ToolRegistry, tool: str) -> tuple[ToolMethod, ...]:
+    return tuple(way for way in registry.methods(tool) if way is not None)
 
 
 def retier(tool: str, risk: RiskTier) -> Callable[[ToolManifest], ToolManifest]:
@@ -368,6 +418,10 @@ def retier(tool: str, risk: RiskTier) -> Callable[[ToolManifest], ToolManifest]:
 
 async def _paid(_args: Args) -> ToolEffect:
     return ToolEffect({"ok": True})
+
+
+async def _admit_anything(_args: Args) -> None:
+    """The paid test tools take any arguments."""
 
 
 class _Holds:
@@ -386,7 +440,9 @@ def _with_paid_tools(registry: ToolRegistry) -> ToolRegistry:
     postconditions = {
         m.id: registry.postcondition(m.id) for m in manifests if m.id not in PAID_TOOLS
     }
+    admissions = {m.id: registry.admission(m.id) for m in manifests if m.id not in PAID_TOOLS}
     for manifest in _PAID_MANIFESTS:
         handlers[manifest.id] = _paid
         postconditions[manifest.id] = _Holds()
-    return ToolRegistry(manifests, handlers, postconditions)
+        admissions[manifest.id] = _admit_anything
+    return ToolRegistry(manifests, handlers, postconditions, admissions)

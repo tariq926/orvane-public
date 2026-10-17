@@ -6,7 +6,7 @@
 use std::env;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
@@ -69,7 +69,10 @@ fn shortcut_preference() -> Preference {
         Ok("terminal") => Preference::Terminal,
         Ok("auto") | Err(_) => Preference::Auto,
         Ok(other) => {
-            warn!(value = other, "audio.shortcuts_preference_unknown; using auto");
+            warn!(
+                value = other,
+                "audio.shortcuts_preference_unknown; using auto"
+            );
             Preference::Auto
         }
     }
@@ -185,8 +188,7 @@ impl ShortcutPump {
                     );
                     if preference == Preference::Portal {
                         warn!(
-                            advice =
-                                "set ORVANE_SHORTCUTS=terminal or ORVANE_MIC_MODE=open",
+                            advice = "set ORVANE_SHORTCUTS=terminal or ORVANE_MIC_MODE=open",
                             "audio.no_shortcuts"
                         );
                         return None;
@@ -211,7 +213,8 @@ impl ShortcutPump {
             }
         } else {
             warn!(
-                advice = "set ORVANE_MIC_MODE=open or run orvane-audio-rust in a terminal for Space/Esc",
+                advice =
+                    "set ORVANE_MIC_MODE=open or run orvane-audio-rust in a terminal for Space/Esc",
                 "audio.no_shortcuts"
             );
             None
@@ -220,10 +223,38 @@ impl ShortcutPump {
 
     /// Non-blocking poll for the next key event.
     pub fn try_recv(&self) -> Option<ShortcutEvent> {
-        match self.rx.try_recv() {
-            Ok(event) => Some(event),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
-        }
+        self.rx.try_recv().ok()
+    }
+}
+
+/// A copy of the same key within this gap is the terminal's auto-repeat, not a new press
+/// (matches `REPEAT_GAP_S` in `orvane_audio.shortcuts`; 0.25 s was too short in use).
+const REPEAT_GAP: Duration = Duration::from_millis(700);
+
+/// Drops the auto-repeat of a held key, so holding Space toggles talk only once.
+///
+/// A terminal reports no key releases, only characters, and holding a key floods it with
+/// copies; each copy of a toggle key would start and end a turn. A copy that follows the same
+/// key within `REPEAT_GAP` is dropped and restarts the gap, so a key held for any length
+/// counts once.
+#[derive(Debug, Default)]
+struct KeyRepeatFilter {
+    last: Option<(u8, Instant)>,
+}
+
+impl KeyRepeatFilter {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether `key`, arriving at `now`, is a new press rather than a repeat of the last key.
+    fn accept(&mut self, key: u8, now: Instant) -> bool {
+        let repeat = matches!(
+            self.last,
+            Some((last, at)) if last == key && now.saturating_duration_since(at) < REPEAT_GAP
+        );
+        self.last = Some((key, now));
+        !repeat
     }
 }
 
@@ -234,8 +265,13 @@ fn atty_stdin() -> bool {
 fn spawn_terminal(tx: Sender<ShortcutEvent>) -> io::Result<JoinHandle<()>> {
     let fd = io::stdin().as_raw_fd();
     let saved = TermiosGuard::enter_cbreak(fd)?;
-    info!(source = "terminal", ptt = "Space (toggle)", stop = "Esc", "audio.shortcuts");
-    Ok(thread::Builder::new()
+    info!(
+        source = "terminal",
+        ptt = "Space (toggle)",
+        stop = "Esc",
+        "audio.shortcuts"
+    );
+    thread::Builder::new()
         .name("orvane-keys".into())
         .spawn(move || {
             let _guard = saved;
@@ -243,13 +279,13 @@ fn spawn_terminal(tx: Sender<ShortcutEvent>) -> io::Result<JoinHandle<()>> {
             let mut dictating = false;
             let mut stdin = io::stdin().lock();
             let mut buf = [0u8; 1];
+            let mut repeats = KeyRepeatFilter::new();
             loop {
                 match stdin.read(&mut buf) {
                     Ok(0) => break,
+                    Ok(_) if !repeats.accept(buf[0], Instant::now()) => {}
                     Ok(_) => {
-                        if let Some(event) =
-                            decode_terminal_key(buf[0], talking, dictating)
-                        {
+                        if let Some(event) = decode_terminal_key(buf[0], talking, dictating) {
                             talking = matches!(event.kind, ShortcutKind::PttDown);
                             dictating = matches!(event.kind, ShortcutKind::DictateDown);
                             if tx.send(event).is_err() {
@@ -260,7 +296,7 @@ fn spawn_terminal(tx: Sender<ShortcutEvent>) -> io::Result<JoinHandle<()>> {
                     Err(_) => break,
                 }
             }
-        })?)
+        })
 }
 
 struct TermiosGuard {
@@ -416,6 +452,33 @@ async fn portal_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_key_counts_once() {
+        let start = Instant::now();
+        let mut filter = KeyRepeatFilter::new();
+        let copies: Vec<bool> = (0..30)
+            .map(|i| filter.accept(b' ', start + Duration::from_millis(33 * i)))
+            .collect();
+        assert!(copies[0]);
+        assert!(copies[1..].iter().all(|accepted| !accepted));
+    }
+
+    #[test]
+    fn a_second_press_after_the_gap_counts() {
+        let start = Instant::now();
+        let mut filter = KeyRepeatFilter::new();
+        assert!(filter.accept(b' ', start));
+        assert!(filter.accept(b' ', start + REPEAT_GAP + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_different_key_is_never_a_repeat() {
+        let start = Instant::now();
+        let mut filter = KeyRepeatFilter::new();
+        assert!(filter.accept(b' ', start));
+        assert!(filter.accept(0x1b, start + Duration::from_millis(10)));
+    }
 
     #[test]
     fn terminal_space_toggles_talk() {

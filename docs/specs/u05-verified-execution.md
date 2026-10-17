@@ -78,8 +78,10 @@ any size, and never reads file contents.
 
 ## Limits and follow-ups
 
-- **Retry once on another method** (U5) needs Reliability Ladder rungs (U4), which no
-  Phase 1 tool has yet. It is deferred to U4 rather than built without a caller.
+- **Retry once on another method** (U5) was built in 3.9 (ADR 0026). Volume (`pactl`, then
+  `wpctl`) and app launching (`gtk-launch`, then `gio launch`) have a second method. A method
+  that could not act is retried at once. One that acted but was not confirmed is rolled back,
+  and retried only if the rollback was confirmed.
 - **`apps.open`** checks that the process is running, not that its window is visible (Phase 6,
   screen understanding). `Exec` lines that start through `flatpak`, `snap` or `env` wrappers
   name no checkable program, so these launches report `not_possible` honestly rather than

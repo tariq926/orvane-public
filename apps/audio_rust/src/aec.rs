@@ -22,12 +22,14 @@ impl SoftwareEchoCanceller {
     }
 
     pub fn push_reference(&mut self, pcm: &[u8]) {
-        if pcm.is_empty() || pcm.len() % 2 != 0 {
+        if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
             return;
         }
         let samples: Vec<f64> = pcm
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f64 / FULL_SCALE)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| f64::from(i16::from_le_bytes(*pair)) / FULL_SCALE)
             .collect();
         if samples.len() >= self.taps {
             self.reference = samples[samples.len() - self.taps..].to_vec();
@@ -40,12 +42,12 @@ impl SoftwareEchoCanceller {
     }
 
     pub fn process(&mut self, pcm: &[u8]) -> Vec<u8> {
-        if pcm.is_empty() || pcm.len() % 2 != 0 {
+        if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
             return pcm.to_vec();
         }
         let mut out = Vec::with_capacity(pcm.len());
-        for chunk in pcm.chunks_exact(2) {
-            let sample = i16::from_le_bytes([chunk[0], chunk[1]]) as f64 / FULL_SCALE;
+        for pair in pcm.as_chunks::<2>().0 {
+            let sample = f64::from(i16::from_le_bytes(*pair)) / FULL_SCALE;
             let estimate: f64 = self
                 .weights
                 .iter()

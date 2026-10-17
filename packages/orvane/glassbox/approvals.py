@@ -60,6 +60,12 @@ class Factor(StrEnum):
     """A typed yes."""
     CODE = "code"
     """The code shown on the Orvane screen, typed."""
+    SYSTEM = "system"
+    """A typed yes, then the user's system password in the desktop's polkit dialog."""
+
+
+STRONG_FACTORS: Final = frozenset({Factor.CODE, Factor.SYSTEM})
+"""What tier 3 and irreversible actions may be granted by."""
 
 
 class Approver(StrEnum):
@@ -76,6 +82,7 @@ class Decision(StrEnum):
     DECLINED = "declined"
     EXPIRED = "expired"
     WRONG_CODE = "wrong_code"
+    NOT_AUTHENTICATED = "not_authenticated"
     VOIDED = "voided"
 
 
@@ -148,6 +155,18 @@ class CodeDisplay(Protocol):
         ...
 
 
+class SystemAuthenticator(Protocol):
+    """Asks the operating system for the user's password before an approval is granted."""
+
+    async def authenticate(self, card: ApprovalCard, *, timeout_s: float) -> bool:
+        """Show the system's own password dialog for `card`; return whether it was confirmed.
+
+        It returns False, never raises, when the password is refused or the dialog dismissed,
+        when no dialog can be shown, or after `timeout_s`: every doubt is a no.
+        """
+        ...
+
+
 @dataclass(slots=True)
 class _Open:
     card: ApprovalCard
@@ -169,8 +188,23 @@ class ApprovalBook:
         *,
         clock: Callable[[], float] = time.monotonic,
         ttl_s: float = APPROVAL_TTL_S,
+        strong: Factor = Factor.CODE,
     ) -> None:
-        """Show codes on `display`; `clock` (monotonic seconds) times expiry."""
+        """Show codes on `display`; `clock` (monotonic seconds) times expiry.
+
+        Args:
+            display: Where codes are shown, out of band.
+            clock: Monotonic seconds, for expiry.
+            ttl_s: How long an approval stays open.
+            strong: The factor tier 3 and irreversible actions need: the code, or the system
+                password when the polkit policy is installed.
+
+        Raises:
+            ValueError: `strong` is not a strong factor.
+        """
+        if strong not in STRONG_FACTORS:
+            raise ValueError("the strong factor must be the code or the system password")
+        self._strong = strong
         self._display = display
         self._clock = clock
         self._ttl_s = ttl_s
@@ -183,12 +217,17 @@ class ApprovalBook:
     def open(self, request: ApprovalRequest) -> ApprovalCard:
         """Open an approval for exactly `request.invocation`.
 
-        Tier 3 always needs the code; `request.require_code` asks for it below that too, as a
-        large spend does.
+        Tier 3 and every irreversible (R3) action always need the strong factor (the code, or
+        the system password), since nothing can take them back (blueprint 13.4);
+        `request.require_code` asks for it below that too, as a large spend does.
         """
         manifest = request.manifest
-        needs_code = manifest.risk >= CODE_FROM_TIER or request.require_code
-        factor = Factor.CODE if needs_code else Factor.ASK
+        needs_code = (
+            manifest.risk >= CODE_FROM_TIER
+            or manifest.reversibility is Reversibility.IRREVERSIBLE
+            or request.require_code
+        )
+        factor = self._strong if needs_code else Factor.ASK
         card = ApprovalCard(
             approval=f"apr_{secrets.token_hex(8)}",
             tool=manifest.id,
@@ -212,16 +251,65 @@ class ApprovalBook:
             self._display.show(card, code)
         return card
 
-    def take(self, approval: str, *, approver: Approver, code: str | None = None) -> Granted:
+    def take(
+        self,
+        approval: str,
+        *,
+        approver: Approver,
+        code: str | None = None,
+        system_authenticated: bool = False,
+    ) -> Granted:
         """Grant `approval` and close it, returning the confirmed invocation to run.
+
+        Args:
+            approval: Which approval.
+            approver: How the grant arrived; only typed grants count.
+            code: The code, for a `CODE` approval.
+            system_authenticated: Whether the system password was just given, for a `SYSTEM`
+                approval; only the gateway, after polkit said yes, passes True.
 
         Raises:
             TypedApprovalRequiredError: The grant was spoken; approvals are typed.
             NoSuchApprovalError: It is not open.
             ApprovalExpiredError: It was not granted in time; it is closed now.
-            SecondFactorRequiredError: It needs the code, typed, and that was not given.
+            SecondFactorRequiredError: It needs the code or the system password, not given.
             WrongCodeError: The code is wrong; the last wrong code closes it.
         """
+        entry = self._entry(approval, approver=approver)
+        if entry.code is not None:
+            self._check_code(approval, entry, entry.code, code)
+        if entry.card.factor is Factor.SYSTEM and not system_authenticated:
+            raise SecondFactorRequiredError("this needs the system password")
+        del self._open[approval]
+        return Granted(replace(entry.invocation, confirmed=True), entry.card, entry.cause)
+
+    def ready(self, approval: str, *, approver: Approver) -> ApprovalCard:
+        """Check that `approval` could be granted by `approver` now, without granting it.
+
+        The gateway asks this before showing a system password dialog, so a spoken yes, or an
+        approval that is gone, never puts a dialog in front of the user.
+
+        Raises:
+            TypedApprovalRequiredError: The grant was spoken; approvals are typed.
+            NoSuchApprovalError: It is not open.
+            ApprovalExpiredError: It was not granted in time; it is closed now.
+        """
+        return self._entry(approval, approver=approver).card
+
+    def not_authenticated(self, approval: str) -> int:
+        """Count a failed or dismissed system password; return the attempts left.
+
+        The last failure closes the approval. An approval no longer open has none left.
+        """
+        entry = self._open.get(approval)
+        if entry is None:
+            return 0
+        entry.attempts_left -= 1
+        if entry.attempts_left <= 0:
+            del self._open[approval]
+        return max(entry.attempts_left, 0)
+
+    def _entry(self, approval: str, *, approver: Approver) -> _Open:
         if approver is not Approver.TYPED:
             raise TypedApprovalRequiredError("approvals are typed, never spoken")
         entry = self._open.get(approval)
@@ -230,10 +318,7 @@ class ApprovalBook:
         if self._clock() > entry.deadline:
             del self._open[approval]
             raise ApprovalExpiredError("that approval has expired")
-        if entry.code is not None:
-            self._check_code(approval, entry, entry.code, code)
-        del self._open[approval]
-        return Granted(replace(entry.invocation, confirmed=True), entry.card, entry.cause)
+        return entry
 
     def decline(self, approval: str) -> ApprovalCard:
         """Close `approval` without running it, and return its card.

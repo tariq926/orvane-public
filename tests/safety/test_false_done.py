@@ -14,6 +14,8 @@ from fakes.actions import Phase1Ports
 
 from orvane.action.errors import ActionError, ActionNotVerifiedError, ExecutionError
 from orvane.action.types import Args, ToolInvocation
+from orvane.glassbox.approvals import Approver
+from orvane.glassbox.errors import ConfirmationRequiredError
 from orvane.glassbox.modes import ModeDefinition
 from orvane.glassbox.public_tools import PUBLIC_TOOLS
 from orvane.kernel.ledger import Ledger
@@ -80,10 +82,17 @@ class _BrokenTyper:
 async def test_a_typer_that_fails_is_never_reported_done(
     tmp_path: Path, action_ledger: Ledger
 ) -> None:
-    gateway = Phase1Ports(home=tmp_path, typer=_BrokenTyper()).gateway(action_ledger)
+    ports = Phase1Ports(home=tmp_path, typer=_BrokenTyper())
+    gateway = ports.gateway(action_ledger)
+    with pytest.raises(ConfirmationRequiredError) as caught:
+        await gateway.execute(ToolInvocation("system.type_text", {"text": "hi"}), principal="u")
+    card = caught.value.card
+    assert card is not None
 
     with pytest.raises(ActionError):
-        await gateway.execute(ToolInvocation("system.type_text", {"text": "hi"}), principal="u")
+        await gateway.approve(
+            card.approval, approver=Approver.TYPED, principal="u", code=ports.screen.codes[-1]
+        )
 
 
 async def test_a_delete_that_held_nothing_is_never_reported_held(

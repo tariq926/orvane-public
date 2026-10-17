@@ -1,7 +1,7 @@
 # Uses the project virtual environment when it exists, otherwise tools on PATH (as in CI).
 BIN := $(if $(wildcard .venv/bin/python),.venv/bin/,)
 
-.PHONY: install lint format types test security check exposure safety
+.PHONY: install lint format types test security check exposure safety rust
 
 install:
 	$(BIN)pip install -e ".[dev]" -e apps/tts_piper
@@ -29,6 +29,10 @@ exposure:
 
 safety:
 	$(BIN)pytest tests/safety --no-cov -q
+
+# The Rust audio engine, as its CI job checks it (clippy on every feature needs libasound2-dev).
+rust:
+	cd apps/audio_rust && cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test --no-default-features
 
 check: lint format types test security
 	@echo "All checks passed."

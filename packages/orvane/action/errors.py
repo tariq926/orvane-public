@@ -27,6 +27,22 @@ class ExecutionError(ActionError):
     """The tool ran but failed, or the environment blocked it."""
 
 
+class InvalidArgumentsError(ExecutionError):
+    """The arguments could never run: malformed, or reaching outside what the tool may touch.
+
+    Raised by admission, before policy, spending or any approval card, so a user is never asked
+    to approve what would be refused anyway.
+    """
+
+
+class ProtectedPathError(ExecutionError):
+    """The path is Orvane's own data or settings, or a holding folder: it is never deleted."""
+
+
+class CannotHoldError(ExecutionError):
+    """The path could not be held for undo (a read-only disk, say), so it was not deleted."""
+
+
 class VerificationError(ActionError):
     """The postcondition did not hold after the tool ran."""
 

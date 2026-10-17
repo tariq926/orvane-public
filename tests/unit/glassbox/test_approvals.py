@@ -11,6 +11,7 @@ from orvane.action.registry import load_manifests
 from orvane.action.types import ToolInvocation
 from orvane.glassbox.approvals import (
     APPROVAL_TTL_S,
+    CODE_FROM_TIER,
     MAX_CODE_ATTEMPTS,
     ApprovalBook,
     ApprovalCard,
@@ -114,6 +115,20 @@ def test_a_destructive_action_needs_the_code_shown_on_screen(
     assert granted.invocation.confirmed
 
 
+def test_an_irreversible_action_needs_the_code_whatever_its_tier(
+    book: ApprovalBook, screen: _Screen
+) -> None:
+    typing = ToolInvocation("system.type_text", {"text": "hello"})
+    assert MANIFESTS["system.type_text"].risk < CODE_FROM_TIER
+
+    card = _open(book, typing)
+
+    assert card.factor is Factor.CODE
+    assert len(screen.codes) == 1
+    with pytest.raises(SecondFactorRequiredError):
+        book.take(card.approval, approver=Approver.TYPED)
+
+
 def test_without_the_code_a_destructive_action_is_not_granted(
     book: ApprovalBook, screen: _Screen
 ) -> None:
@@ -211,3 +226,71 @@ def test_the_code_appears_nowhere_but_the_screen(book: ApprovalBook, screen: _Sc
     with pytest.raises(WrongCodeError) as caught:
         book.take(card.approval, approver=Approver.TYPED, code="x")
     assert code not in str(caught.value)
+
+
+# The system password (polkit) as the strong factor
+
+
+@pytest.fixture
+def system_book(screen: _Screen, clock: _Clock) -> ApprovalBook:
+    return ApprovalBook(screen, clock=clock, strong=Factor.SYSTEM)
+
+
+def test_with_the_system_factor_a_destructive_action_shows_no_code(
+    system_book: ApprovalBook, screen: _Screen
+) -> None:
+    card = _open(system_book, DELETE)
+
+    assert card.factor is Factor.SYSTEM
+    assert screen.codes == []
+
+
+def test_the_system_factor_is_granted_only_after_authentication(
+    system_book: ApprovalBook,
+) -> None:
+    card = _open(system_book, DELETE)
+
+    with pytest.raises(SecondFactorRequiredError):
+        system_book.take(card.approval, approver=Approver.TYPED)
+    granted = system_book.take(card.approval, approver=Approver.TYPED, system_authenticated=True)
+
+    assert granted.invocation.confirmed
+
+
+def test_an_impactful_action_still_only_asks_with_the_system_factor(
+    system_book: ApprovalBook,
+) -> None:
+    assert _open(system_book, MOVE).factor is Factor.ASK
+
+
+def test_ready_checks_an_approval_without_granting_it(
+    system_book: ApprovalBook, clock: _Clock
+) -> None:
+    card = _open(system_book, DELETE)
+
+    with pytest.raises(TypedApprovalRequiredError):
+        system_book.ready(card.approval, approver=Approver.VOICE)
+    assert system_book.ready(card.approval, approver=Approver.TYPED) == card
+    clock.now += APPROVAL_TTL_S + 1
+    with pytest.raises(ApprovalExpiredError):
+        system_book.ready(card.approval, approver=Approver.TYPED)
+    with pytest.raises(NoSuchApprovalError):
+        system_book.ready(card.approval, approver=Approver.TYPED)
+
+
+def test_failed_authentications_count_down_and_then_close_the_approval(
+    system_book: ApprovalBook,
+) -> None:
+    card = _open(system_book, DELETE)
+
+    assert [system_book.not_authenticated(card.approval) for _ in range(MAX_CODE_ATTEMPTS)] == [
+        *range(MAX_CODE_ATTEMPTS - 1, -1, -1)
+    ]
+
+    with pytest.raises(NoSuchApprovalError):
+        system_book.ready(card.approval, approver=Approver.TYPED)
+
+
+def test_only_a_code_or_the_system_password_can_be_the_strong_factor(screen: _Screen) -> None:
+    with pytest.raises(ValueError, match="strong factor"):
+        ApprovalBook(screen, strong=Factor.ASK)

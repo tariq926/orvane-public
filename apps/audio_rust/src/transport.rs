@@ -69,7 +69,10 @@ pub fn silero_model_path() -> PathBuf {
     let data = std::env::var_os("ORVANE_DATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            dirs_fallback_home().join(".local").join("share").join("orvane")
+            dirs_fallback_home()
+                .join(".local")
+                .join("share")
+                .join("orvane")
         });
     data.join("models")
         .join("silero-vad-v6")

@@ -1,11 +1,14 @@
 //! Real device I/O via `cpal`, resampled to 16 kHz mono s16le.
+//!
+//! The callbacks only talk to the lock-free queues in `queues`: no locks, no allocation.
 
-use crate::protocol::{FRAME_BYTES, SAMPLE_RATE};
+use super::queues::{
+    self, CaptureReader, CaptureWriter, PlaybackReader, PlaybackWriter, RING_SAMPLES,
+};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, Stream, StreamConfig};
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use cpal::{SampleFormat, Stream, StreamConfig};
 use thiserror::Error;
+use tracing::warn;
 
 #[derive(Debug, Error)]
 pub enum DeviceError {
@@ -19,7 +22,7 @@ pub enum DeviceError {
 
 pub struct Capture {
     _stream: Stream,
-    buffer: Arc<Mutex<VecDeque<u8>>>,
+    queue: CaptureReader,
 }
 
 impl Capture {
@@ -31,42 +34,39 @@ impl Capture {
             .map_err(|e| DeviceError::Cpal(e.to_string()))?;
         let sample_rate = config.sample_rate().0;
         let channels = config.channels() as usize;
-        let buffer = Arc::new(Mutex::new(VecDeque::<u8>::new()));
-        let buf = Arc::clone(&buffer);
+        let (writer, queue) = queues::capture(RING_SAMPLES, sample_rate);
         let stream = match config.sample_format() {
-            SampleFormat::F32 => {
-                build_input::<f32>(&device, &config.into(), sample_rate, channels, buf)?
-            }
-            SampleFormat::I16 => {
-                build_input::<i16>(&device, &config.into(), sample_rate, channels, buf)?
-            }
-            SampleFormat::U16 => {
-                build_input::<u16>(&device, &config.into(), sample_rate, channels, buf)?
-            }
+            SampleFormat::F32 => build_input::<f32>(&device, &config.into(), channels, writer)?,
+            SampleFormat::I16 => build_input::<i16>(&device, &config.into(), channels, writer)?,
+            SampleFormat::U16 => build_input::<u16>(&device, &config.into(), channels, writer)?,
             other => {
-                return Err(DeviceError::Cpal(format!("unsupported input format {other:?}")))
+                return Err(DeviceError::Cpal(format!(
+                    "unsupported input format {other:?}"
+                )))
             }
         };
-        stream.play().map_err(|e| DeviceError::Cpal(e.to_string()))?;
+        stream
+            .play()
+            .map_err(|e| DeviceError::Cpal(e.to_string()))?;
         Ok(Self {
             _stream: stream,
-            buffer,
+            queue,
         })
     }
 
     /// Pop one detection frame when enough PCM is buffered.
-    pub fn next_frame(&self) -> Option<Vec<u8>> {
-        let mut guard = self.buffer.lock().ok()?;
-        if guard.len() < FRAME_BYTES {
-            return None;
+    pub fn next_frame(&mut self) -> Option<Vec<u8>> {
+        let dropped = self.queue.take_overruns();
+        if dropped > 0 {
+            warn!(samples = dropped, "audio.capture_overrun");
         }
-        Some(guard.drain(..FRAME_BYTES).collect())
+        self.queue.next_frame()
     }
 }
 
 pub struct Player {
     _stream: Stream,
-    queue: Arc<Mutex<VecDeque<f32>>>,
+    queue: PlaybackWriter,
 }
 
 impl Player {
@@ -78,56 +78,44 @@ impl Player {
             .map_err(|e| DeviceError::Cpal(e.to_string()))?;
         let sample_rate = config.sample_rate().0;
         let channels = config.channels() as usize;
-        let queue = Arc::new(Mutex::new(VecDeque::<f32>::new()));
-        let q = Arc::clone(&queue);
+        let (queue, reader) = queues::playback(RING_SAMPLES, sample_rate);
         let stream = match config.sample_format() {
-            SampleFormat::F32 => {
-                build_output::<f32>(&device, &config.into(), sample_rate, channels, q)?
-            }
-            SampleFormat::I16 => {
-                build_output::<i16>(&device, &config.into(), sample_rate, channels, q)?
-            }
+            SampleFormat::F32 => build_output::<f32>(&device, &config.into(), channels, reader)?,
+            SampleFormat::I16 => build_output::<i16>(&device, &config.into(), channels, reader)?,
             other => {
-                return Err(DeviceError::Cpal(format!("unsupported output format {other:?}")))
+                return Err(DeviceError::Cpal(format!(
+                    "unsupported output format {other:?}"
+                )))
             }
         };
-        stream.play().map_err(|e| DeviceError::Cpal(e.to_string()))?;
+        stream
+            .play()
+            .map_err(|e| DeviceError::Cpal(e.to_string()))?;
         Ok(Self {
             _stream: stream,
             queue,
         })
     }
 
-    pub fn play_s16le_16k(&self, pcm: &[u8]) {
-        let samples: Vec<f32> = pcm
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
-            .collect();
-        if let Ok(mut q) = self.queue.lock() {
-            q.extend(samples);
-        }
+    pub fn play_s16le_16k(&mut self, pcm: &[u8]) {
+        self.queue.play_s16le(pcm);
     }
 
-    pub fn cancel(&self) {
-        if let Ok(mut q) = self.queue.lock() {
-            q.clear();
-        }
+    pub fn cancel(&mut self) {
+        self.queue.cancel();
     }
 
-    pub fn playing(&self) -> bool {
-        self.queue
-            .lock()
-            .map(|q| !q.is_empty())
-            .unwrap_or(false)
+    pub fn playing(&mut self) -> bool {
+        self.queue.playing()
     }
 }
 
+/// The input callback: downmix, resample and queue, without locking or allocating.
 fn build_input<T>(
     device: &cpal::Device,
     config: &StreamConfig,
-    sample_rate: u32,
     channels: usize,
-    buffer: Arc<Mutex<VecDeque<u8>>>,
+    mut writer: CaptureWriter,
 ) -> Result<Stream, DeviceError>
 where
     T: cpal::SizedSample + Send + 'static,
@@ -138,20 +126,12 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _| {
-                let mono: Vec<f32> = data
-                    .chunks(channels)
-                    .map(|frame| {
-                        let sum: f32 = frame.iter().map(|s| f32::from_sample(*s)).sum();
-                        sum / channels as f32
-                    })
-                    .collect();
-                let resampled = resample_to_16k(&mono, sample_rate);
-                if let Ok(mut buf) = buffer.lock() {
-                    for s in resampled {
-                        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-                        buf.extend(v.to_le_bytes());
-                    }
-                }
+                let frames = data.len() / channels;
+                writer.write(frames, |i| {
+                    let frame = &data[i * channels..(i + 1) * channels];
+                    let sum: f32 = frame.iter().map(|s| s.to_sample::<f32>()).sum();
+                    sum / channels as f32
+                });
             },
             err_fn,
             None,
@@ -160,39 +140,26 @@ where
     Ok(stream)
 }
 
+/// The output callback: one queued sample per frame on every channel, without locking.
 fn build_output<T>(
     device: &cpal::Device,
     config: &StreamConfig,
-    sample_rate: u32,
     channels: usize,
-    queue: Arc<Mutex<VecDeque<f32>>>,
+    mut reader: PlaybackReader,
 ) -> Result<Stream, DeviceError>
 where
     T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
 {
     let err_fn = |e| tracing::error!("output stream error: {e}");
-    let ratio = sample_rate as f64 / f64::from(SAMPLE_RATE);
-    let phase = Arc::new(Mutex::new(0.0_f64));
     let stream = device
         .build_output_stream(
             config,
             move |data: &mut [T], _| {
-                let mut q = queue.lock().unwrap();
-                let mut phase_guard = phase.lock().unwrap();
+                reader.service_flush();
                 for frame in data.chunks_mut(channels) {
-                    let sample = if ratio <= 1.0 {
-                        q.pop_front().unwrap_or(0.0)
-                    } else {
-                        *phase_guard += 1.0;
-                        if *phase_guard >= ratio {
-                            *phase_guard -= ratio;
-                            q.pop_front().unwrap_or(0.0)
-                        } else {
-                            *q.front().unwrap_or(&0.0)
-                        }
-                    };
+                    let sample = T::from_sample(reader.next_sample());
                     for ch in frame.iter_mut() {
-                        *ch = T::from_sample(sample);
+                        *ch = sample;
                     }
                 }
             },
@@ -203,20 +170,44 @@ where
     Ok(stream)
 }
 
-fn resample_to_16k(input: &[f32], from_rate: u32) -> Vec<f32> {
-    if from_rate == SAMPLE_RATE || input.is_empty() {
-        return input.to_vec();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::FRAME_BYTES;
+    use std::time::{Duration, Instant};
+
+    /// Opens the real default devices: `cargo test --features hardware real_devices -- --ignored`.
+    /// It plays only near-silent samples and keeps nothing it hears.
+    #[test]
+    #[ignore = "needs a microphone and speakers"]
+    fn real_devices_capture_frames_and_drain_playback() {
+        let mut capture = Capture::open().expect("default input device");
+        let mut player = Player::open().expect("default output device");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut frames = 0;
+        while frames < 20 && Instant::now() < deadline {
+            match capture.next_frame() {
+                Some(frame) => {
+                    assert_eq!(frame.len(), FRAME_BYTES);
+                    frames += 1;
+                }
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert_eq!(frames, 20, "the microphone delivered too few frames");
+
+        let quiet: Vec<u8> = (0..8_000).flat_map(|i| [(i % 2) as u8, 0]).collect();
+        player.play_s16le_16k(&quiet);
+        assert!(player.playing());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while player.playing() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!player.playing(), "half a second of audio did not drain");
+
+        player.play_s16le_16k(&quiet);
+        player.cancel();
+        assert!(!player.playing());
     }
-    let ratio = f64::from(SAMPLE_RATE) / f64::from(from_rate);
-    let out_len = ((input.len() as f64) * ratio) as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let src = i as f64 / ratio;
-        let idx = src.floor() as usize;
-        let frac = (src - idx as f64) as f32;
-        let a = input[idx.min(input.len() - 1)];
-        let b = input[(idx + 1).min(input.len() - 1)];
-        out.push(a + (b - a) * frac);
-    }
-    out
 }

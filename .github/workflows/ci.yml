@@ -33,3 +33,18 @@ jobs:
         run: pytest tests/safety --no-cov -q
       - run: bandit -c pyproject.toml -r packages apps -q
       - run: pip-audit --skip-editable
+
+  rust-audio:
+    # The Rust audio engine (apps/audio_rust): formatting, lints on every feature, and tests.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/audio_rust
+    steps:
+      - uses: actions/checkout@v4
+      # cpal (the `hardware` feature) links ALSA.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --no-default-features

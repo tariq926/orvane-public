@@ -25,6 +25,7 @@ from orvane_daemon.api import DaemonApi
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import DaemonServices, ServiceDeps, build_services
 from orvane_daemon.doctor import run_audit
+from orvane_daemon.polkit import PolkitAuthenticator, own_identity, polkit_installed
 from orvane_daemon.speech import open_speech_engines, serve_voice
 from orvane_daemon.stack import default_data_dir, home_trash_dir, new_session_id, open_ledger
 
@@ -46,6 +47,25 @@ class DaemonPaths:
     trash: Path
 
 
+def system_password() -> PolkitAuthenticator | None:
+    """The polkit dialog as the strong approval factor, if its policy is installed (ADR 0025).
+
+    Without it, or if this process cannot be identified to polkit, tier 3 and irreversible
+    approvals keep the code shown on this terminal.
+    """
+    pkcheck = polkit_installed()
+    if pkcheck is None:
+        _log.info("approval.second_factor", factor="code")
+        return None
+    try:
+        identity = own_identity()
+    except (OSError, ValueError):
+        _log.warning("approval.second_factor_unidentified", factor="code")
+        return None
+    _log.info("approval.second_factor", factor="system")
+    return PolkitAuthenticator(pkcheck, identity)
+
+
 async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -> None:
     """Build services, start voice when its models are installed, and serve the API."""
     ledger = open_ledger(data_dir=paths.data_dir, master_keys=master_keys)
@@ -60,6 +80,7 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         session=session,
         data_dir=paths.data_dir,
         trash=paths.trash,
+        system_auth=await asyncio.to_thread(system_password),
     )
     services, http = build_services(deps)
     cancelled = await services.gateway.cancel_held()

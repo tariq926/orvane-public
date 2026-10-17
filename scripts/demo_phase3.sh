@@ -6,7 +6,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORK="$(mktemp -d)"
+# The Outbox holds a deleted file by renaming it into the data folder, which only works on the
+# same filesystem as home (ADR 0020), so the demo's folder lives under home, not in /tmp.
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
+mkdir -p "$CACHE"
+WORK="$(mktemp -d "$CACHE/orvane-demo.XXXXXX")"
 DEMO_FILE="$HOME/orvane-phase3-demo.txt"
 export ORVANE_CONFIG="$WORK/config"
 export ORVANE_DATA="$WORK/data"

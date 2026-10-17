@@ -7,9 +7,10 @@ import getpass
 import json
 import os
 import sys
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Final, NoReturn, TextIO
 
 import httpx
 import keyring
@@ -30,6 +31,12 @@ from orvane_daemon.auth import load_or_create_client_token
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8741
 DEFAULT_HTTP_TIMEOUT: Final = 30.0
+SYSTEM_PASSWORD_TIMEOUT: Final = 150.0
+"""Longer than an approval stays open (120 s), so the dialog is never cut short by the CLI."""
+_FACTOR_NEEDS: Final = {
+    "code": "needs the code on the Orvane screen",
+    "system": "needs your system password",
+}
 DEFAULT_CHAT_TIMEOUT: Final = 180.0
 
 
@@ -277,15 +284,39 @@ def cmd_approvals(_: argparse.Namespace) -> None:
 
 
 def cmd_approve(args: argparse.Namespace) -> None:
-    """Grant an approval; for a tier 3 action, give the code shown on the Orvane screen."""
+    """Grant an approval; for a tier 3 action, the code on the Orvane screen or your password."""
     card = _chosen_card(args.approval)
     code = args.code
     if card.get("factor") == "code" and code is None:
-        code = getpass.getpass("Code shown on the Orvane screen: ").strip()
+        code = _read_code(sys.stdin, getpass.getpass)
     payload: dict[str, object] = {"approval": card["approval"]}
     if code is not None:
         payload["code"] = code
-    _report(_post("/v1/approve", payload))
+    timeout = DEFAULT_HTTP_TIMEOUT
+    if card.get("factor") == "system":
+        print("Enter your system password in the dialog that opens.", file=sys.stderr)
+        timeout = SYSTEM_PASSWORD_TIMEOUT
+    _report(_post("/v1/approve", payload, timeout=timeout))
+
+
+def _read_code(stdin: TextIO, prompt: Callable[[str], str]) -> str:
+    """Ask for the code shown on the Orvane screen; exit cleanly if it cannot be typed.
+
+    The code must be typed by a person, so without a terminal there is no one to type it and
+    nothing is read from piped input.
+    """
+    if not stdin.isatty():
+        print(
+            "Approving this needs the code shown on the Orvane screen, typed in a terminal. "
+            "Run `orvane approve` in a terminal, or pass --code.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    try:
+        return prompt("Code shown on the Orvane screen: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nNo code was given; nothing was approved.", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 def cmd_decline(args: argparse.Namespace) -> None:
@@ -312,7 +343,7 @@ def _chosen_card(approval: str | None) -> dict[str, object]:
 
 
 def _card_text(card: dict[str, object]) -> str:
-    how = "needs the code on the Orvane screen" if card.get("factor") == "code" else "needs a yes"
+    how = _FACTOR_NEEDS.get(str(card.get("factor")), "needs a yes")
     return f"{card.get('approval')}  {card.get('summary')}. {card.get('consequence')} ({how})"
 
 
@@ -340,7 +371,11 @@ _REFUSALS: Final = {
     "ApprovalExpiredError": "That approval expired; ask for the action again.",
     "SafeModeError": "Safe mode is on. Type orvane resume to continue.",
     "StoppedError": "A stop came first, so it did not run.",
+    "SystemAuthenticationFailedError": "Your password was not confirmed, so nothing was done.",
     "PolicyDeniedError": "The current mode does not allow it.",
+    "InvalidArgumentsError": "That can never run: it is malformed or leaves your home folder.",
+    "ProtectedPathError": "That is protected: Orvane's own data, settings and holding folders.",
+    "CannotHoldError": "Not deleted: it could not be held for undo there (a read-only disk?).",
 }
 
 
