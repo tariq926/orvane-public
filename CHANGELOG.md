@@ -16,6 +16,11 @@
     dialog instead of a terminal code. The policy allows only an active local session and keeps
     nothing; three failed passwords close the approval. Without the policy, the code stays.
     ADR 0025.
+  - **Retry once on another method** (first Reliability Ladder slice, ADR 0026): volume falls
+    back from `pactl` to `wpctl` and app launching from `gtk-launch` to `gio launch`. A method
+    that could not act is retried at once. One that acted but could not be confirmed is rolled
+    back, and retried only when the rollback is confirmed, so an app is never opened twice.
+    Each attempt is in the Ledger; a second method's run records `method`.
   - `orvane approve` without a terminal says a terminal is needed and exits 1, instead of a
     traceback.
   - The Rust audio engine drops terminal key auto-repeat (0.7 s), as the Python one does.

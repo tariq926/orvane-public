@@ -14,6 +14,7 @@ from pathlib import Path
 
 from orvane.action.adapters import LocalHoldingArea
 from orvane.action.builtins import BuiltinTools
+from orvane.action.ladder import Fallbacks, ToolMethod
 from orvane.action.manifest import ToolManifest
 from orvane.action.ports import LaunchReceipt
 from orvane.action.postconditions import PendingCheck
@@ -87,12 +88,17 @@ class FakeVolume:
     level: int = 50
     muted: bool = False
     skip_effect: bool = False
+    broken: bool = False
+    """Every call fails, as when the mixer's command is missing."""
+    calls: int = 0
     _last_audible: int = 50
 
     def get_percent(self) -> int:
+        self._use()
         return 0 if self.muted else self.level
 
     def set_percent(self, level: int) -> None:
+        self._use()
         if self.skip_effect:
             return
         self.muted = False
@@ -101,9 +107,11 @@ class FakeVolume:
         self.level = level
 
     def is_muted(self) -> bool:
+        self._use()
         return self.muted
 
     def set_muted(self, muted: bool) -> None:
+        self._use()
         if self.skip_effect:
             return
         if muted:
@@ -114,6 +122,11 @@ class FakeVolume:
             return
         self.muted = False
         self.level = self._last_audible
+
+    def _use(self) -> None:
+        self.calls += 1
+        if self.broken:
+            raise OSError("the mixer command is not installed")
 
 
 @dataclass
@@ -134,10 +147,14 @@ class FakeApps:
 
     processes: FakeProcesses
     skip_effect: bool = False
+    broken: bool = False
+    """Every launch fails, as when the launcher command is missing."""
     programs: frozenset[str] = frozenset({"firefox-esr"})
     launched: list[str] = field(default_factory=list)
 
     def launch(self, app_id: str) -> LaunchReceipt:
+        if self.broken:
+            raise OSError("the launcher is not installed")
         self.launched.append(app_id)
         if not self.skip_effect:
             self.processes.running_programs |= self.programs
@@ -290,6 +307,8 @@ class Phase1Ports:
     typer: TextTyper = field(default_factory=SilentTyper)
     timer: HandFiredTimer = field(default_factory=HandFiredTimer)
     screen: FakeScreen = field(default_factory=FakeScreen)
+    fallbacks: Fallbacks = field(default_factory=Fallbacks)
+    """Second methods for volume and apps (U4 ladder); none by default."""
     apps: FakeApps = field(init=False)
     notes: FakeNotes = field(init=False)
     holding: FakeHolding = field(init=False)
@@ -318,7 +337,11 @@ class Phase1Ports:
             holding=self.holding,
         )
         registry = build_registry(
-            builtins, typer=self.typer, processes=self.processes, sleep=no_wait
+            builtins,
+            typer=self.typer,
+            processes=self.processes,
+            sleep=no_wait,
+            fallbacks=self.fallbacks,
         )
         if retier is None:
             return registry
@@ -328,6 +351,7 @@ class Phase1Ports:
             {m.id: registry.handler(m.id) for m in manifests},
             {m.id: registry.postcondition(m.id) for m in manifests},
             {m.id: registry.admission(m.id) for m in manifests},
+            {m.id: _alternates(registry, m.id) for m in manifests},
         )
 
     def gateway(  # noqa: PLR0913 - a test builder; every option but the Ledger has a default
@@ -373,6 +397,10 @@ class Phase1Ports:
             sleep=self.timer,
             public_tools=public,
         )
+
+
+def _alternates(registry: ToolRegistry, tool: str) -> tuple[ToolMethod, ...]:
+    return tuple(way for way in registry.methods(tool) if way is not None)
 
 
 def retier(tool: str, risk: RiskTier) -> Callable[[ToolManifest], ToolManifest]:

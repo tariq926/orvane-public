@@ -65,6 +65,8 @@ class ActionExecutedMeta(BaseModel):
     spent_minor: Annotated[int, Field(ge=0)] = 0
     """What it spent, in minor units of `currency` (Spending Guardrails, ADR 0023)."""
     currency: CurrencyCode | None = None
+    method: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,31}$")] | None = None
+    """The second method it ran on (U4 ladder); absent for the tool's first method."""
 
 
 class InvocationRecord(BaseModel):

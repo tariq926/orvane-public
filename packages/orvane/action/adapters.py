@@ -111,6 +111,106 @@ class PulseVolumeControl:
         self.set_percent(self._last_audible)
 
 
+_WPCTL_VOLUME: Final = re.compile(r"^Volume:\s+(\d+(?:\.\d+)?)(\s+\[MUTED\])?\s*$")
+_WPCTL_SINK: Final = "@DEFAULT_AUDIO_SINK@"
+COMMAND_TIMEOUT_S: Final = 5.0
+
+
+def parse_wpctl_volume(output: str) -> tuple[int, bool]:
+    """Read `wpctl get-volume` output (`Volume: 0.45`, maybe `[MUTED]`) as percent and mute.
+
+    Raises:
+        OSError: The output is not in that form, so the volume is unknown.
+    """
+    match = _WPCTL_VOLUME.match(output.strip())
+    if match is None:
+        raise OSError("wpctl reported no volume")
+    return min(100, round(float(match.group(1)) * 100)), match.group(2) is not None
+
+
+def _command_output(argv: list[str]) -> str:
+    return subprocess.check_output(  # nosec B603 - fixed argv, no shell
+        argv, text=True, stderr=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT_S
+    )
+
+
+def _run_command(argv: list[str]) -> None:
+    subprocess.run(  # nosec B603 - fixed argv, no shell
+        argv,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=COMMAND_TIMEOUT_S,
+    )
+
+
+@dataclass(slots=True)
+class WirePlumberVolumeControl:
+    """Reads and sets volume through `wpctl` (WirePlumber), the ladder's second volume method.
+
+    Levels are set as exact fractions (`0.40`), never relative steps, so a retry can never
+    apply a change twice.
+    """
+
+    output: Callable[[list[str]], str] = _command_output
+    run: Callable[[list[str]], None] = _run_command
+    _last_audible: int = 50
+
+    def get_percent(self) -> int:
+        """Return the default sink volume as a whole percent; 0 while muted."""
+        level, muted = self._read()
+        return 0 if muted else level
+
+    def set_percent(self, level: int) -> None:
+        """Set the default sink volume to `level` percent."""
+        if level > 0:
+            self._last_audible = level
+        self.run(["wpctl", "set-volume", _WPCTL_SINK, f"{level / 100:.2f}"])
+
+    def is_muted(self) -> bool:
+        """Return whether the default sink is muted."""
+        return self._read()[1]
+
+    def set_muted(self, muted: bool) -> None:
+        """Mute, or unmute and restore the last audible level, as `PulseVolumeControl` does."""
+        if muted:
+            level, _ = self._read()
+            if level > 0:
+                self._last_audible = level
+            self.run(["wpctl", "set-mute", _WPCTL_SINK, "1"])
+            return
+        self.run(["wpctl", "set-mute", _WPCTL_SINK, "0"])
+        self.set_percent(self._last_audible)
+
+    def _read(self) -> tuple[int, bool]:
+        return parse_wpctl_volume(self.output(["wpctl", "get-volume", _WPCTL_SINK]))
+
+
+@dataclass(frozen=True, slots=True)
+class GioAppLauncher:
+    """Launches apps from their desktop file through `gio launch`, the second app method."""
+
+    applications: Path
+    run: Callable[[list[str]], None] = _run_command
+
+    def launch(self, app_id: str) -> LaunchReceipt:
+        """Start the application identified by `app_id` and name the program it runs.
+
+        Raises:
+            FileNotFoundError: No matching desktop entry exists.
+            OSError: `gio` failed or is missing.
+        """
+        desktop = resolve_desktop_entry(app_id, primary=self.applications)
+        if desktop is None:
+            raise FileNotFoundError("no desktop entry for that app")
+        try:
+            self.run(["gio", "launch", str(desktop)])
+        except subprocess.SubprocessError as err:
+            raise OSError("gio could not launch it") from err
+        return LaunchReceipt(desktop_entry=desktop.stem, programs=exec_programs(desktop))
+
+
 @dataclass(frozen=True, slots=True)
 class DesktopAppLauncher:
     """Launches apps by freedesktop desktop-entry id via `gtk-launch` or `xdg-open`."""

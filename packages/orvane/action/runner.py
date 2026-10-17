@@ -35,8 +35,15 @@ class ActionRunner:
         *,
         principal: str,
         token_gate: TokenGate | None = None,
+        method: int = 0,
     ) -> RunReport:
-        """Preflight, act and verify `invocation`.
+        """Preflight, act and verify `invocation`, on the tool's `method`-th way of doing it.
+
+        Args:
+            invocation: What to run.
+            principal: Who asked.
+            token_gate: Consumes the capability token for exactly this invocation.
+            method: Which of `ToolRegistry.methods` to run it on: 0 for the tool's first.
 
         Returns:
             `Verified` when the postcondition held, `Unverified` when the tool ran but its
@@ -50,9 +57,11 @@ class ActionRunner:
         if token_gate is not None:
             token_gate.consume(invocation, principal=principal)
         manifest = self.registry.manifest(invocation.tool)
-        handler = self.registry.handler(invocation.tool)
+        way = self.registry.methods(invocation.tool)[method]
+        handler = self.registry.handler(invocation.tool) if way is None else way.handler
+        check = self.registry.postcondition(invocation.tool) if way is None else way.postcondition
         try:
-            pending = await self.registry.postcondition(invocation.tool).prepare(invocation.args)
+            pending = await check.prepare(invocation.args)
         except OSError as err:
             raise ExecutionError("the preflight check failed") from err
         try:
@@ -66,6 +75,7 @@ class ActionRunner:
             result=cast(JsonValue, effect.result),
             undo=effect.undo,
             commit=effect.commit,
+            method=None if way is None else way.name,
         )
         try:
             await pending.confirm(effect.result)

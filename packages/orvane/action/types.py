@@ -51,6 +51,8 @@ class ToolOutcome:
     """The invocation that reverses it, if any; for a delayable action, its cancel."""
     commit: ToolInvocation | None = None
     """For a delayable action, the invocation that finishes it after its countdown."""
+    method: str | None = None
+    """The second method it ran on (U4 ladder), or None for the tool's first method."""
 
 
 class RunRole(StrEnum):

@@ -70,6 +70,7 @@ def action_executed_draft(
         commits=role is RunRole.COMMIT,
         spent_minor=spent,
         currency=outcome.manifest.spend.currency if spent else None,
+        method=outcome.method,
     )
     commit = outcome.commit
     payload = ActionExecutedPayload(

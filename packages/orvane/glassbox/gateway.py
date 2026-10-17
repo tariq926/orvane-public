@@ -22,10 +22,12 @@ from pydantic import JsonValue
 from orvane.action.errors import (
     ActionError,
     ActionNotVerifiedError,
+    ExecutionError,
     NothingToUndoError,
     NotUndoableError,
     UndoError,
 )
+from orvane.action.ladder import MAX_ATTEMPTS
 from orvane.action.ledger import action_executed_draft, action_unverified_draft
 from orvane.action.previews import preview
 from orvane.action.registry import ToolRegistry
@@ -417,25 +419,73 @@ class ActionGateway:
         Either becomes the run's `caused_by`. An undo that cannot be confirmed is not undone in
         turn: rolling back a rollback has no end, so it is reported as `NOT_POSSIBLE` and left to
         the user.
+
+        A tool with a second method (U4) is retried on it once: at once when the first could
+        not act, and after a confirmed rollback when its effect could not be confirmed. Every
+        run is recorded, so the Ledger shows each attempt and its rollback.
         """
         role = RunRole.ACTION if reverses is None else RunRole.UNDO
         caused_by = cause if reverses is None else reverses.action
-        report, record = await self._run_and_record(
-            invocation, principal=principal, role=role, caused_by=caused_by
-        )
-        if isinstance(report, Verified):
-            if role is RunRole.ACTION and _is_delayable(report.outcome):
-                self._start_countdown(record.event.id)
-            return report.outcome
-        rollback = (
-            Rollback.NOT_POSSIBLE
-            if role is RunRole.UNDO
-            else await self._roll_back(report.outcome, record.event.id, principal=principal)
-        )
-        await self._record_unverified(
-            report, rollback=rollback, compensating=role is RunRole.UNDO, about=record.event.id
-        )
-        raise ActionNotVerifiedError(report.outcome.manifest.id, rollback)
+        ways = min(len(self.registry.methods(invocation.tool)), MAX_ATTEMPTS)
+        method = 0
+        while True:
+            report, record, method = await self._attempt(
+                invocation,
+                principal=principal,
+                role=role,
+                caused_by=caused_by,
+                method=method,
+                ways=ways,
+            )
+            if isinstance(report, Verified):
+                if role is RunRole.ACTION and _is_delayable(report.outcome):
+                    self._start_countdown(record.event.id)
+                return report.outcome
+            rollback = (
+                Rollback.NOT_POSSIBLE
+                if role is RunRole.UNDO
+                else await self._roll_back(report.outcome, record.event.id, principal=principal)
+            )
+            await self._record_unverified(
+                report, rollback=rollback, compensating=role is RunRole.UNDO, about=record.event.id
+            )
+            retry = role is RunRole.ACTION and rollback is Rollback.ROLLED_BACK
+            if not retry or method + 1 >= ways:
+                raise ActionNotVerifiedError(report.outcome.manifest.id, rollback)
+            method += 1
+            _log.info("action.retry_other_method", tool=invocation.tool, after="unverified")
+
+    async def _attempt(  # noqa: PLR0913 - one run's identity: what, who, why, and which way
+        self,
+        invocation: ToolInvocation,
+        *,
+        principal: str,
+        role: RunRole,
+        caused_by: EventId | None,
+        method: int,
+        ways: int,
+    ) -> tuple[RunReport, LedgerRecord, int]:
+        """Run on `method`; if it could not act at all, once more on the next of `ways` methods.
+
+        A method that raised did nothing (handlers fail before their effect), so the next one is
+        tried without a rollback. Returns the report, its record and the method that ran.
+
+        Raises:
+            ExecutionError: The last method tried could not act either.
+        """
+        try:
+            report, record = await self._run_and_record(
+                invocation, principal=principal, role=role, caused_by=caused_by, method=method
+            )
+        except ExecutionError:
+            if method + 1 >= ways:
+                raise
+            _log.info("action.retry_other_method", tool=invocation.tool, after="failed")
+            method += 1
+            report, record = await self._run_and_record(
+                invocation, principal=principal, role=role, caused_by=caused_by, method=method
+            )
+        return report, record, method
 
     async def _run_and_record(
         self,
@@ -444,11 +494,14 @@ class ActionGateway:
         principal: str,
         role: RunRole,
         caused_by: EventId | None,
+        method: int = 0,
     ) -> tuple[RunReport, LedgerRecord]:
         """Mint a token, run and verify, and record the run: it happened, confirmed or not."""
         token = self.tokens.mint(invocation, principal=principal)
         gate = BoundTokenGate(self.tokens, token.token_id)
-        report = await self.runner.run(invocation, principal=principal, token_gate=gate)
+        report = await self.runner.run(
+            invocation, principal=principal, token_gate=gate, method=method
+        )
         draft = action_executed_draft(
             session=self.session, outcome=report.outcome, role=role, caused_by=caused_by
         )

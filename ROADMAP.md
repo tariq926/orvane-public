@@ -32,7 +32,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Phase 2b: Rust audio engine (capture, Silero VAD, endpoint, software AEC, voice socket, portal/terminal shortcuts); Python `orvane-audio` remains full dogfood (STT/TTS/dictate typing)
 
 ## Phase 3: Glass (v0.3)
-- [x] Verified execution (U5): preflight, verify, rollback, `action.unverified`; retry on another rung waits for U4
+- [x] Verified execution (U5): preflight, verify, rollback, `action.unverified`; retry once on a second method (first U4 ladder slice: `pactl`/`wpctl`, `gtk-launch`/`gio`, 3.9)
 - [x] Undo manager (U19): Ledger-projected undo stack across sessions, undo by id, notes to Trash
 - [x] Outbox [89] (U19): R2 actions held with a countdown, undo cancels, start-up cancels; first R2 tool `files.delete`
 - [x] R3 "cannot be undone" path: previews say so, undo refuses, and every R3 action needs the code whatever its tier or mode (3.9)

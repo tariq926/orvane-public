@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,15 +12,18 @@ import keyring
 from orvane.action.adapters import (
     DesktopAppLauncher,
     FreedesktopTrash,
+    GioAppLauncher,
     LocalFileStore,
     LocalFolderStore,
     LocalHoldingArea,
     LocalNotesStore,
     ProcProcessProbe,
     PulseVolumeControl,
+    WirePlumberVolumeControl,
 )
 from orvane.action.builtins import BuiltinTools
 from orvane.action.desktop_apps import load_desktop_apps
+from orvane.action.ladder import Fallbacks
 from orvane.action.registry import ToolRegistry, build_registry
 from orvane.action.runner import ActionRunner
 from orvane.cognition.client import ModelClient
@@ -94,6 +98,14 @@ class DaemonServices:
     """The last self-audit's result: the health badge."""
 
 
+def _fallbacks(applications: Path) -> Fallbacks:
+    """The installed second methods (U4 ladder): `wpctl` for volume, `gio launch` for apps."""
+    return Fallbacks(
+        volume=("wpctl", WirePlumberVolumeControl()) if shutil.which("wpctl") else None,
+        apps=("gio", GioAppLauncher(applications)) if shutil.which("gio") else None,
+    )
+
+
 def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient | None]:
     """Construct tool, policy, reflex and optional model services."""
     modes = ModesConfig.load(deps.config_dir / "modes.yaml")
@@ -104,7 +116,9 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
     notes = LocalNotesStore(deps.home / "Notes" / "orvane", trash=FreedesktopTrash(deps.trash))
     holding = LocalHoldingArea(deps.data_dir / "outbox", protected=(deps.data_dir, deps.config_dir))
     builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home, holding)
-    registry = build_registry(builtins, processes=ProcProcessProbe())
+    registry = build_registry(
+        builtins, processes=ProcProcessProbe(), fallbacks=_fallbacks(deps.applications)
+    )
     runner = ActionRunner(registry)
     mode_name = "default"
     gateway = ActionGateway(
