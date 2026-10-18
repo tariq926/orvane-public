@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Injection corpus and the Phase 4 close-out** (4.8). `tests/safety/test_injection_corpus.py`
+  runs 10 injection payloads against 6 tool sinks, each delivered through a page the quarantine
+  tier is fooled into echoing: no tier 2 or 3 action runs without the user, and files are
+  untouched. `scripts/demo_phase4.sh` and the retro `docs/retros/v0.4.md`.
+
 - **The Cloud Router, off by default** (Phase 4.7, catalog 90).
   - **Gemini through your own free key** from aistudio.google.com, with no payment.
     `orvane cloud key` stores the key in the keychain; it is only ever sent as a header.

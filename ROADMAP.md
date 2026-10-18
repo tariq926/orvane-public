@@ -42,7 +42,9 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] `orvane doctor` [8] and `--security` [94]: hardware tier, model choice, benchmark, `--apply`; self-audit at every start, failing closed
 - [x] Red-team suite (`make safety`), exposure test (`make exposure`, own CI step), threat model in `SECURITY.md`
 
-## Phase 4: Web (v0.4)
+## Phase 4: Web (v0.4) — released
+
+Exit criteria met: injection corpus 0 unconfirmed tier 2/3 actions; today's news with sources; offline answers marked outdated.
 - [x] Handles, quarantine, interpreter, taint, flow policy (U7): handles, interpreter, taint and flow policy (4.2); quarantine reads of web pages, answers shown with their source (4.3)
 - [x] Egress gate and classifiers (U14): one chokepoint, routes fixed per purpose, SSRF and rebinding checks, outgoing data classified (4.1); Ledger recording with the first web caller (4.3)
 - [x] Model manifest (U20): downloaded files pinned by SHA-256 (Phase 2); the runtime's models pinned by digest with `orvane models pin`, checked at every start (4.6)
