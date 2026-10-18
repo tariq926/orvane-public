@@ -29,7 +29,7 @@ from orvane.voice.speech_to_text import (
     WHISPER_TURBO_MODEL_ID,
     OfflineSpeechToText,
 )
-from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess
+from orvane.voice.text_to_speech import KOKORO_VOICE_MODEL_ID, PIPER_VOICE_MODEL_ID, SpeechWorker
 from orvane.voice.transport import SOCKET_NAME, VOICE_DIRECTORY_NAME
 from orvane_daemon.speech import (
     SpeechLoaders,
@@ -240,10 +240,12 @@ async def test_a_worker_that_will_not_start_is_still_closed(tmp_path: Path) -> N
     assert synthesizer.closed
 
 
-def test_the_default_synthesizer_is_the_piper_worker(tmp_path: Path) -> None:
-    voice = verified_stand_in(tmp_path, _MODELS[PIPER_VOICE_MODEL_ID], PIPER_VOICE_MODEL_ID)
+@pytest.mark.parametrize("voice_id", [KOKORO_VOICE_MODEL_ID, PIPER_VOICE_MODEL_ID])
+def test_the_default_synthesizer_is_a_worker_process(tmp_path: Path, voice_id: str) -> None:
+    files = {**_MODELS, **_KOKORO}[voice_id]
+    voice = verified_stand_in(tmp_path, dict(files), voice_id)
 
-    assert isinstance(SpeechLoaders().synthesizer(voice), PiperProcess)
+    assert isinstance(SpeechLoaders().synthesizer(voice), SpeechWorker)
 
 
 async def test_a_cancelled_start_still_closes_the_worker(tmp_path: Path) -> None:
@@ -381,4 +383,54 @@ async def test_a_tampered_turbo_switches_voice_off_instead_of_falling_back(
             assert engines is None
 
     assert loaders.loaded == []
+    assert "ModelIntegrityError" in caplog.text
+
+
+_KOKORO = {
+    KOKORO_VOICE_MODEL_ID: {
+        "model.onnx": ONNX_BYTES,
+        "voices.bin": b"\x00\x00\x80\x3f" * 8,
+        "tokens.txt": TEXT_BYTES,
+        "lexicon-us-en.txt": TEXT_BYTES,
+        "espeak-ng-data/phontab": b"\x80\x00\x00\x00" * 4,
+    },
+}
+_WITH_KOKORO = {**_MODELS, **_KOKORO}
+
+
+async def test_the_kokoro_voice_is_preferred_when_it_is_downloaded(tmp_path: Path) -> None:
+    config_dir, data_dir = _install(tmp_path, model_ids=tuple(_WITH_KOKORO), catalog=_WITH_KOKORO)
+    loaders = _Loaders(_Synthesizer())
+
+    async with open_speech_engines(config_dir, data_dir, loaders=loaders.as_loaders()) as engines:
+        assert engines is not None
+
+    assert loaders.loaded == [MOONSHINE_MODEL_ID, KOKORO_VOICE_MODEL_ID]
+
+
+async def test_the_piper_voice_is_used_while_kokoro_is_not_downloaded(tmp_path: Path) -> None:
+    config_dir, data_dir = _install(tmp_path, model_ids=tuple(_MODELS), catalog=_WITH_KOKORO)
+    loaders = _Loaders(_Synthesizer())
+
+    async with open_speech_engines(config_dir, data_dir, loaders=loaders.as_loaders()) as engines:
+        assert engines is not None
+
+    assert loaders.loaded == [MOONSHINE_MODEL_ID, PIPER_VOICE_MODEL_ID]
+
+
+async def test_a_tampered_kokoro_switches_voice_off_instead_of_falling_back(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config_dir, data_dir = _install(tmp_path, model_ids=tuple(_WITH_KOKORO), catalog=_WITH_KOKORO)
+    tokens = data_dir / MODELS_DIRNAME / KOKORO_VOICE_MODEL_ID / "tokens.txt"
+    tokens.write_bytes(TEXT_BYTES.replace(b"<unk>", b"<bad>"))
+    loaders = _Loaders(_Synthesizer())
+
+    with caplog.at_level(logging.INFO):
+        async with open_speech_engines(
+            config_dir, data_dir, loaders=loaders.as_loaders()
+        ) as engines:
+            assert engines is None
+
+    assert loaders.loaded == [MOONSHINE_MODEL_ID]
     assert "ModelIntegrityError" in caplog.text

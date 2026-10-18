@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A new voice: Kokoro, speaker am_michael** (ADR 0031). Far more natural than Piper's
+  LJSpeech, and the only voice tested that read a time, an ordinal, numbers and names all
+  correctly. It runs in its own worker program (`apps/tts_kokoro`, GPL-3.0, like the Piper
+  worker) and is a default download (`orvane models download kokoro-en-v1.0`, about 360 MB);
+  Piper becomes an optional fallback. The voice-worker loop and resampler are now shared in
+  `orvane.voice`, and `PiperProcess` is `SpeechWorker`.
+- **A `data` model-file format** for raw tables a runtime parses itself (Kokoro's voice table,
+  espeak-ng's phoneme data): `.bin` or no suffix, refused if it looks like a pickle, an archive,
+  an executable or a script.
+
 - **Whisper large-v3-turbo, an opt-in, more accurate recognizer** (ADR 0030). Much better with
   accents and connected speech than small.en ("and read today's news" instead of "Android 2D
   News"), about 2 s slower per turn on a 4-core laptop, about 1 GB. Get it with

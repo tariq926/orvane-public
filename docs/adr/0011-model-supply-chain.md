@@ -1,6 +1,6 @@
 # 0011: Model files are hash-pinned in a manifest and verified before use
 
-**Status:** accepted  
+**Status:** accepted (amended by ADR 0031 on 2026-10-18: the `data` file format)  
 **Date:** 2026-10-15
 
 ## Context

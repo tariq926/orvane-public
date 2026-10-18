@@ -1,9 +1,8 @@
-"""The worker loop: frames in, spoken frames out, failures contained to one sentence."""
+"""The Piper worker: its voice adapter and entry point (the loop is `orvane.voice.tts_worker`)."""
 
 from __future__ import annotations
 
 import io
-import subprocess
 import sys
 import types
 from collections.abc import Callable, Iterator
@@ -14,31 +13,12 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 from orvane_tts_piper import worker
-from orvane_tts_piper.worker import (
-    EXIT_LOAD_FAILED,
-    EXIT_OK,
-    EXIT_PROTOCOL,
-    PiperSpeaker,
-    serve,
-)
+from orvane_tts_piper.worker import PiperSpeaker
 
-from orvane.voice.errors import ProtocolError
+from orvane.voice import tts_worker
 from orvane.voice.protocol import SAMPLE_RATE
-from orvane.voice.tts_pipe import (
-    MAX_AUDIO_FRAME_BYTES,
-    PipeKind,
-    encode_pipe_frame,
-    read_pipe_frame_from,
-)
-
-
-class _Speaker:
-    """Says each character as one sample of its code point; refuses "fail"."""
-
-    def speak(self, text: str) -> NDArray[np.int16]:
-        if text == "fail":
-            raise RuntimeError("cannot")
-        return np.array([ord(char) for char in text], dtype=np.int16)
+from orvane.voice.tts_pipe import PipeKind, encode_pipe_frame, read_pipe_frame_from
+from orvane.voice.tts_worker import EXIT_LOAD_FAILED, EXIT_OK, EXIT_PROTOCOL
 
 
 @dataclass(frozen=True)
@@ -57,76 +37,12 @@ class _Voice:
         yield from self.chunks
 
 
-def _requests(*sentences: str) -> io.BytesIO:
-    return io.BytesIO(b"".join(encode_pipe_frame(PipeKind.SPEAK, s.encode()) for s in sentences))
-
-
 def _frames(output: bytes) -> list[tuple[PipeKind, bytes]]:
     source = io.BytesIO(output)
     frames = []
     while (frame := read_pipe_frame_from(source)) is not None:
         frames.append(frame)
     return frames
-
-
-def _served(source: io.BytesIO) -> list[tuple[PipeKind, bytes]]:
-    sink = io.BytesIO()
-    serve(_Speaker(), source, sink)
-    return _frames(sink.getvalue())
-
-
-# The loop
-
-
-def test_the_worker_says_ready_then_answers_each_sentence() -> None:
-    frames = _served(_requests("hi", ""))
-
-    assert frames == [
-        (PipeKind.READY, b""),
-        (PipeKind.AUDIO, np.array([ord("h"), ord("i")], dtype="<i2").tobytes()),
-        (PipeKind.END, b""),
-        (PipeKind.END, b""),
-    ]
-
-
-def test_a_failed_sentence_is_reported_and_the_next_one_is_spoken() -> None:
-    kinds = [kind for kind, _ in _served(_requests("fail", "ok"))]
-
-    assert kinds == [PipeKind.READY, PipeKind.FAILED, PipeKind.AUDIO, PipeKind.END]
-
-
-class _LongSpeaker:
-    """Says anything as one frame's worth of samples plus one."""
-
-    def speak(self, text: str) -> NDArray[np.int16]:
-        return np.ones(MAX_AUDIO_FRAME_BYTES // 2 + 1, dtype=np.int16)
-
-
-def test_long_audio_is_split_into_frames_the_daemon_accepts() -> None:
-    sink = io.BytesIO()
-
-    serve(_LongSpeaker(), _requests("A long sentence."), sink)
-
-    frames = _frames(sink.getvalue())
-
-    audio = [body for kind, body in frames if kind is PipeKind.AUDIO]
-    assert [len(body) for body in audio] == [MAX_AUDIO_FRAME_BYTES, 2]
-    assert frames[-1] == (PipeKind.END, b"")
-
-
-def test_only_sentences_are_accepted() -> None:
-    with pytest.raises(ProtocolError):
-        _served(io.BytesIO(encode_pipe_frame(PipeKind.END)))
-
-
-def test_a_sentence_must_be_utf8() -> None:
-    with pytest.raises(ProtocolError):
-        _served(io.BytesIO(encode_pipe_frame(PipeKind.SPEAK, b"\xff\xfe")))
-
-
-def test_a_cut_short_request_is_a_protocol_error() -> None:
-    with pytest.raises(ProtocolError):
-        _served(io.BytesIO(encode_pipe_frame(PipeKind.SPEAK, b"hello")[:-2]))
 
 
 # The Piper speaker
@@ -169,7 +85,7 @@ def test_a_voice_that_changes_rate_mid_sentence_fails_the_sentence() -> None:
 def piper_pipes(monkeypatch: pytest.MonkeyPatch) -> tuple[io.BytesIO, io.BytesIO]:
     """The worker's stdin and frame output, without touching the test process's descriptors."""
     stdin, frames = io.BytesIO(), io.BytesIO()
-    monkeypatch.setattr(worker, "_claim_stdout", lambda: frames)
+    monkeypatch.setattr(tts_worker, "claim_stdout", lambda: frames)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(stdin))
     return stdin, frames
 
@@ -228,20 +144,3 @@ def test_main_ends_on_a_protocol_violation(
     _fake_piper(monkeypatch, lambda model, config_path: _Voice())
 
     assert worker.main(["--model", "/m.onnx", "--config", "/m.onnx.json"]) == EXIT_PROTOCOL
-
-
-def test_stray_prints_go_to_stderr_and_only_frames_reach_stdout() -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from orvane_tts_piper import worker; out = worker._claim_stdout(); "
-            "print('stray', flush=True); out.write(b'frame'); out.flush()",
-        ],
-        capture_output=True,
-        check=True,
-        timeout=30,
-    )
-
-    assert result.stdout == b"frame"
-    assert b"stray" in result.stderr

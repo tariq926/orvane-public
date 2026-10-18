@@ -1,4 +1,4 @@
-"""A stand-in text to speech worker, run as a real subprocess by the `PiperProcess` tests.
+"""A stand-in text to speech worker, run as a real subprocess by the `SpeechWorker` tests.
 
 `python tts_worker.py MODE [STATE_FILE]`. `ok` runs the real worker loop with a fake voice that
 says each character as one sample of value 7 and refuses the sentence "fail"; every other mode
@@ -47,7 +47,8 @@ def _ok(source: BinaryIO, sink: BinaryIO) -> int:
     # Imported here so the misbehaving modes start without loading numpy.
     import numpy as np
     from numpy.typing import NDArray
-    from orvane_tts_piper.worker import serve
+
+    from orvane.voice.tts_worker import serve
 
     class _Speaker:
         def speak(self, text: str) -> NDArray[np.int16]:

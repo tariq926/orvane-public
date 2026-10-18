@@ -16,7 +16,7 @@ from fakes.model_files import ONNX_BYTES, downloaded_model, verified_stand_in
 
 from orvane.voice.errors import SpeechEngineError
 from orvane.voice.protocol import SAMPLE_RATE
-from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess, worker_command
+from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, SpeechWorker, worker_command
 from orvane_audio.vad import (
     CONTEXT_SAMPLES,
     FRAME_BYTES,
@@ -163,7 +163,7 @@ async def test_the_real_model_hears_speech_and_not_silence() -> None:
             "run `orvane models download silero-vad-v6 piper-en-us-ljspeech-medium`"
             " with ORVANE_DATA set"
         )
-    worker = PiperProcess(worker_command(voice))
+    worker = SpeechWorker(worker_command(voice))
     try:
         speech = await worker.synthesize("Open the quarterly report and read me the summary.")
     finally:

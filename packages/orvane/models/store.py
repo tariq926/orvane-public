@@ -7,7 +7,8 @@ checks, for every pinned file:
   by anyone else, in directories with the same properties;
 - its size and SHA-256 equal the pin;
 - its first bytes match the declared format, so a renamed pickle or archive is refused even if
-  someone pinned its hash.
+  someone pinned its hash; a raw data table may hold any bytes except a pickle, an archive or a
+  program.
 
 A verified model's paths are handed to the runtime that loads it. Another process of the same
 user could still swap a file afterwards; that user can already run arbitrary code, so the store
@@ -41,6 +42,18 @@ _WRITABLE_BY_OTHERS: Final = stat.S_IWGRP | stat.S_IWOTH
 _ONNX_FIRST_BYTE: Final = 0x08
 """ONNX files are `ModelProto` messages, which begin with field 1 (`ir_version`, a varint)."""
 _GGUF_MAGIC: Final = b"GGUF"
+_PICKLE_OPENINGS: Final = tuple(bytes([0x80, protocol]) for protocol in range(2, 6))
+"""A pickle of protocol 2 to 5 opens with the PROTO opcode (0x80) and its protocol number."""
+_CODE_OR_ARCHIVE_MAGIC: Final = (
+    b"PK\x03\x04",  # zip, as PyTorch checkpoints are
+    b"PK\x05\x06",  # empty zip
+    b"\x1f\x8b",  # gzip
+    b"BZh",  # bzip2
+    b"\xfd7zXZ\x00",  # xz
+    b"\x7fELF",  # executable
+    b"#!",  # script
+)
+"""Openings a raw data table never has: content that is unpacked or run rather than read."""
 _SAFETENSORS_HEADER_BYTES: Final = 8
 _SAFETENSORS_MIN_JSON_BYTES: Final = len(b"{}")
 _SNIFF_BYTES: Final = 16
@@ -244,6 +257,17 @@ def _looks_like(file_format: FileFormat, content: _Content, size: int) -> bool:
             )
         case FileFormat.TEXT:
             return content.text is not None and _is_plain_text(content.text)
+        case FileFormat.DATA:
+            return _is_raw_table(head)
+
+
+def _is_raw_table(head: bytes) -> bool:
+    """Whether `head` can open a raw table: anything but a pickle, an archive or a program.
+
+    Only the PROTO opcode with a protocol number marks a pickle: espeak-ng's phoneme table also
+    opens with 0x80, followed by 0x00.
+    """
+    return not head.startswith(_PICKLE_OPENINGS + _CODE_OR_ARCHIVE_MAGIC)
 
 
 def _is_plain_text(data: bytes) -> bool:

@@ -30,6 +30,8 @@ _FORMATS = {
     ".safetensors": FileFormat.SAFETENSORS,
     ".txt": FileFormat.TEXT,
     ".json": FileFormat.TEXT,
+    ".bin": FileFormat.DATA,
+    "": FileFormat.DATA,
 }
 
 
@@ -59,7 +61,9 @@ def write_model(root: Path, files: dict[str, bytes], *, model_id: str = MODEL_ID
     directory.mkdir(mode=0o700, exist_ok=True)
     for name, data in files.items():
         target = directory / name
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # One level at a time: `parents=True` would give the levels above the last default modes.
+        for parent in reversed(target.relative_to(directory).parents):
+            (directory / parent).mkdir(mode=0o700, exist_ok=True)
         target.write_bytes(data)
         target.chmod(0o600)
     return directory

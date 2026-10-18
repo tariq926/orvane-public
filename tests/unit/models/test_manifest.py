@@ -20,6 +20,7 @@ from orvane.models.manifest import (
 )
 from orvane.voice.speech_to_text import WHISPER_TURBO_MODEL_ID
 from orvane.voice.text_to_speech import (
+    KOKORO_VOICE_MODEL_ID,
     PIPER_CONFIG_FILE,
     PIPER_VOICE_FILE,
     PIPER_VOICE_MODEL_ID,
@@ -230,5 +231,45 @@ def test_the_shipped_manifest_offers_the_accurate_recognizer_as_an_opt_in() -> N
         ("turbo-decoder.int8.onnx", FileFormat.ONNX),
         ("turbo-tokens.txt", FileFormat.TEXT),
     ]
-    # Everything else is part of a default install, so a bare download still gives voice.
-    assert [model.id for model in manifest.models if model.optional] == [WHISPER_TURBO_MODEL_ID]
+    # A bare download still gives a full voice: only the upgrade and the old voice are optional.
+    assert {model.id for model in manifest.models if model.optional} == {
+        WHISPER_TURBO_MODEL_ID,
+        PIPER_VOICE_MODEL_ID,
+    }
+
+
+def test_the_shipped_manifest_has_the_kokoro_voice_by_default() -> None:
+    entry = load_manifest(SHIPPED).entry(KOKORO_VOICE_MODEL_ID)
+
+    assert entry.license == "Apache-2.0"
+    assert not entry.optional
+    assert [(pinned.path, pinned.format) for pinned in entry.files] == [
+        ("model.onnx", FileFormat.ONNX),
+        ("voices.bin", FileFormat.DATA),
+        ("tokens.txt", FileFormat.TEXT),
+        ("lexicon-us-en.txt", FileFormat.TEXT),
+        ("espeak-ng-data/phontab", FileFormat.DATA),
+        ("espeak-ng-data/phonindex", FileFormat.DATA),
+        ("espeak-ng-data/phondata", FileFormat.DATA),
+        ("espeak-ng-data/intonations", FileFormat.DATA),
+        ("espeak-ng-data/en_dict", FileFormat.DATA),
+        ("espeak-ng-data/lang/gmw/en-US", FileFormat.DATA),
+        ("espeak-ng-data/lang/gmw/en", FileFormat.DATA),
+    ]
+
+
+@pytest.mark.parametrize("path", ["voices.bin", "espeak-ng-data/phontab", "lang/gmw/en-US"])
+def test_a_data_table_may_have_no_suffix_or_bin(path: str) -> None:
+    document = _with(f"{_FIRST}.format", "data")
+    document["models"][0]["files"][0]["path"] = path
+
+    assert _parse(document).entry("voice-1").files[0].format is FileFormat.DATA
+
+
+@pytest.mark.parametrize("path", ["weights.pkl", "model.pt", "checkpoint.ckpt", "voice.onnx"])
+def test_a_data_table_cannot_wear_another_formats_name(path: str) -> None:
+    document = _with(f"{_FIRST}.format", "data")
+    document["models"][0]["files"][0]["path"] = path
+
+    with pytest.raises(ValidationError):
+        _parse(document)
