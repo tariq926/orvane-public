@@ -49,6 +49,8 @@ NAME_BUDGET: Final = 2_000_000
 apps, which is small beside the model call that asked for it."""
 _DISTRO_PREFIXES: Final = ("parrot-", "kali-")
 """Prefixes security distributions put on their tools' entries (`parrot-burpsuite`)."""
+_CHANNELS: Final = frozenset({"esr", "stable", "beta", "nightly", "bin"})
+"""Release channels a package name carries (`firefox-esr`), which are not what people say."""
 _FILLER_FIRST: Final = frozenset({"the", "my", "a", "an"})
 _FILLER_LAST: Final = frozenset({"app", "application", "program"})
 _SEPARATORS: Final = re.compile(r"[-_]+")
@@ -85,13 +87,16 @@ def short_name(app_id: str) -> str:
     """What people call an app, from its id: the last dotted part, without a distro's prefix.
 
     `org.kde.dolphin` is "dolphin", `parrot-burpsuite` is "burpsuite", `libreoffice-writer` is
-    "libreoffice writer".
+    "libreoffice writer", and a release channel is dropped: `firefox-esr` is "firefox".
     """
     last = app_id.rsplit(".", 1)[-1].lower()
     for prefix in _DISTRO_PREFIXES:
         if last.startswith(prefix) and len(last) > len(prefix):
             last = last[len(prefix) :]
-    return " ".join(part for part in _SEPARATORS.split(last) if part)
+    words = [part for part in _SEPARATORS.split(last) if part]
+    while len(words) > 1 and words[-1] in _CHANNELS:
+        words.pop()
+    return " ".join(words)
 
 
 def scan_desktop_apps(dirs: Sequence[Path]) -> tuple[DesktopApp, ...]:

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Fix: "close firefox" on Debian/Parrot.** Firefox is `firefox-esr` there, and Parrot adds a
+  `firefox-selector` entry also called "Firefox", so "firefox" named no single app. A phrase that
+  is exactly an app's id now names that app; short names drop release channels (`firefox-esr` is
+  "firefox", `google-chrome-stable` is "google chrome"); and closing also matches the words of an
+  opened app's id, among only the apps Orvane opened.
+
 - **Approvals pop up on the screen** (ADR 0034). An action waiting for approval opens Orvane's own
   window showing what will happen, its risk and whether it can be undone, with Decline as the
   default and Approve only clickable, after a 1.5-second arming delay. For a tier 3 action your

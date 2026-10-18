@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Self, TypeVar
@@ -27,6 +28,7 @@ from orvane.action.ports import (
     NoAppNames,
     NoOpenedApps,
     NotesStore,
+    OpenedApp,
     OpenedApps,
     VolumeControl,
 )
@@ -118,6 +120,9 @@ class SetVolumeArgs(BaseModel):
         return self
 
 
+_ID_WORDS: Final = re.compile(r"[\s._+-]+")
+
+
 class OpenAppArgs(BaseModel):
     """Arguments for `apps.open`."""
 
@@ -134,6 +139,17 @@ class CloseAppArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     app_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]*$")
+
+
+def _opened_by_words(name: str, running: Sequence[OpenedApp]) -> str | None:
+    """The one app Orvane opened whose id holds every word of `name` ("firefox", firefox-esr).
+
+    Only the few apps Orvane opened are compared, so a loose match cannot reach anything else;
+    words that fit two of them fit neither.
+    """
+    words = set(_ID_WORDS.split(name.lower())) - {""}
+    fits = {app.app_id for app in running if words <= set(_ID_WORDS.split(app.app_id.lower()))}
+    return fits.pop() if words and len(fits) == 1 else None
 
 
 class DeleteArgs(BaseModel):
@@ -345,11 +361,14 @@ class BuiltinTools:
             NotOpenedByOrvaneError: No running copy of it was opened by Orvane.
         """
         parsed = parse_args(CloseAppArgs, args)
-        app_id = self.app_names.app_id_for(parsed.app_id) or parsed.app_id
-        units = [app.unit for app in self.opened.running() if app.app_id == app_id]
+        running = self.opened.running()
+        app_id = self.app_names.app_id_for(parsed.app_id) or _opened_by_words(
+            parsed.app_id, running
+        )
+        units = [app.unit for app in running if app.app_id == app_id]
         if not units:
             raise NotOpenedByOrvaneError("Orvane did not open that app")
-        return parsed, app_id, units
+        return parsed, app_id or parsed.app_id, units
 
     def admissions(self) -> dict[str, Callable[[Args], Awaitable[None]]]:
         """Each tool's admission check: the same parsing and containment its handler applies.

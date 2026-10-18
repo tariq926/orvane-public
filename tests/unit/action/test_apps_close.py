@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -110,3 +111,32 @@ async def test_an_app_still_open_after_the_wait_is_not_reported_closed() -> None
 
 async def _no_sleep(_seconds: float) -> None:
     return None
+
+
+FIREFOX = OpenedApp(app_id="firefox-esr", unit="app-orvane-firefox-esr-4.scope")
+
+
+class _NoNames:
+    def app_id_for(self, name: str) -> str | None:
+        return None
+
+
+async def test_an_app_orvane_opened_is_found_by_the_words_of_its_id(tmp_path: Path) -> None:
+    opened = _Opened(FIREFOX, KCALC)
+    tools = _tools(tmp_path, opened)
+    tools = replace(tools, app_names=_NoNames())
+
+    effect = await tools.apps_close({"app_id": "firefox"})
+
+    assert opened.asked == [FIREFOX.unit]
+    assert effect.result["desktop_entry"] == "firefox-esr"
+
+
+async def test_words_that_fit_two_opened_apps_close_neither(tmp_path: Path) -> None:
+    other = OpenedApp(app_id="firefox-developer", unit="app-orvane-firefox-developer-5.scope")
+    opened = _Opened(FIREFOX, other)
+    tools = replace(_tools(tmp_path, opened), app_names=_NoNames())
+
+    with pytest.raises(NotOpenedByOrvaneError):
+        await tools.apps_close({"app_id": "firefox"})
+    assert opened.asked == []
