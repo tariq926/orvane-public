@@ -85,6 +85,23 @@ class AppLauncher(Protocol):
         ...
 
 
+class AppNames(Protocol):
+    """Turns what the user called an app ("VLC", "the file manager") into its desktop entry id."""
+
+    def app_id_for(self, name: str, /) -> str | None:
+        """The id of the one installed app `name` means, or None if there is not exactly one."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class NoAppNames:
+    """Knows no names: every name is passed to the launcher as the id it was given."""
+
+    def app_id_for(self, _name: str, /) -> str | None:
+        """None: no name is known."""
+        return None
+
+
 class ProcessProbe(Protocol):
     """Looks at the running processes of this machine."""
 

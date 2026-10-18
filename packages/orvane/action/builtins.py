@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Self, TypeVar
 
@@ -14,9 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from orvane.action.errors import CannotHoldError, ExecutionError, ProtectedPathError
 from orvane.action.ports import (
     AppLauncher,
+    AppNames,
     FileStore,
     FolderStore,
     HoldingArea,
+    NoAppNames,
     NotesStore,
     VolumeControl,
 )
@@ -113,7 +115,9 @@ class OpenAppArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    app_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+    app_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]*$")
+    """The app's desktop entry id, or its name as the user said it ("VLC media player"). It is
+    never run: only an installed app it resolves to is launched."""
 
 
 class DeleteArgs(BaseModel):
@@ -169,6 +173,8 @@ class BuiltinTools:
     notes: NotesStore
     home: Path
     holding: HoldingArea
+    app_names: AppNames = field(default_factory=NoAppNames)
+    """How `apps.open` turns an app's name into its id."""
 
     async def files_create_folder(self, args: Args) -> ToolEffect:
         """Create a folder under the configured home directory."""
@@ -227,8 +233,10 @@ class BuiltinTools:
     async def apps_open(self, args: Args) -> ToolEffect:
         """Launch an installed application."""
         parsed = parse_args(OpenAppArgs, args)
+        # Resolving a name can rescan the installed apps, which reads files.
+        app_id = await asyncio.to_thread(self.app_names.app_id_for, parsed.app_id) or parsed.app_id
         try:
-            receipt = self.apps.launch(parsed.app_id)
+            receipt = self.apps.launch(app_id)
         except OSError as err:
             raise ExecutionError("could not open that application") from err
         result: dict[str, object] = {

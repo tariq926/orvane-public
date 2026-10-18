@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import quote
 
-from orvane.action.desktop_apps import DESKTOP_DIRS
+from orvane.action.desktop_apps import application_dirs
 from orvane.action.ports import LaunchReceipt, Trash
 
 _VOLUME_RE: Final = re.compile(r"(\d+)%")
@@ -352,11 +352,9 @@ def _candidate_stems(app_id: str) -> list[str]:
 
 
 def _search_dirs(primary: Path | None) -> tuple[Path, ...]:
-    seen: list[Path] = []
-    for directory in ((primary,) if primary is not None else ()) + DESKTOP_DIRS:
-        if directory not in seen:
-            seen.append(directory)
-    return tuple(seen)
+    """`primary` first, then the folders the catalog lists apps from (Flatpak and Snap too)."""
+    standard = application_dirs(os.environ, home=Path.home())
+    return tuple(dict.fromkeys(((primary,) if primary is not None else ()) + standard))
 
 
 @dataclass(frozen=True, slots=True)

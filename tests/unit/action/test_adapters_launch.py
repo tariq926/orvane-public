@@ -141,3 +141,37 @@ async def test_apps_open_maps_launch_failure_to_execution_error(tmp_path: Path) 
     )
     with pytest.raises(ExecutionError, match="could not open"):
         await tools.apps_open({"app_id": "web_browser.firefox"})
+
+
+@pytest.mark.asyncio
+async def test_apps_open_turns_a_name_into_the_app_id_it_launches(tmp_path: Path) -> None:
+    launched: list[str] = []
+
+    class RecordingApps:
+        def launch(self, app_id: str) -> LaunchReceipt:
+            launched.append(app_id)
+            return LaunchReceipt(desktop_entry=app_id, programs=frozenset({"vlc"}))
+
+    class Names:
+        def app_id_for(self, name: str) -> str | None:
+            return {"VLC media player": "vlc"}.get(name)
+
+    tools = BuiltinTools(
+        FakeFolders(),
+        FakeFiles(),
+        FakeVolume(),
+        RecordingApps(),
+        FakeNotes(tmp_path),
+        home=tmp_path,
+        holding=FakeHolding(tmp_path),
+        app_names=Names(),
+    )
+
+    effect = await tools.apps_open({"app_id": "VLC media player"})
+
+    assert launched == ["vlc"]
+    assert effect.result == {
+        "app_id": "VLC media player",
+        "desktop_entry": "vlc",
+        "programs": ["vlc"],
+    }

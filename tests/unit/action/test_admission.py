@@ -30,6 +30,7 @@ ADMITTED: list[tuple[str, Args]] = [
     ("files.delete", {"path": "Old/b.txt"}),
     ("system.set_volume", {"level": 40}),
     ("apps.open", {"app_id": "firefox"}),
+    ("apps.open", {"app_id": "VLC media player"}),
     ("notes.create", {"title": "t", "body": "b"}),
     ("system.type_text", {"text": "hello"}),
 ]
@@ -49,6 +50,8 @@ REFUSED: list[tuple[str, Args]] = [
     ("system.set_volume", {"level": 400}),
     ("system.set_volume", {"level": 10, "delta": 5}),
     ("apps.open", {"app_id": "../../bin/sh"}),
+    ("apps.open", {"app_id": "vlc; rm -rf ~"}),
+    ("apps.open", {"app_id": " leading space"}),
     ("notes.create", {"title": "", "body": "b"}),
     ("system.type_text", {"text": ""}),
 ]

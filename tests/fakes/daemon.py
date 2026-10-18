@@ -111,6 +111,7 @@ def open_daemon_services(  # noqa: PLR0913 - a test builder; every option has a 
         config_dir=config_dir,
         home=home,
         applications=applications,
+        app_dirs=(applications,),
         bus=EventBus(ledger),
         ledger=ledger,
         session=new_session_id(),

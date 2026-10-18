@@ -21,7 +21,13 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, final
 
-from orvane.reflex.apps import AppResolution, AppResolutionFailure, AppResolver, ResolvedApp
+from orvane.reflex.apps import (
+    AppResolution,
+    AppResolutionFailure,
+    AppResolver,
+    AppSource,
+    ResolvedApp,
+)
 from orvane.reflex.budget import UTTERANCE_BUDGET, WorkBudget
 from orvane.reflex.catalog import (
     CONTROL_KINDS,
@@ -98,7 +104,7 @@ class Reflex:
         *,
         trusted: Sequence[GrammarPack],
         community: Sequence[GrammarPack] = (),
-        apps: AppResolver,
+        apps: AppSource,
     ) -> None:
         """Load the built-in pack, then `trusted` packs, then `community` packs, in that order.
 
@@ -106,7 +112,8 @@ class Reflex:
         reviewed) always win conflicts. A community pack that would break the safety net,
         repeats a language, exceeds `MAX_PACKS` or is too complex to check is left out and
         reported in `rejected_packs`; the built-in "stop" and "cancel" always load. App names
-        resolve with `apps`.
+        resolve with `apps`, read afresh for each utterance (a fixed `AppResolver` is its own
+        source).
 
         Raises:
             GrammarError: If a trusted pack fails those checks: that is a defect in Orvane.
@@ -155,7 +162,8 @@ class Reflex:
         if control is not None:
             return control
         try:
-            return _Recognition(self._apps, WorkBudget(UTTERANCE_BUDGET)).run(self._phrases, tokens)
+            recognition = _Recognition(self._apps.current(), WorkBudget(UTTERANCE_BUDGET))
+            return recognition.run(self._phrases, tokens)
         except WorkBudgetExceededError:
             return Unmatched(UnmatchedReason.TOO_COMPLEX)
 

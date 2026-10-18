@@ -345,3 +345,20 @@ def test_a_community_pack_cannot_knock_out_a_trusted_pack() -> None:
     reflex = Reflex(trusted=bundled_packs(), community=[hostile], apps=APPS)
     assert [rejection.language for rejection in reflex.rejected_packs] == ["xx"]
     assert reflex.match("volume up") == ReflexMatch(VolumeUp(), frozenset({"en"}))
+
+
+def test_the_app_list_is_read_afresh_for_every_utterance() -> None:
+    class Source:
+        def __init__(self) -> None:
+            self.resolver = AppResolver((FIREFOX,))
+
+        def current(self) -> AppResolver:
+            return self.resolver
+
+    source = Source()
+    reflex = Reflex(trusted=bundled_packs(), apps=source)
+    assert reflex.match("open vlc") == Unmatched(UnmatchedReason.NO_MATCH)
+
+    source.resolver = AppResolver((FIREFOX, AppEntry(AppId("vlc"), ("VLC media player", "vlc"))))
+
+    assert reflex.match("open vlc") == ReflexMatch(OpenApp(AppId("vlc")), frozenset({"en"}))
