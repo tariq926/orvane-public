@@ -22,6 +22,7 @@ from orvane.glassbox.self_audit import Status
 from orvane.kernel.bus import EventBus
 from orvane.kernel.keychain import KeyringMasterKeySource, MasterKeySource
 from orvane_daemon.api import DaemonApi
+from orvane_daemon.apps_refresh import keep_apps_current
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import DaemonServices, ServiceDeps, build_services
 from orvane_daemon.doctor import run_audit
@@ -109,11 +110,15 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         name="voice",
     )
     voice.add_done_callback(_report_voice_failure)
+    background = {voice}
+    if services.app_catalog is not None:
+        background.add(asyncio.create_task(keep_apps_current(services.app_catalog), name="apps"))
     try:
         await server.serve_forever()
     finally:
-        voice.cancel()
-        await asyncio.wait({voice})
+        for task in background:
+            task.cancel()
+        await asyncio.wait(background)
         await services.gateway.aclose()
         if services.web_reader is not None:
             await services.web_reader.aclose()

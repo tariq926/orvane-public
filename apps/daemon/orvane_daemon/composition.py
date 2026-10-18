@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from collections.abc import Callable
@@ -26,7 +27,7 @@ from orvane.action.adapters import (
     WirePlumberVolumeControl,
 )
 from orvane.action.builtins import BuiltinTools
-from orvane.action.desktop_apps import load_desktop_apps
+from orvane.action.desktop_apps import AppCatalog, application_dirs
 from orvane.action.ladder import Fallbacks
 from orvane.action.registry import ToolRegistry, build_registry
 from orvane.action.runner import ActionRunner
@@ -108,6 +109,9 @@ class ServiceDeps:
     cloud_transport: httpx.AsyncBaseTransport | None = None
     """Replaces the cloud model's API, in tests; it is gated all the same."""
     cloud_resolver: Resolver | None = None
+    app_dirs: tuple[Path, ...] | None = None
+    """Where installed apps are listed from; by default `applications`, then the standard
+    folders (`application_dirs`). Tests pass their own, so no machine's apps leak in."""
     """Resolves the cloud API's host, in tests; the system resolver by default."""
 
 
@@ -147,10 +151,20 @@ class DaemonServices:
     """The cloud backend, kept so its connection is closed at shutdown."""
     conversation: Conversation = field(default_factory=lambda: Conversation(_wall_clock))
     """The current session's recent exchanges, so follow-ups are understood (U7-safe)."""
+    app_catalog: AppCatalog | None = None
+    """The installed apps, which the daemon refreshes in the background."""
 
 
 def _wall_clock() -> datetime:
     return datetime.now(tz=UTC)
+
+
+def _app_dirs(deps: ServiceDeps) -> tuple[Path, ...]:
+    """Where apps are listed from: `app_dirs`, else `applications` and the standard folders."""
+    if deps.app_dirs is not None:
+        return deps.app_dirs
+    standard = application_dirs(os.environ, home=deps.home)
+    return tuple(dict.fromkeys((deps.applications, *standard)))
 
 
 def _fallbacks(applications: Path) -> Fallbacks:
@@ -168,11 +182,14 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
     files = LocalFileStore()
     volume = PulseVolumeControl()
     apps = DesktopAppLauncher(deps.applications)
+    app_catalog = AppCatalog(_app_dirs(deps))
     notes = LocalNotesStore(deps.home / "Notes" / "orvane", trash=FreedesktopTrash(deps.trash))
     holding = LocalHoldingArea(
         deps.data_dir / "outbox", protected=(deps.data_dir, deps.config_dir), home=deps.home
     )
-    builtins = BuiltinTools(folders, files, volume, apps, notes, deps.home, holding)
+    builtins = BuiltinTools(
+        folders, files, volume, apps, notes, deps.home, holding, app_names=app_catalog
+    )
     registry = build_registry(
         builtins, processes=ProcProcessProbe(), fallbacks=_fallbacks(deps.applications)
     )
@@ -203,7 +220,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
     kill_switch = KillSwitch(
         gateway, writer=EventWriter(deps.bus, actor="user"), session=lambda: gateway.session
     )
-    reflex = Reflex(trusted=bundled_packs(), apps=load_desktop_apps())
+    reflex = Reflex(trusted=bundled_packs(), apps=app_catalog)
     macros = _load_macros(deps.config_dir / "voice-macros.yaml")
     http: OllamaHttpClient | None
     if deps.model_client is not None:
@@ -229,6 +246,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         keychain=deps.keychain,
         web_reader=_web_reader(deps, model_client, session=lambda: gateway.session),
         web_searcher=_web_searcher(deps, model_client, session=lambda: gateway.session),
+        app_catalog=app_catalog,
     )
     services.cloud_router, services.cloud_backend = _cloud(
         deps, model_client, session=lambda: gateway.session

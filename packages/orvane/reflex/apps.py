@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from fractions import Fraction
 from types import MappingProxyType
-from typing import Final, TypeAlias, final
+from typing import Final, Protocol, TypeAlias, final
 
 from orvane.reflex.budget import WorkBudget
 from orvane.reflex.catalog import AppId
@@ -24,16 +24,19 @@ from orvane.reflex.similarity import (
     edit_distance_lower_bound,
 )
 
-MAX_APPS: Final = 256
-"""Most apps one resolver holds; with `MAX_NAMES_PER_APP`, sized so an utterance can fuzzily
-resolve all its app spans within its work budget. Desktops typically list 100 to 300 apps; with
-more, the platform layer passes the most relevant (for example, the most recently used)."""
+MAX_APPS: Final = 640
+"""Most apps the reflex resolver holds; with `MAX_NAMES_PER_APP`, sized so an utterance can
+fuzzily resolve all its app spans within its work budget (checked at this limit by the matcher's
+tests; 768 no longer fits). Desktops list 100 to 600 apps (Parrot OS about 560); with more, the
+platform layer passes the most useful, and resolves names over all of them elsewhere."""
+MAX_CATALOG_APPS: Final = 4096
+"""Most apps a resolver may hold when it is given its own, larger budget (`capacity`)."""
 
 MAX_ALIASES: Final = 512
 """Most learned aliases one resolver holds."""
 
-MAX_NAMES_PER_APP: Final = 2
-"""Most names one app may be known by: its display name and a short name."""
+MAX_NAMES_PER_APP: Final = 3
+"""Most names one app may be known by: its display name, its kind and a short name."""
 
 MAX_NAME_CHARS: Final = 128
 """Longest app name or alias."""
@@ -113,17 +116,27 @@ class AppResolver:
         self,
         apps: Sequence[AppEntry] = (),
         aliases: Mapping[str, AppId] = MappingProxyType({}),
+        *,
+        capacity: int = MAX_APPS,
     ) -> None:
         """Index `apps` and `aliases` (phrase to app id) by their normalised words.
 
         An alias may name an app that is not installed; it then resolves as unknown.
 
+        Args:
+            apps: The installed apps and their names.
+            aliases: Learned phrases for apps.
+            capacity: The most apps it holds: `MAX_APPS` for the reflex, whose utterance budget
+                is sized for it; up to `MAX_CATALOG_APPS` for a caller with its own budget.
+
         Raises:
             ValueError: If there are too many apps or aliases, two apps share an id, an alias is
                 not a usable name, or two aliases with the same words name different apps.
         """
-        if len(apps) > MAX_APPS:
-            raise ValueError(f"a resolver holds at most {MAX_APPS} apps")
+        if not 0 < capacity <= MAX_CATALOG_APPS:
+            raise ValueError(f"a resolver's capacity is 1 to {MAX_CATALOG_APPS} apps")
+        if len(apps) > capacity:
+            raise ValueError(f"a resolver holds at most {capacity} apps")
         if len(aliases) > MAX_ALIASES:
             raise ValueError(f"a resolver holds at most {MAX_ALIASES} aliases")
         if len({app.app_id for app in apps}) != len(apps):
@@ -143,6 +156,15 @@ class AppResolver:
         self._by_length = tuple(
             (length, tuple(names)) for length, names in sorted(by_length.items())
         )
+
+    @property
+    def installed(self) -> frozenset[AppId]:
+        """Every app it knows."""
+        return self._installed
+
+    def current(self) -> AppResolver:
+        """Itself: a fixed resolver is its own `AppSource`."""
+        return self
 
     def resolve_exact(self, phrase: Tokens) -> AppResolution:
         """Return the app `phrase` names by alias or exact name, or why there is none.
@@ -189,6 +211,14 @@ class AppResolver:
                     if name.app_id not in best or score > best[name.app_id]:
                         best[name.app_id] = score
         return _decide(best)
+
+
+class AppSource(Protocol):
+    """Where the reflex gets the installed apps for each utterance, so the list can change."""
+
+    def current(self) -> AppResolver:
+        """The resolver to use now; it must not do blocking work."""
+        ...
 
 
 def _decide(scores: Mapping[AppId, Fraction]) -> AppResolution:

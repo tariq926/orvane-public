@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Fix: Orvane knew only the first 256 installed apps** (alphabetically), so on a machine with
+  more (Parrot OS lists about 560) VLC, System Settings and everything after "parrot-i..."
+  could not be opened. Apps are now read from every freedesktop folder (`XDG_DATA_HOME`,
+  `XDG_DATA_DIRS`, Flatpak and Snap), refreshed in the background when one is installed, and
+  known by their name, their kind ("file manager") and a short name from their id ("vlc",
+  "burpsuite"). `apps.open` takes the app's name as the user said it and resolves it against
+  every installed app, so the planner no longer has to guess ids. The instant path keeps up to
+  640 apps, the most its work budget is checked for, graphical apps first.
+
 - **Conversation memory** (ADR 0032). Orvane now follows a conversation: "Why are they shutting
   down?" is understood from the turn before. The last 8 exchanges of the session are kept in
   memory (a quiet 15 minutes, a new session, `orvane forget` or a restart starts afresh), and
