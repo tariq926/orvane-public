@@ -29,6 +29,11 @@ from orvane.action.desktop_apps import load_desktop_apps
 from orvane.action.ladder import Fallbacks
 from orvane.action.registry import ToolRegistry, build_registry
 from orvane.action.runner import ActionRunner
+from orvane.cloud_router.gemini import GeminiBackend, Usage
+from orvane.cloud_router.keys import CLOUD_KEY_ENTRY
+from orvane.cloud_router.meter import CloudMeter
+from orvane.cloud_router.router import CloudRouter
+from orvane.cloud_router.settings import CLOUD_SETTINGS_FILENAME, load_cloud_settings
 from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaHttpClient
 from orvane.common.clock import SystemClock
@@ -48,6 +53,7 @@ from orvane.glassbox.tokens import TokenStore
 from orvane.glassbox.undo import UndoHistory
 from orvane.kernel.bus import EventBus
 from orvane.kernel.events import SessionId
+from orvane.kernel.keychain import SERVICE_NAME
 from orvane.kernel.ledger import Ledger
 from orvane.kernel.writer import EventWriter
 from orvane.online.browser import BrowserGate, PlaywrightRenderer, browser_available
@@ -65,6 +71,7 @@ _log = get_logger(__name__)
 WEB_READ_TIMEOUT_S: Final = 20.0
 WEB_CONNECT_TIMEOUT_S: Final = 10.0
 SEARCH_TIMEOUT_S: Final = 15.0
+CLOUD_TIMEOUT_S: Final = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +103,10 @@ class ServiceDeps:
     """Recent search results; a fresh one by default, or one with a test clock."""
     browser: bool = True
     """Render pages built by scripts in the read-only browser, when Playwright is installed."""
+    cloud_transport: httpx.AsyncBaseTransport | None = None
+    """Replaces the cloud model's API, in tests; it is gated all the same."""
+    cloud_resolver: Resolver | None = None
+    """Resolves the cloud API's host, in tests; the system resolver by default."""
 
 
 @dataclass(slots=True)
@@ -126,6 +137,12 @@ class DaemonServices:
     """Reads a web page through the egress gate and the quarantine; None without a model."""
     web_searcher: WebSearcher | None = None
     """Answers from web search; None without a model or without `config/search.yaml`."""
+    cloud_router: CloudRouter | None = None
+    """Decides per request whether the user's cloud model may plan; None when it is off."""
+    cloud_client: ModelClient | None = None
+    """The user's cloud model (Gemini), as a model client; None when the cloud is off."""
+    cloud_backend: GeminiBackend | None = None
+    """The cloud backend, kept so its connection is closed at shutdown."""
 
 
 def _fallbacks(applications: Path) -> Fallbacks:
@@ -205,6 +222,14 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         web_reader=_web_reader(deps, model_client, session=lambda: gateway.session),
         web_searcher=_web_searcher(deps, model_client, session=lambda: gateway.session),
     )
+    services.cloud_router, services.cloud_backend = _cloud(
+        deps, model_client, session=lambda: gateway.session
+    )
+    if services.cloud_backend is not None and model_client is not None:
+        settings = load_cloud_settings(deps.config_dir / CLOUD_SETTINGS_FILENAME)
+        services.cloud_client = model_client.with_backend(
+            services.cloud_backend, model=settings.model
+        )
     return services, http
 
 
@@ -229,6 +254,36 @@ def _web_reader(
         else None
     )
     return WebReader(client, model, renderer)
+
+
+def _cloud(
+    deps: ServiceDeps, local: ModelClient | None, *, session: Callable[[], SessionId]
+) -> tuple[CloudRouter | None, GeminiBackend | None]:
+    """The Cloud Router and its Gemini backend, or (None, None) when the cloud is off."""
+    settings = load_cloud_settings(deps.config_dir / CLOUD_SETTINGS_FILENAME)
+    if not settings.enabled or local is None:
+        return None, None
+    meter = CloudMeter(
+        deps.ledger, EventWriter(deps.bus, actor="system"), settings, session=session
+    )
+
+    def key() -> str:
+        return deps.keychain.get_password(SERVICE_NAME, CLOUD_KEY_ENTRY) or ""
+
+    router = CloudRouter(settings, meter, has_key=lambda: bool(key()))
+    route = router.route_purpose
+    client = egress_gate.async_client(
+        route,
+        transport=deps.cloud_transport,
+        resolver=deps.cloud_resolver,
+        timeout=httpx.Timeout(CLOUD_TIMEOUT_S, connect=WEB_CONNECT_TIMEOUT_S),
+        recorder=LedgerEgressRecorder(EventWriter(deps.bus, actor="system"), session=session),
+    )
+
+    async def metered(usage: Usage) -> None:
+        await meter.record(usage, route=route)
+
+    return router, GeminiBackend(client, model=settings.model, api_key=key, on_usage=metered)
 
 
 def _web_searcher(

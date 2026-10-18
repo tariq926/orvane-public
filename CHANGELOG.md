@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **The Cloud Router, off by default** (Phase 4.7, catalog 90).
+  - **Gemini through your own free key** from aistudio.google.com, with no payment.
+    `orvane cloud key` stores the key in the keychain; it is only ever sent as a header.
+  - **When it is used:** with `config/cloud.yaml` enabled, requests you mark ("ask gemini
+    ...", `orvane chat --cloud`) use Gemini, carrying Public data only. With `allow_personal`
+    on, all planning may use it. Quarantine reads, Sensitive and Secret never use it.
+  - **Two fixed egress routes,** `cloud_public` and `cloud_personal`, classify every request
+    body. Any refusal or failure falls back to the local model.
+  - **A daily request cap,** counted from `cloud.call` Ledger events so a forget never resets
+    it, with optional per-token prices (0 on the free tier).
+  - **The cloud model client** records calls under the model that really answered.
+  - **Orvane will not drive the gemini.google.com website** with your login: it is against
+    Google's terms and would put your whole Google session inside Orvane.
+  - Spec `docs/specs/c90-cloud-router.md`.
+
 - **The runtime's models pinned by digest** (Phase 4.6, U20).
   - **`orvane models pin`** records the digest Ollama reports for every model
     `config/models.yaml` uses, with a licence recognised from its text, in

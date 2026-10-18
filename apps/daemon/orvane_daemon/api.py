@@ -141,10 +141,14 @@ class DaemonApi:
         return await self._new_session()
 
     async def _utterance(self, body: bytes) -> Response:
-        text = _parse_utterance_text(body)
-        if text is None:
+        parsed = _parse_utterance(body)
+        if parsed is None:
             return Response.json(400, {"error": "bad request"})
-        outcome = await handle_utterance(self.services, text, principal=PRINCIPAL)
+        text, cloud = parsed
+        # The cloud flag becomes the words a user would say, so the recorded request shows it.
+        outcome = await handle_utterance(
+            self.services, f"ask the cloud: {text}" if cloud else text, principal=PRINCIPAL
+        )
         return Response.json(200, outcome_body(outcome))
 
     async def _gateway_action(
@@ -281,15 +285,16 @@ class DaemonApi:
         self.services.gateway.session = self.services.session
 
 
-def _parse_utterance_text(body: bytes) -> str | None:
+def _parse_utterance(body: bytes) -> tuple[str, bool] | None:
     try:
         payload = json.loads(body.decode())
         text = payload.get("text")
-    except (json.JSONDecodeError, KeyError):
+        cloud = payload.get("cloud", False)
+    except (json.JSONDecodeError, KeyError, AttributeError):
         return None
-    if not isinstance(text, str):
+    if not isinstance(text, str) or not isinstance(cloud, bool):
         return None
-    return text
+    return text, cloud
 
 
 def _parse_session(body: bytes) -> str | None:

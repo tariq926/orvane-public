@@ -47,7 +47,7 @@ Process and full phase definitions: [docs/sdlc.md](docs/sdlc.md). Specification:
 - [x] Egress gate and classifiers (U14): one chokepoint, routes fixed per purpose, SSRF and rebinding checks, outgoing data classified (4.1); Ledger recording with the first web caller (4.3)
 - [x] Model manifest (U20): downloaded files pinned by SHA-256 (Phase 2); the runtime's models pinned by digest with `orvane models pin`, checked at every start (4.6)
 - [x] Search, fetch, cache, connectivity, read-only browser: fetch (4.3); search through local SearXNG, memory cache, offline answers (4.4); read-only Playwright browser with every request gated (4.5)
-- [ ] Cloud Router, off by default [90]
+- [x] Cloud Router, off by default [90]: Gemini with your own free key (keychain), Public only unless Personal is allowed, never Sensitive or Secret, daily cap metered in the Ledger, local fallback (4.7)
 
 ## Phase 5: Reach (v0.5)
 - [ ] Channel gateway: Telegram and Gmail [87]

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Final
 
 from orvane.action.ledger import ACTION_EVENT_SPECS
+from orvane.cloud_router.meter import CLOUD_EVENT_SPECS
 from orvane.common.clock import SystemClock
 from orvane.glassbox.approvals import APPROVAL_EVENT_SPECS
 from orvane.glassbox.egress_events import EGRESS_EVENT_SPECS
@@ -55,6 +56,7 @@ def open_ledger(*, data_dir: Path, master_keys: MasterKeySource) -> Ledger:
             *SAFETY_EVENT_SPECS,
             *APPROVAL_EVENT_SPECS,
             *EGRESS_EVENT_SPECS,
+            *CLOUD_EVENT_SPECS,
             *REQUEST_EVENT_SPECS,
             *VOICE_EVENT_SPECS,
         )

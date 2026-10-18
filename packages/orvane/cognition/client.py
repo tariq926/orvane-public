@@ -165,6 +165,24 @@ class ModelClient:
         self._deadline_ns: Final = deadline // timedelta(microseconds=1) * 1000
         self._scheduler: Final = scheduler
 
+    def with_backend(self, backend: ModelBackend, *, model: str) -> ModelClient:
+        """A sibling client whose reasoner is `model` through `backend` (the Cloud Router).
+
+        It shares this client's clock, writers and deadline, so its calls are recorded the same
+        way, under the model that really answered. Battery-aware scheduling stays local.
+        """
+        tiers = dict(self._config.tiers)
+        reasoner = tiers[Tier.REASONER]
+        if isinstance(reasoner, TierSettings):
+            tiers[Tier.REASONER] = reasoner.model_copy(update={"model": model})
+        return ModelClient(
+            config=self._config.model_copy(update={"tiers": tiers}),
+            backend=backend,
+            clock=self._clock,
+            writers=self._writers,
+            deadline=timedelta(microseconds=self._deadline_ns // 1000),
+        )
+
     def chat(
         self, tier: Tier, request: ChatRequest, context: CallContext
     ) -> AsyncGenerator[StreamEvent, None]:

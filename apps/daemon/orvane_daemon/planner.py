@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,9 +12,13 @@ from orvane.action.errors import UnknownToolError
 from orvane.action.registry import ToolRegistry
 from orvane.action.tool_specs import public_tool_specs
 from orvane.action.types import ToolInvocation, ToolOutcome
-from orvane.cognition.client import CallContext, Completion, ModelClient, TextDelta
+from orvane.cloud_router.router import CloudRouter
+from orvane.cognition.client import CallContext, Completion, ModelClient, StreamEvent, TextDelta
+from orvane.cognition.errors import ModelError
 from orvane.cognition.messages import ChatMessage, ChatRequest, Role, ToolCall, ToolSpec
 from orvane.cognition.tiers import Tier
+from orvane.common.log import get_logger
+from orvane.glassbox.egress_gate import EgressDeniedError
 from orvane.glassbox.flow_policy import FlowPolicy, shipped_flow_policy
 from orvane.glassbox.gateway import ActionGateway
 from orvane.glassbox.handles import HandleStore
@@ -34,7 +39,11 @@ from orvane.online.searcher import WEB_SEARCH, WEB_SEARCH_SINKS, WebSearcher
 from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.sentences import SentenceBuffer
 
+_log = get_logger(__name__)
+
 PRINCIPAL_DAEMON: Final = "user:daemon-client"
+CLOUD_PREFIX: Final = re.compile(r"^\s*ask\s+(?:gemini|the\s+cloud)\b[\s,:]*", re.IGNORECASE)
+"""How the user asks for the cloud for one request; the API's `cloud` flag adds the same words."""
 OFFLINE_INSTRUCTIONS: Final = (
     "You are Orvane, a local assistant. The web cannot be reached right now. Answer the "
     "user's question briefly from what you already know, in at most three sentences."
@@ -168,6 +177,12 @@ class PlannerDeps:
     """Reads a web page through the quarantine; None when there is no quarantine model."""
     searcher: WebSearcher | None = None
     """Answers from web search results through the quarantine; None when search is off."""
+    cloud: CloudRouter | None = None
+    """Decides whether this request's planning may use the user's cloud model (4.7)."""
+    cloud_client: ModelClient | None = None
+    """The cloud model, behind the same client interface; None when the cloud is off."""
+    cloud_requested: bool = False
+    """Whether the user asked for the cloud ("ask gemini ...")."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -213,7 +228,7 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
         completion: Completion | None = None
         buffer = SentenceBuffer()
         streaming = len(deps.handles) == 0
-        async for event in deps.client.chat(Tier.REASONER, request, context):
+        async for event in _reasoner(deps, request, context):
             if marker is not None:
                 marker.mark(Stage.FIRST_MODEL_TEXT)
                 marker = None
@@ -255,6 +270,45 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
         yield PlannerResult(kind="action", outcome=outcome)
         return
     yield PlannerResult(kind="reply", text=PLAN_TOO_LONG)
+
+
+async def _reasoner(
+    deps: PlannerDeps, request: ChatRequest, context: CallContext
+) -> AsyncIterator[StreamEvent]:
+    """Ask the reasoner: the user's cloud model when the router allows it, else the local one.
+
+    A cloud call that fails, or that the egress gate refuses (it would carry data the route may
+    not), falls back to the local model once; nothing is lost but time.
+    """
+    route = None
+    if deps.cloud is not None and deps.cloud_client is not None:
+        route = deps.cloud.route(requested=deps.cloud_requested)
+    if route is None or deps.cloud_client is None:
+        async for event in deps.client.chat(Tier.REASONER, request, context):
+            yield event
+        return
+    answered: list[StreamEvent] = []
+    failed = False
+    try:
+        async for event in deps.cloud_client.chat(Tier.REASONER, request, context):
+            answered.append(event)
+    except (ModelError, EgressDeniedError) as failure:
+        _log.warning("cloud.fell_back_to_local", reason=type(failure).__name__)
+        failed = True
+    if failed:
+        async for event in deps.client.chat(Tier.REASONER, request, context):
+            yield event
+        return
+    for event in answered:
+        yield event
+
+
+def cloud_request(text: str) -> tuple[str, bool]:
+    """Split off a request for the cloud ("ask gemini ...", "ask the cloud: ...")."""
+    found = CLOUD_PREFIX.match(text)
+    if found is None:
+        return text, False
+    return text[found.end() :].strip() or text, True
 
 
 async def _lookup_step(

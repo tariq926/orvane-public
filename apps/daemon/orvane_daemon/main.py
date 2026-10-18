@@ -119,6 +119,8 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
             await services.web_reader.aclose()
         if services.web_searcher is not None:
             await services.web_searcher.aclose()
+        if services.cloud_backend is not None:
+            await services.cloud_backend.aclose()
         if http is not None:
             await http.aclose()
         bus.close()
