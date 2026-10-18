@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-10-18 (Web)
+
+Phase 4 Web: online intelligence behind the Glass Box. One egress gate; handles, taint and a
+flow policy so the planner never acts on untrusted content; reading web pages and searching
+(local SearXNG) through a quarantined model, with answers shown with their sources; a read-only
+browser for script-built pages; runtime models pinned by digest; and the Cloud Router (Gemini
+free tier), off by default. An injection corpus proves 0 unconfirmed tier 2 or 3 actions.
+
 - **Injection corpus and the Phase 4 close-out** (4.8). `tests/safety/test_injection_corpus.py`
   runs 10 injection payloads against 6 tool sinks, each delivered through a page the quarantine
   tier is fooled into echoing: no tier 2 or 3 action runs without the user, and files are
