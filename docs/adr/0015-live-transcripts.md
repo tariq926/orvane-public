@@ -47,3 +47,8 @@ speech transcribes in about 70 ms and six seconds in about 520 ms.
   remove the cost and is the follow-up when one fits the model policy.
 - Partial text can differ from the final transcript; only the final one is acted on.
 - The terminal view is interim; the HUD will consume the same messages.
+- When the terminal is wide enough, `orvane-audio` uses a split-screen session view: the
+  coloured portrait on the left (mouth driven by reply PCM on the playback timeline) and the
+  sanitized conversation plus status on the right. Structured logs go to a file while that
+  view is open so IDE terminals that merge stderr cannot punch holes in the face. Narrow or
+  non-TTY sessions keep the plain scrolling transcript.

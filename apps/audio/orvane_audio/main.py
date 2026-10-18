@@ -7,8 +7,9 @@ captured when there is no daemon to hear it. Failures of its own (no model, no d
 failing detector) end it with a nonzero status instead.
 
 While it runs it keeps PipeWire's echo canceller in place, so replies played through the
-speakers do not interrupt themselves, shows the conversation as text in its terminal, and
-listens for push-to-talk and stop keys (ADR 0016).
+speakers do not interrupt themselves, shows the conversation in its terminal (split-screen
+portrait and chat when the window is wide enough, otherwise plain text), and listens for
+push-to-talk and stop keys (ADR 0016).
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ from orvane_audio.devices import SoundDeviceMicrophone, SoundDevicePlayer
 from orvane_audio.display import ConsoleWriter, TerminalDisplay
 from orvane_audio.echo_cancel import echo_cancel_route
 from orvane_audio.endpoint import endpoint_config
+from orvane_audio.mouth import MouthSpeaker
+from orvane_audio.session_view import SessionView, open_session_view
 from orvane_audio.shortcuts import MicMode, mic_mode, open_shortcuts
 from orvane_audio.software_aec import SoftwareEchoCanceller
 from orvane_audio.vad import SILERO_MODEL_ID, SileroVad
@@ -160,25 +163,77 @@ async def run(
                     advice="falling back to open mic; ambient speech may start turns",
                 )
                 mode = MicMode.OPEN
-            show_banner(console, environ)
-            _announce(console, mode=mode, data_dir=data_dir, has_keys=shortcuts is not None)
             with ConsoleWriter(console) as writer:
-                display = TerminalDisplay(writer.write, live=console.isatty(), width=_columns)
-                client = AudioClient(
-                    detector,
-                    config=endpoint_config(
-                        echo_cancelled=route.echo_cancelled,
-                        open_mic=mode is MicMode.OPEN,
-                    ),
-                    display=display,
-                    mode=mode,
-                    shortcuts=shortcuts,
-                )
-                await serve_forever(client, directory, open_devices)
+                view = open_session_view(console, writer.write, environ)
+                try:
+                    if view is None:
+                        show_banner(console, environ)
+                        _announce(
+                            console,
+                            mode=mode,
+                            data_dir=data_dir,
+                            has_keys=shortcuts is not None,
+                        )
+                        display: TerminalDisplay | SessionView = TerminalDisplay(
+                            writer.write, live=console.isatty(), width=_columns
+                        )
+                        devices_for = open_devices
+                    else:
+                        # Cursor (and many IDEs) merge stderr into the same panel as
+                        # stdout; JSON log lines would punch holes in the portrait.
+                        _divert_logs_to_file(data_dir)
+                        _log.info(
+                            "audio.ready",
+                            mode=mode.value,
+                            data_dir=str(data_dir),
+                            keys=shortcuts is not None,
+                            display="session_view",
+                        )
+                        display = view
+
+                        @asynccontextmanager
+                        async def devices_for() -> AsyncIterator[AudioDevices]:
+                            async with open_devices() as devices:
+                                yield AudioDevices(
+                                    devices.microphone,
+                                    MouthSpeaker(
+                                        devices.speaker,
+                                        frames=view.mouth_frames,
+                                        on_opening=view.set_opening,
+                                        on_playback_end=view.playback_ended,
+                                    ),
+                                )
+
+                    client = AudioClient(
+                        detector,
+                        config=endpoint_config(
+                            echo_cancelled=route.echo_cancelled,
+                            open_mic=mode is MicMode.OPEN,
+                        ),
+                        display=display,
+                        mode=mode,
+                        shortcuts=shortcuts,
+                    )
+                    await serve_forever(client, directory, devices_for)
+                finally:
+                    if view is not None:
+                        view.close()
 
 
 def _columns() -> int:
     return shutil.get_terminal_size().columns
+
+
+def _divert_logs_to_file(data_dir: Path) -> None:
+    """Send structured logs to a file so they cannot corrupt the alternate-screen UI."""
+    log_dir = data_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log_dir / "orvane-audio.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
 
 
 def _announce(console: TextIO, *, mode: MicMode, data_dir: Path, has_keys: bool) -> None:
