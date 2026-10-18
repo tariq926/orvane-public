@@ -24,6 +24,7 @@ from orvane.action.reporting import (
     unconfirmed_message,
 )
 from orvane.action.types import Rollback
+from orvane.cloud_router.settings import CloudSettings
 from orvane.glassbox import egress_gate
 from orvane.glassbox.egress_gate import Purpose
 from orvane.kernel.risk import Reversibility
@@ -581,16 +582,40 @@ def cmd_cloud_status(_: argparse.Namespace) -> None:
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config"))
     settings = resolve_cloud_settings(config_dir)
     has_key = bool(keyring.get_password(SERVICE_NAME, CLOUD_KEY_ENTRY))
+    for line in cloud_status_lines(settings, has_key=has_key):
+        print(line)
+
+
+def cloud_status_lines(settings: CloudSettings, *, has_key: bool) -> tuple[str, ...]:
+    """What `orvane cloud status` says: whether the cloud is on, what may leave, key and cap.
+
+    Args:
+        settings: This machine's cloud settings (`cloud.local.yaml` or `cloud.yaml`).
+        has_key: Whether a cloud key is in the keychain.
+    """
+    on = f"Cloud: ON ({settings.provider} {settings.model})"
     if not settings.enabled:
-        print("Cloud: off. Nothing is sent to a cloud model (config/cloud.yaml).")
+        lines = ["Cloud: off. Nothing is sent to a cloud model (config/cloud.yaml)."]
     elif settings.allow_personal:
-        print(f"Cloud: ON ({settings.provider} {settings.model}). Planning, including what you")
-        print("say, may be sent; Sensitive and Secret data never are.")
+        lines = [
+            f"{on}. Planning, including what you",
+            "say, may be sent; Sensitive and Secret data never are.",
+        ]
+    elif settings.prefer_cloud_for_voice:
+        lines = [
+            f"{on}, for everything you say (voice-first) and",
+            'for typed requests you mark ("ask gemini ...", orvane chat --cloud).',
+            "If the cloud fails, it falls back to the local model.",
+            "Sensitive and Secret data never leave this computer.",
+        ]
     else:
-        print(f"Cloud: ON ({settings.provider} {settings.model}), only for requests you mark")
-        print('("ask gemini ...", orvane chat --cloud), carrying Public data only.')
-    print(f"Key: {'set' if has_key else 'not set (orvane cloud key)'}.")
-    print(f"Daily cap: {settings.daily_request_cap} requests.")
+        lines = [
+            f"{on}, only for requests you mark",
+            '("ask gemini ...", orvane chat --cloud), carrying Public data only.',
+        ]
+    lines.append(f"Key: {'set' if has_key else 'not set (orvane cloud key)'}.")
+    lines.append(f"Daily cap: {settings.daily_request_cap} requests.")
+    return tuple(lines)
 
 
 def cmd_models_verify(args: argparse.Namespace) -> None:
