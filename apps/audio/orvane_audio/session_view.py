@@ -1,9 +1,12 @@
-"""Split-screen conversation: portrait on the left, chat on the right (talking face).
+"""Split-screen conversation: chat on the left, talking portrait on the right.
 
 Uses an alternate screen so a resize or exit restores the user's terminal. Falls back to
 None when the window is too small for a face plus a readable chat column — callers then use
 the plain `TerminalDisplay`. Untrusted transcript and reply text is sanitized before paint;
 cursor and colour escapes come only from this module and the validated portrait.
+
+Chat never uses "erase whole line" / "erase to end of line" from column 1: those would wipe
+the face on the right. The chat panel is cleared by overwriting its exact width with spaces.
 """
 
 from __future__ import annotations
@@ -21,18 +24,17 @@ from orvane.common.portrait import (
     Frame,
     Portrait,
     PortraitSize,
-    changes,
     color_mode,
     paint,
 )
 from orvane_audio.display import ORVANE, YOU, Write, sanitize
 
 GAP: Final = 3
-"""Columns between the face and the chat."""
+"""Columns between the chat and the face."""
 MIN_CHAT: Final = 36
 """Narrowest chat column that still reads."""
 STATUS_ROWS: Final = 2
-"""Status line plus a blank under it, at the top of the chat panel."""
+"""Title and status at the top of the chat panel."""
 MAX_CHAT_LINES: Final = 200
 """Scrollback kept in memory; older lines drop."""
 _HIDE_CURSOR: Final = "\x1b[?25l"
@@ -41,16 +43,13 @@ _ALT_ON: Final = "\x1b[?1049h"
 _ALT_OFF: Final = "\x1b[?1049l"
 _CLEAR: Final = "\x1b[2J"
 _HOME: Final = "\x1b[H"
-# Erase from the cursor to the end of the line only — never CSI 2 K, which would wipe
-# the portrait on the left of the same row.
-_ERASE_RIGHT: Final = "\x1b[K"
 _STATUS_COLOR: Final = (110, 200, 255)
 _YOU_COLOR: Final = (240, 220, 120)
 _NAME: Final = "O R V A N E"
 
 
 class SessionStatus(StrEnum):
-    """What Orvane is doing, shown above the chat."""
+    """What Orvane is doing, shown under the name."""
 
     LISTENING = "listening"
     THINKING = "thinking"
@@ -73,12 +72,12 @@ class _Layout:
     color: ColorMode
     term_cols: int
     term_rows: int
-    indent: int
+    chat_cols: int
 
 
 @final
 class SessionView:
-    """Portrait + conversation on an alternate screen; implements the display Protocol."""
+    """Chat + portrait on an alternate screen; implements the display Protocol."""
 
     def __init__(self, write: Write, size: PortraitSize, layout: _Layout) -> None:
         """Bind output; call `open` after construction to enter the alternate screen."""
@@ -87,7 +86,7 @@ class SessionView:
         self._color = layout.color
         self._term_cols = layout.term_cols
         self._term_rows = layout.term_rows
-        self._indent = layout.indent
+        self._chat_cols = layout.chat_cols
         self._mouth = 0
         self._status = SessionStatus.LISTENING
         self._lines: deque[_Line] = deque(maxlen=MAX_CHAT_LINES)
@@ -104,7 +103,7 @@ class SessionView:
         *,
         size: os.terminal_size | None = None,
     ) -> SessionView | None:
-        """Build a view if the terminal fits a face and chat; otherwise None."""
+        """Build a view if the terminal fits chat plus a face; otherwise None."""
         if environ.get("ORVANE_NO_BANNER") or environ.get("TERM") == "dumb":
             return None
         if size is None:
@@ -115,7 +114,8 @@ class SessionView:
         drawing = Portrait.load().fit(face_budget, size.lines)
         if drawing is None:
             return None
-        if drawing.cols + GAP + MIN_CHAT > size.columns:
+        chat_cols = size.columns - drawing.cols - GAP
+        if chat_cols < MIN_CHAT:
             return None
         return cls(
             write,
@@ -124,7 +124,7 @@ class SessionView:
                 color=color_mode(environ),
                 term_cols=size.columns,
                 term_rows=size.lines,
-                indent=0,
+                chat_cols=chat_cols,
             ),
         )
 
@@ -181,27 +181,37 @@ class SessionView:
         self._redraw_chat_and_status()
 
     def set_opening(self, index: int) -> None:
-        """Show mouth frame `index` (0 = closed), updating only cells that change."""
+        """Show mouth frame `index` (0 = closed), redrawing the jaw band."""
         frames = self._size.frames
         index = max(0, min(index, len(frames) - 1))
         if index == self._mouth:
             return
-        before = frames[self._mouth]
-        after = frames[index]
         self._mouth = index
-        self._status = SessionStatus.SPEAKING if index else self._status
-        self._paint_mouth_delta(before, after)
+        if index:
+            self._status = SessionStatus.SPEAKING
+        self._paint_mouth(frames[index])
         if index == 0 and self._status is SessionStatus.SPEAKING:
             self._status = SessionStatus.LISTENING
             self._draw_status()
 
-    def _paint_mouth_delta(self, before: Frame, after: Frame) -> None:
-        left = self._indent + 1
-        for run in changes(before, after):
-            row = run.row + 1
-            col = left + run.col
-            painted = paint(run.glyphs, run.colors, self._color)
-            self._write(f"\x1b[{row};{col}H{painted}")
+    def _face_left(self) -> int:
+        """1-based column where the portrait starts."""
+        return self._chat_cols + GAP + 1
+
+    def _paint_mouth(self, frame: Frame) -> None:
+        """Redraw from the lip line down so the jaw motion is obvious."""
+        left = self._face_left()
+        for row in range(self._size.lip_row, self._size.rows):
+            glyphs = frame.glyphs[row]
+            colors = frame.colors[row]
+            shown = glyphs.rstrip()
+            if not shown:
+                blank = " " * self._size.cols
+                self._write(f"\x1b[{row + 1};{left}H{blank}")
+                continue
+            painted = paint(shown, colors[: len(shown)], self._color)
+            pad = " " * max(0, self._size.cols - len(shown))
+            self._write(f"\x1b[{row + 1};{left}H{painted}{pad}")
 
     def _drop_live_you(self) -> None:
         """Remove the in-progress partial turn without touching earlier finals."""
@@ -211,7 +221,7 @@ class SessionView:
         self._live_you_lines = 0
 
     def _append_wrapped(self, prefix: str, text: str, color: tuple[int, int, int]) -> None:
-        width = self._chat_width()
+        width = self._chat_cols
         first_budget = max(1, width - len(prefix))
         cont = " " * len(prefix)
         cont_budget = max(1, width - len(cont))
@@ -240,17 +250,15 @@ class SessionView:
         if line:
             self._lines.append(_Line(use_prefix, line, color))
 
-    def _chat_width(self) -> int:
-        return max(MIN_CHAT, self._term_cols - self._indent - self._size.cols - GAP)
-
-    def _chat_left(self) -> int:
-        return self._indent + self._size.cols + GAP + 1
+    def _clear_chat_row(self, row: int) -> None:
+        """Overwrite only the chat panel width so the face on the right stays intact."""
+        self._write(f"\x1b[{row};1H{' ' * self._chat_cols}")
 
     def _redraw(self) -> None:
         self._write(_CLEAR + _HOME)
-        self._draw_face()
         self._draw_status()
         self._draw_chat()
+        self._draw_face()
 
     def _redraw_chat_and_status(self) -> None:
         self._draw_status()
@@ -258,33 +266,37 @@ class SessionView:
 
     def _draw_face(self) -> None:
         frame = self._size.frames[self._mouth]
-        pad = " " * self._indent
+        left = self._face_left()
         for row, (glyphs, colors) in enumerate(zip(frame.glyphs, frame.colors, strict=True)):
             shown = glyphs.rstrip()
-            line = pad + paint(shown, colors[: len(shown)], self._color)
-            self._write(f"\x1b[{row + 1};1H{line}")
+            if not shown:
+                continue
+            line = paint(shown, colors[: len(shown)], self._color)
+            self._write(f"\x1b[{row + 1};{left}H{line}")
 
     def _draw_status(self) -> None:
-        left = self._chat_left()
+        self._clear_chat_row(1)
+        self._clear_chat_row(2)
         title = paint(_NAME, (_STATUS_COLOR,) * len(_NAME), self._color)
         status = paint(self._status.value, (_STATUS_COLOR,) * len(self._status.value), self._color)
-        self._write(f"\x1b[1;{left}H{_ERASE_RIGHT}{title}")
-        self._write(f"\x1b[2;{left}H{_ERASE_RIGHT}{status}")
+        self._write(f"\x1b[1;1H{title}")
+        self._write(f"\x1b[2;1H{status}")
 
     def _draw_chat(self) -> None:
-        left = self._chat_left()
         top = STATUS_ROWS + 1
         height = max(1, self._term_rows - STATUS_ROWS)
         visible = list(self._lines)[-height:]
         for offset in range(height):
             row = top + offset
-            self._write(f"\x1b[{row};{left}H{_ERASE_RIGHT}")
+            self._clear_chat_row(row)
             if offset >= len(visible):
                 continue
             entry = visible[offset]
             shown = entry.prefix + entry.text
+            if len(shown) > self._chat_cols:
+                shown = shown[: self._chat_cols]
             body = paint(shown, (entry.color,) * len(shown), self._color)
-            self._write(f"\x1b[{row};{left}H{body}{_ERASE_RIGHT}")
+            self._write(f"\x1b[{row};1H{body}")
 
 
 def open_session_view(

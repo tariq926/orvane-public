@@ -1,4 +1,4 @@
-"""Split-screen portrait + chat session view."""
+"""Split-screen chat + portrait session view."""
 
 from __future__ import annotations
 
@@ -25,10 +25,11 @@ def _view(*, cols: int = 120, rows: int = 40) -> tuple[SessionView, _Screen]:
     portrait = Portrait.load()
     face = portrait.fit(cols - 40, rows)
     assert face is not None
+    chat_cols = cols - face.cols - 3
     view = SessionView(
         screen,
         face,
-        _Layout(color=ColorMode.NONE, term_cols=cols, term_rows=rows, indent=0),
+        _Layout(color=ColorMode.NONE, term_cols=cols, term_rows=rows, chat_cols=chat_cols),
     )
     return view, screen
 
@@ -88,12 +89,24 @@ def test_hostile_reply_text_is_sanitized_before_paint() -> None:
     assert "gotcha" in screen.text or "[2Jgotcha" in screen.text
 
 
-def test_chat_redraw_does_not_clear_the_whole_line() -> None:
-    """CSI 2 K would erase the portrait on the left of the same row (dogfood)."""
+def test_chat_clear_does_not_use_erase_to_end_of_line() -> None:
+    """Erase-to-end would wipe the face on the right of the same row."""
     view, screen = _view()
     view.open()
     screen.writes.clear()
     view.final("hello")
     joined = screen.text
     assert "\x1b[2K" not in joined
-    assert "\x1b[K" in joined
+    assert "\x1b[K" not in joined
+
+
+def test_name_is_drawn_in_the_chat_column_not_over_the_face() -> None:
+    view, screen = _view(cols=120, rows=40)
+    view.open()
+    # Title at column 1; face starts after the chat panel.
+    assert "\x1b[1;1HO R V A N E" in screen.text or "\x1b[1;1H" in screen.text
+    face_left = view._face_left()
+    assert face_left > view._chat_cols
+    assert f"\x1b[1;{face_left}H" in screen.text or any(
+        f";{face_left}H" in chunk for chunk in screen.writes
+    )

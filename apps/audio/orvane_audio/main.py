@@ -179,6 +179,9 @@ async def run(
                         )
                         devices_for = open_devices
                     else:
+                        # Cursor (and many IDEs) merge stderr into the same panel as
+                        # stdout; JSON log lines would punch holes in the portrait.
+                        _divert_logs_to_file(data_dir)
                         _log.info(
                             "audio.ready",
                             mode=mode.value,
@@ -218,6 +221,18 @@ async def run(
 
 def _columns() -> int:
     return shutil.get_terminal_size().columns
+
+
+def _divert_logs_to_file(data_dir: Path) -> None:
+    """Send structured logs to a file so they cannot corrupt the alternate-screen UI."""
+    log_dir = data_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log_dir / "orvane-audio.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
 
 
 def _announce(console: TextIO, *, mode: MicMode, data_dir: Path, has_keys: bool) -> None:

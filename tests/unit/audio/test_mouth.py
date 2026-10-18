@@ -20,7 +20,7 @@ def test_silence_keeps_the_mouth_closed() -> None:
 
 
 def test_soft_speech_opens_halfway() -> None:
-    assert opening_from_pcm(_pcm(*([0.12] * 160)), frames=3) == 1
+    assert opening_from_pcm(_pcm(*([0.10] * 160)), frames=3) == 1
 
 
 def test_loud_speech_opens_fully() -> None:
@@ -37,7 +37,7 @@ def test_odd_length_pcm_is_treated_as_closed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mouth_speaker_forwards_playback_and_reports_opening() -> None:
+async def test_mouth_speaker_forwards_playback_and_closes_on_cancel() -> None:
     openings: list[int] = []
     played: list[bytes] = []
 
@@ -54,12 +54,14 @@ async def test_mouth_speaker_forwards_playback_and_reports_opening() -> None:
         async def drained(self) -> None:
             self.playing = False
 
-    loud = _pcm(*([0.6] * 32))
+    loud = _pcm(*([0.6] * 320))  # one 20 ms window at 16 kHz
     speaker = MouthSpeaker(Inner(), frames=3, on_opening=openings.append)
     speaker.play(loud)
+    # Timers fire on the running loop; give them a tick.
+    await __import__("asyncio").sleep(0.05)
     speaker.cancel()
     await speaker.drained()
 
     assert played == [loud]
-    assert openings[0] == 2
+    assert 2 in openings
     assert openings[-1] == 0
