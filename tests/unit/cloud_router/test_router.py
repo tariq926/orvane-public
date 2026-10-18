@@ -124,3 +124,53 @@ async def test_a_new_day_starts_a_new_count(action_ledger: Ledger) -> None:
     now[0] = datetime(2026, 10, 19, 0, 1, tzinfo=UTC)
 
     assert meter.allows()
+
+
+async def test_voice_first_sends_voice_to_the_cloud_on_the_personal_route(
+    action_ledger: Ledger,
+) -> None:
+    settings = _settings(prefer_cloud_for_voice=True)
+    router = CloudRouter(settings, _meter(action_ledger, settings), has_key=lambda: True)
+
+    # Voice uses the cloud even without "ask gemini"; typed does not, unless marked.
+    assert router.route(requested=False, voice=True) is Purpose.CLOUD_PERSONAL
+    assert router.route(requested=False, voice=False) is None
+    assert router.route(requested=True, voice=False) is Purpose.CLOUD_PERSONAL
+    # Voice carries what you say (Personal), so the whole cloud route becomes Personal.
+    assert router.route_purpose is Purpose.CLOUD_PERSONAL
+
+
+async def test_voice_first_still_falls_back_to_local_when_off_or_capped(
+    action_ledger: Ledger,
+) -> None:
+    off = _settings(enabled=False, prefer_cloud_for_voice=True)
+    assert (
+        CloudRouter(off, _meter(action_ledger, off), has_key=lambda: True).route(
+            requested=False, voice=True
+        )
+        is None
+    )
+
+    capped = _settings(prefer_cloud_for_voice=True, daily_request_cap=1)
+    meter = _meter(action_ledger, capped)
+    router = CloudRouter(capped, meter, has_key=lambda: True)
+    await meter.record(Usage(1, 1), route=Purpose.CLOUD_PERSONAL)
+    assert router.route(requested=False, voice=True) is None
+
+
+def test_voice_first_is_off_in_the_shipped_settings() -> None:
+    shipped = load_cloud_settings(Path(__file__).resolve().parents[3] / "config" / "cloud.yaml")
+    assert not shipped.prefer_cloud_for_voice
+
+
+def test_a_local_override_is_used_instead_of_the_shipped_file(tmp_path: Path) -> None:
+    from orvane.cloud_router.settings import resolve_cloud_settings
+
+    (tmp_path / "cloud.yaml").write_text("enabled: false\nprovider: gemini\nmodel: m\n")
+    assert not resolve_cloud_settings(tmp_path).enabled
+
+    (tmp_path / "cloud.local.yaml").write_text(
+        "enabled: true\nprovider: gemini\nmodel: m\nprefer_cloud_for_voice: true\n"
+    )
+    settings = resolve_cloud_settings(tmp_path)
+    assert settings.enabled and settings.prefer_cloud_for_voice

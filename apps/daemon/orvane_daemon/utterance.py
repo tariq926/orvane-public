@@ -401,6 +401,7 @@ async def _stream_plan(
         cloud=services.cloud_router,
         cloud_client=services.cloud_client,
         cloud_requested=cloud_requested,
+        cloud_voice=request.principal == VOICE_PRINCIPAL,
     )
     try:
         async for item in stream_plan_utterance(deps, text):

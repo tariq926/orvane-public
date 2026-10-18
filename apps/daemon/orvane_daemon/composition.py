@@ -33,7 +33,7 @@ from orvane.cloud_router.gemini import GeminiBackend, Usage
 from orvane.cloud_router.keys import CLOUD_KEY_ENTRY
 from orvane.cloud_router.meter import CloudMeter
 from orvane.cloud_router.router import CloudRouter
-from orvane.cloud_router.settings import CLOUD_SETTINGS_FILENAME, load_cloud_settings
+from orvane.cloud_router.settings import resolve_cloud_settings
 from orvane.cognition.client import ModelClient
 from orvane.cognition.ollama import OllamaHttpClient
 from orvane.common.clock import SystemClock
@@ -226,7 +226,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         deps, model_client, session=lambda: gateway.session
     )
     if services.cloud_backend is not None and model_client is not None:
-        settings = load_cloud_settings(deps.config_dir / CLOUD_SETTINGS_FILENAME)
+        settings = resolve_cloud_settings(deps.config_dir)
         services.cloud_client = model_client.with_backend(
             services.cloud_backend, model=settings.model
         )
@@ -260,7 +260,7 @@ def _cloud(
     deps: ServiceDeps, local: ModelClient | None, *, session: Callable[[], SessionId]
 ) -> tuple[CloudRouter | None, GeminiBackend | None]:
     """The Cloud Router and its Gemini backend, or (None, None) when the cloud is off."""
-    settings = load_cloud_settings(deps.config_dir / CLOUD_SETTINGS_FILENAME)
+    settings = resolve_cloud_settings(deps.config_dir)
     if not settings.enabled or local is None:
         return None, None
     meter = CloudMeter(

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Voice-first cloud and open-mic default** (local convenience, still off in the shipped config).
+  - `prefer_cloud_for_voice` in the Cloud Router: when set, a spoken request goes to Gemini
+    first (faster) without needing "ask gemini", and falls back to the local model on any
+    failure, refusal or cap. Because speech carries what you say (Personal), this makes the
+    cloud route Personal; Sensitive and Secret still never leave. Typed requests are
+    unchanged unless marked.
+  - **Per-machine override:** `config/cloud.local.yaml` (git-ignored) is used instead of
+    `config/cloud.yaml` when present, so a machine's cloud settings survive updates and the
+    shipped default stays off.
+  - **Open-mic default** via `scripts/claude-orvane-env.sh` (`ORVANE_MIC_MODE=open`): plain
+    `orvane-audio` listens on voice activity. The code default stays push-to-talk, so other
+    setups and tests are unaffected.
+
 ## 0.4.0 — 2026-10-18 (Web)
 
 Phase 4 Web: online intelligence behind the Glass Box. One egress gate; handles, taint and a

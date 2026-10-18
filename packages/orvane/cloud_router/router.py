@@ -28,14 +28,27 @@ class CloudRouter:
         self._has_key = has_key
 
     @property
-    def route_purpose(self) -> Purpose:
-        """The egress route cloud calls take, fixed by whether Personal data is allowed."""
-        return Purpose.CLOUD_PERSONAL if self._settings.allow_personal else Purpose.CLOUD_PUBLIC
+    def _carries_personal(self) -> bool:
+        """Whether the user has allowed Personal data to the cloud (all planning, or voice)."""
+        return self._settings.allow_personal or self._settings.prefer_cloud_for_voice
 
-    def route(self, *, requested: bool) -> Purpose | None:
-        """The cloud route for a request (`requested`: the user asked for the cloud), or None."""
+    @property
+    def route_purpose(self) -> Purpose:
+        """The egress route cloud calls take: Personal when the user allowed it, else Public."""
+        return Purpose.CLOUD_PERSONAL if self._carries_personal else Purpose.CLOUD_PUBLIC
+
+    def route(self, *, requested: bool, voice: bool = False) -> Purpose | None:
+        """The cloud route for a request, or None to use the local model.
+
+        Args:
+            requested: The user asked for the cloud ("ask gemini ...").
+            voice: The request came from speech; with `prefer_cloud_for_voice` it uses the cloud.
+        """
         if not self._settings.enabled or not self._has_key() or not self._meter.allows():
             return None
-        if requested or self._settings.allow_personal:
-            return self.route_purpose
-        return None
+        use = (
+            requested
+            or self._settings.allow_personal
+            or (voice and self._settings.prefer_cloud_for_voice)
+        )
+        return self.route_purpose if use else None

@@ -100,12 +100,12 @@ def open_daemon_services(  # noqa: PLR0913 - a test builder; every option has a 
     applications = root / "applications"
     applications.mkdir()
     ledger = open_ledger(data_dir=data_dir, master_keys=StaticMasterKeySource())
-    config_dir = CONFIG_DIR
-    if config_overrides:
-        config_dir = root / "config"
-        shutil.copytree(CONFIG_DIR, config_dir)
-        for name, text in config_overrides.items():
-            (config_dir / name).write_text(text, encoding="utf-8")
+    # Always use a copy so a developer's git-ignored config/*.local.yaml never leaks into a
+    # test; tests control configuration only through `config_overrides`.
+    config_dir = root / "daemon-config"
+    shutil.copytree(CONFIG_DIR, config_dir, ignore=shutil.ignore_patterns("*.local.yaml"))
+    for name, text in (config_overrides or {}).items():
+        (config_dir / name).write_text(text, encoding="utf-8")
     screen = FakeScreen()
     deps = ServiceDeps(
         config_dir=config_dir,
