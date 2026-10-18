@@ -79,10 +79,14 @@ ECHO_CANCELLED: Final = EndpointConfig(barge_in_threshold=0.6, barge_in_frames=5
 """Settings for an echo-cancelled microphone: a barge-in needs 0.6 for 160 ms, not 0.8 for 288."""
 
 # Open-mic dogfood: wait longer after speech (~800 ms) so trailing syllables land in the
-# turn, and require a slightly firmer start so room noise is less likely to open a turn.
+# turn. Start a little more readily than PTT, and keep almost a second of pre-roll so the
+# first words are not lost while the VAD is still deciding the turn has begun (dogfood:
+# transcripts that began mid-phrase).
 _OPEN_MIC_END_FRAMES: Final = 25
-_OPEN_MIC_START_THRESHOLD: Final = 0.55
-_OPEN_MIC_START_FRAMES: Final = 4
+_OPEN_MIC_START_THRESHOLD: Final = 0.45
+_OPEN_MIC_START_FRAMES: Final = 3
+_OPEN_MIC_PREROLL_FRAMES: Final = 30
+"""~960 ms at 32 ms/frame — covers a soft onset before the start run."""
 
 
 def endpoint_config(*, echo_cancelled: bool, open_mic: bool = False) -> EndpointConfig:
@@ -90,7 +94,7 @@ def endpoint_config(*, echo_cancelled: bool, open_mic: bool = False) -> Endpoint
 
     Args:
         echo_cancelled: Use the softer barge-in bar when PipeWire/software AEC is active.
-        open_mic: Always-on listening; longer end silence and a firmer start than PTT.
+        open_mic: Always-on listening; longer end silence and a longer pre-roll than PTT.
     """
     base = ECHO_CANCELLED if echo_cancelled else EndpointConfig()
     if not open_mic:
@@ -100,7 +104,12 @@ def endpoint_config(*, echo_cancelled: bool, open_mic: bool = False) -> Endpoint
         start_threshold=_OPEN_MIC_START_THRESHOLD,
         start_frames=_OPEN_MIC_START_FRAMES,
         end_frames=_OPEN_MIC_END_FRAMES,
-        preroll_frames=max(base.preroll_frames, base.barge_in_frames, _OPEN_MIC_START_FRAMES),
+        preroll_frames=max(
+            base.preroll_frames,
+            base.barge_in_frames,
+            _OPEN_MIC_START_FRAMES,
+            _OPEN_MIC_PREROLL_FRAMES,
+        ),
     )
 
 

@@ -206,11 +206,11 @@ def test_the_settings_follow_whether_echo_is_cancelled() -> None:
     assert endpoint_config(echo_cancelled=False) == EndpointConfig()
 
 
-def test_open_mic_waits_longer_to_end_and_starts_firmer() -> None:
+def test_open_mic_waits_longer_to_end_and_keeps_a_long_preroll() -> None:
     open_cfg = endpoint_config(echo_cancelled=True, open_mic=True)
     assert open_cfg.end_frames > ECHO_CANCELLED.end_frames
-    assert open_cfg.start_threshold > ECHO_CANCELLED.start_threshold
-    assert open_cfg.start_frames > ECHO_CANCELLED.start_frames
+    assert open_cfg.preroll_frames > ECHO_CANCELLED.preroll_frames
+    assert open_cfg.start_threshold <= ECHO_CANCELLED.start_threshold
 
 
 def test_with_echo_cancelled_a_barge_in_is_easier_but_still_above_a_start() -> None:
