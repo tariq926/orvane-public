@@ -40,6 +40,8 @@ sudo apt install libportaudio2      # the microphone and speaker library
 orvane models download whisper-small-en-int8 piper-en-us-ljspeech-medium silero-vad-v6
 # optional streaming partials + Moonshine fallback:
 # orvane models download zipformer-en-streaming-int8 moonshine-base-en-int8
+# optional, most accurate recognizer (~1 GB, ~2 s slower per turn; used once installed, ADR 0030):
+# orvane models download whisper-large-v3-turbo-int8
 orvane-daemon                       # terminal 1: wait about 5 s for voice to load
 orvane-audio                        # terminal 2: the microphone opens once connected
 ```

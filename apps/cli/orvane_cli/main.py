@@ -7,7 +7,7 @@ import getpass
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -28,7 +28,7 @@ from orvane.cloud_router.settings import CloudSettings
 from orvane.glassbox import egress_gate
 from orvane.glassbox.egress_gate import Purpose
 from orvane.kernel.risk import Reversibility
-from orvane.models.manifest import ModelFile
+from orvane.models.manifest import ModelFile, ModelManifest
 from orvane.models.store import ModelStore
 from orvane_daemon.auth import load_or_create_client_token
 
@@ -478,8 +478,27 @@ def _model_store() -> ModelStore:
     return ModelStore(default_data_dir() / MODELS_DIRNAME, manifest)
 
 
-def _selected(store: ModelStore, requested: list[str]) -> list[str]:
-    return requested or [model.id for model in store.manifest.models]
+def models_to_download(manifest: ModelManifest, requested: Sequence[str]) -> list[str]:
+    """What `orvane models download` fetches: the models named, else every non-optional one.
+
+    Optional models (large upgrades such as Whisper large-v3-turbo) are fetched only by name.
+    """
+    return list(requested) or [model.id for model in manifest.models if not model.optional]
+
+
+def models_to_verify(store: ModelStore, requested: Sequence[str]) -> list[str]:
+    """What `orvane models verify` checks: the models named, else the installed ones.
+
+    That is the default set plus any optional model that is installed, so skipping an optional
+    download is not a failure.
+    """
+    if requested:
+        return list(requested)
+    return [
+        model.id
+        for model in store.manifest.models
+        if not model.optional or store.directory(model.id).exists()
+    ]
 
 
 def _announce(model_id: str, pinned: ModelFile) -> None:
@@ -487,14 +506,14 @@ def _announce(model_id: str, pinned: ModelFile) -> None:
 
 
 def cmd_models_download(args: argparse.Namespace) -> None:
-    """Download and verify pinned models (all of them unless ids are given)."""
+    """Download and verify pinned models (every non-optional one unless ids are given)."""
     from orvane.models.download import download_client, fetch_model
     from orvane.models.errors import ModelSupplyError
 
     try:
         store = _model_store()
         with download_client() as client:
-            for model_id in _selected(store, args.ids):
+            for model_id in models_to_download(store.manifest, args.ids):
                 fetch_model(store, model_id, client, on_download=partial(_announce, model_id))
                 print(f"{model_id}: ok")
     except ModelSupplyError as err:
@@ -619,13 +638,13 @@ def cloud_status_lines(settings: CloudSettings, *, has_key: bool) -> tuple[str, 
 
 
 def cmd_models_verify(args: argparse.Namespace) -> None:
-    """Check stored models against their pins (all of them unless ids are given)."""
+    """Check stored models against their pins (the installed ones unless ids are given)."""
     from orvane.models.errors import ModelSupplyError
 
     failed = False
     try:
         store = _model_store()
-        for model_id in _selected(store, args.ids):
+        for model_id in models_to_verify(store, args.ids):
             try:
                 store.verify(model_id)
             except ModelSupplyError as err:

@@ -1,6 +1,7 @@
 """Speech to text in the daemon: Whisper (preferred) or Moonshine via sherpa-onnx (ADR 0012).
 
 Models load only from a `VerifiedModel`, so every file has matched its pin (ADR 0011).
+Whisper large-v3-turbo is used when installed (opt-in, more accurate), else small.en.
 Decoding is CPU-bound and blocking, so it runs in a worker thread; one turn is decoded at a time,
 which bounds CPU use when a barge-in starts a new turn while the old one is still transcribing.
 
@@ -19,7 +20,9 @@ import array
 import asyncio
 import re
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final, Protocol, Self, final
 
 import numpy as np
@@ -32,8 +35,13 @@ from orvane.voice.errors import SpeechEngineError
 from orvane.voice.protocol import SAMPLE_BYTES, SAMPLE_RATE
 
 WHISPER_MODEL_ID: Final = "whisper-small-en-int8"
+WHISPER_TURBO_MODEL_ID: Final = "whisper-large-v3-turbo-int8"
+"""Whisper large-v3-turbo: far better with accents and connected speech, slower; opt-in."""
 MOONSHINE_MODEL_ID: Final = "moonshine-base-en-int8"
 DEFAULT_THREADS: Final = 2
+TURBO_THREADS: Final = 4
+"""Measured on a 4-core laptop (i5-10310U), one 5.5 s turn: 6.1 s at 2 threads, 4.2 s at 4,
+5.3 s at 8 (hyperthreads share cores). One thread per physical core of a typical laptop."""
 _FULL_SCALE: Final = 32768.0
 # Boost only when the peak is clearly quiet; leave loud speech alone.
 _BOOST_BELOW: Final = 0.35
@@ -74,10 +82,30 @@ _MOONSHINE_FILES: Final = (
     "cached_decode.int8.onnx",
     "tokens.txt",
 )
-_WHISPER_FILES: Final = (
-    "small.en-encoder.int8.onnx",
-    "small.en-decoder.int8.onnx",
-    "small.en-tokens.txt",
+
+
+@dataclass(frozen=True, slots=True)
+class _WhisperBuild:
+    """One Whisper model's files and the CPU threads it decodes fastest with."""
+
+    encoder: str
+    decoder: str
+    tokens: str
+    threads: int
+
+
+_WHISPER_BUILDS: Final[Mapping[str, _WhisperBuild]] = MappingProxyType(
+    {
+        WHISPER_TURBO_MODEL_ID: _WhisperBuild(
+            "turbo-encoder.int8.onnx", "turbo-decoder.int8.onnx", "turbo-tokens.txt", TURBO_THREADS
+        ),
+        WHISPER_MODEL_ID: _WhisperBuild(
+            "small.en-encoder.int8.onnx",
+            "small.en-decoder.int8.onnx",
+            "small.en-tokens.txt",
+            DEFAULT_THREADS,
+        ),
+    }
 )
 
 
@@ -98,7 +126,7 @@ WhisperFactory = Callable[..., sherpa_onnx.OfflineRecognizer]
 
 @final
 class WhisperRecognizer:
-    """Whisper small.en via sherpa-onnx; preferred finals engine for conversational English."""
+    """Whisper (large-v3-turbo or small.en) via sherpa-onnx; the preferred finals engine."""
 
     def __init__(self, recognizer: sherpa_onnx.OfflineRecognizer) -> None:
         """Wrap a loaded recognizer; use `load` to create one from a verified model."""
@@ -109,17 +137,25 @@ class WhisperRecognizer:
         cls,
         model: VerifiedModel,
         *,
-        threads: int = DEFAULT_THREADS,
+        threads: int | None = None,
         factory: WhisperFactory = sherpa_onnx.OfflineRecognizer.from_whisper,
     ) -> Self:
-        """Load Whisper small.en from `model`. Blocking.
+        """Load a Whisper model from `model`, decoding English only. Blocking.
+
+        Args:
+            model: Verified Whisper large-v3-turbo or small.en.
+            threads: CPU threads; by default the count measured fastest for that model.
+            factory: Builds the runtime recognizer (replaced in tests).
 
         Raises:
-            SpeechEngineError: `model` is not Whisper small.en, or the runtime refused to load it.
+            SpeechEngineError: `model` is not a known Whisper, or the runtime refused to load it.
         """
-        if model.entry.id != WHISPER_MODEL_ID:
-            raise SpeechEngineError(f"speech to text needs {WHISPER_MODEL_ID}")
-        encoder, decoder, tokens = (str(model.path(name)) for name in _WHISPER_FILES)
+        build = _WHISPER_BUILDS.get(model.entry.id)
+        if build is None:
+            raise SpeechEngineError(f"speech to text needs {' or '.join(_WHISPER_BUILDS)}")
+        encoder, decoder, tokens = (
+            str(model.path(name)) for name in (build.encoder, build.decoder, build.tokens)
+        )
         failure: str | None = None
         try:
             recognizer = factory(
@@ -128,7 +164,7 @@ class WhisperRecognizer:
                 tokens=tokens,
                 language="en",
                 task="transcribe",
-                num_threads=threads,
+                num_threads=build.threads if threads is None else threads,
             )
         except (RuntimeError, ValueError, TypeError) as err:
             failure = type(err).__name__

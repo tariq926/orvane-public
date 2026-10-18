@@ -95,6 +95,8 @@ class ModelEntry(BaseModel):
     license: str = Field(pattern=r"^[A-Za-z0-9.+-]{1,64}$")
     """SPDX identifier of the weights' licence, which can differ from the runtime's."""
     files: Annotated[tuple[ModelFile, ...], Field(min_length=1, max_length=64)]
+    optional: bool = False
+    """Left out of a bare `orvane models download`; fetched only when named (large upgrades)."""
 
     @model_validator(mode="after")
     def _unique_paths(self) -> Self:
