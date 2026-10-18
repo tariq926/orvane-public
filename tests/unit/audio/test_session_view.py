@@ -75,6 +75,8 @@ def test_reply_sets_speaking_and_mouth_closes_to_listening() -> None:
     view.set_opening(min(2, view.mouth_frames - 1))
     assert view._mouth > 0
     view.set_opening(0)
+    assert view._status is SessionStatus.SPEAKING
+    view.playback_ended()
     assert view._status is SessionStatus.LISTENING
     view.close()
     assert "\x1b[?1049l" in screen.text

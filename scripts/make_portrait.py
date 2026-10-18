@@ -44,8 +44,8 @@ MAX_OPEN = 52
 EYE_Y = (390, 460)
 """The band of the irises, in source pixels."""
 WIDTHS = (40, 52, 64, 80, 96)
-OPENINGS = (0.0, 0.45, 1.0)
-"""The mouth closed, half open and open, as fractions of `MAX_OPEN`."""
+OPENINGS = (0.0, 0.08, 0.16, 0.28, 0.42, 0.58, 0.72, 0.86, 1.0)
+"""Mouth closed through wide open, as fractions of `MAX_OPEN` (one frame per step)."""
 CELL = (8, 16)
 """Glyph bitmap size (width, height): a terminal cell is about twice as tall as wide."""
 GLYPHS = "".join(chr(code) for code in range(32, 127))

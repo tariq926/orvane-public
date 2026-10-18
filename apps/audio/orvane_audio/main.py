@@ -200,6 +200,7 @@ async def run(
                                         devices.speaker,
                                         frames=view.mouth_frames,
                                         on_opening=view.set_opening,
+                                        on_playback_end=view.playback_ended,
                                     ),
                                 )
 

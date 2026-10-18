@@ -193,7 +193,16 @@ class SessionView:
         if index:
             self._status = SessionStatus.SPEAKING
         self._paint_mouth(frames[index])
-        if index == 0 and self._status is SessionStatus.SPEAKING:
+        if index == 0 and self._status is SessionStatus.SPEAKING and not self._replying:
+            self._status = SessionStatus.LISTENING
+            self._draw_status()
+
+    def playback_ended(self) -> None:
+        """Called when reply audio finishes; mouth may close and status returns to listening."""
+        if self._mouth != 0:
+            self._mouth = 0
+            self._paint_mouth(self._size.frames[0])
+        if self._status is SessionStatus.SPEAKING:
             self._status = SessionStatus.LISTENING
             self._draw_status()
 

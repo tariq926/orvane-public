@@ -59,7 +59,7 @@ def test_the_shipped_portrait_has_sizes_each_with_an_opening_mouth() -> None:
     assert widths == sorted(widths)
     assert len(widths) >= 3
     for size in portrait.sizes:
-        assert len(size.frames) >= 3  # closed, half open, open
+        assert len(size.frames) >= 5  # closed through several openings
         closed, *opened = size.frames
         # Opening the mouth changes only the lips and below; the eyes and brow never move.
         for frame in opened:
