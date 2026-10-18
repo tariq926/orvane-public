@@ -65,7 +65,24 @@ def parameters_for(tool_id: str) -> dict[str, object]:  # noqa: PLR0911 - one sc
     if tool_id == "apps.open":
         return {
             **_OBJECT,
-            "properties": {"app_id": {"type": "string"}},
+            "properties": {
+                "app_id": {
+                    "type": "string",
+                    "description": "The app's name as the user said it, such as VLC or files",
+                }
+            },
+            "required": ["app_id"],
+            "additionalProperties": False,
+        }
+    if tool_id == "apps.close":
+        return {
+            **_OBJECT,
+            "properties": {
+                "app_id": {
+                    "type": "string",
+                    "description": "The app's name as the user said it, such as VLC",
+                }
+            },
             "required": ["app_id"],
             "additionalProperties": False,
         }

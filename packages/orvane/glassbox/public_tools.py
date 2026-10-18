@@ -11,6 +11,7 @@ PUBLIC_TOOLS: Final = frozenset(
         "files.delete",
         "system.set_volume",
         "apps.open",
+        "apps.close",
         "notes.create",
         "system.type_text",
     }

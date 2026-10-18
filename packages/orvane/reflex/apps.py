@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from fractions import Fraction
 from types import MappingProxyType
-from typing import Final, TypeAlias, final
+from typing import Final, Protocol, TypeAlias, final
 
 from orvane.reflex.budget import WorkBudget
 from orvane.reflex.catalog import AppId
@@ -24,16 +24,19 @@ from orvane.reflex.similarity import (
     edit_distance_lower_bound,
 )
 
-MAX_APPS: Final = 256
-"""Most apps one resolver holds; with `MAX_NAMES_PER_APP`, sized so an utterance can fuzzily
-resolve all its app spans within its work budget. Desktops typically list 100 to 300 apps; with
-more, the platform layer passes the most relevant (for example, the most recently used)."""
+MAX_APPS: Final = 640
+"""Most apps the reflex resolver holds; with `MAX_NAMES_PER_APP`, sized so an utterance can
+fuzzily resolve all its app spans within its work budget (checked at this limit by the matcher's
+tests; 768 no longer fits). Desktops list 100 to 600 apps (Parrot OS about 560); with more, the
+platform layer passes the most useful, and resolves names over all of them elsewhere."""
+MAX_CATALOG_APPS: Final = 4096
+"""Most apps a resolver may hold when it is given its own, larger budget (`capacity`)."""
 
 MAX_ALIASES: Final = 512
 """Most learned aliases one resolver holds."""
 
-MAX_NAMES_PER_APP: Final = 2
-"""Most names one app may be known by: its display name and a short name."""
+MAX_NAMES_PER_APP: Final = 3
+"""Most names one app may be known by: its display name, its kind and a short name."""
 
 MAX_NAME_CHARS: Final = 128
 """Longest app name or alias."""
@@ -113,22 +116,33 @@ class AppResolver:
         self,
         apps: Sequence[AppEntry] = (),
         aliases: Mapping[str, AppId] = MappingProxyType({}),
+        *,
+        capacity: int = MAX_APPS,
     ) -> None:
         """Index `apps` and `aliases` (phrase to app id) by their normalised words.
 
         An alias may name an app that is not installed; it then resolves as unknown.
 
+        Args:
+            apps: The installed apps and their names.
+            aliases: Learned phrases for apps.
+            capacity: The most apps it holds: `MAX_APPS` for the reflex, whose utterance budget
+                is sized for it; up to `MAX_CATALOG_APPS` for a caller with its own budget.
+
         Raises:
             ValueError: If there are too many apps or aliases, two apps share an id, an alias is
                 not a usable name, or two aliases with the same words name different apps.
         """
-        if len(apps) > MAX_APPS:
-            raise ValueError(f"a resolver holds at most {MAX_APPS} apps")
+        if not 0 < capacity <= MAX_CATALOG_APPS:
+            raise ValueError(f"a resolver's capacity is 1 to {MAX_CATALOG_APPS} apps")
+        if len(apps) > capacity:
+            raise ValueError(f"a resolver holds at most {capacity} apps")
         if len(aliases) > MAX_ALIASES:
             raise ValueError(f"a resolver holds at most {MAX_ALIASES} aliases")
         if len({app.app_id for app in apps}) != len(apps):
             raise ValueError("app ids must be unique")
         self._installed = frozenset(app.app_id for app in apps)
+        self._ids = _index_ids(apps)
         self._names = tuple(_Name.of(app.app_id, words) for app in apps for words in _names(app))
         self._aliases = _index_aliases(aliases)
         exact: dict[Tokens, list[_Name]] = {}
@@ -144,15 +158,29 @@ class AppResolver:
             (length, tuple(names)) for length, names in sorted(by_length.items())
         )
 
+    @property
+    def installed(self) -> frozenset[AppId]:
+        """Every app it knows."""
+        return self._installed
+
+    def current(self) -> AppResolver:
+        """Itself: a fixed resolver is its own `AppSource`."""
+        return self
+
     def resolve_exact(self, phrase: Tokens) -> AppResolution:
-        """Return the app `phrase` names by alias or exact name, or why there is none.
+        """Return the app `phrase` names by alias, id or exact name, or why there is none.
 
         An alias whose app is not installed is unknown, even if an installed app has that name:
-        the alias records which app the user means, and opening another would be a guess.
+        the alias records which app the user means, and opening another would be a guess. A phrase
+        that is exactly an app's id names that app, even if others share its display name ("open
+        firefox" with firefox and firefox-selector both called "Firefox").
         """
         alias = self._aliases.get(phrase)
         if alias is not None:
             return ResolvedApp(alias) if alias in self._installed else AppResolutionFailure.UNKNOWN
+        by_id = self._ids.get(phrase)
+        if by_id is not None:
+            return ResolvedApp(by_id)
         exact = {name.app_id for name in self._exact.get(phrase, ())}
         if not exact:
             return AppResolutionFailure.UNKNOWN
@@ -189,6 +217,24 @@ class AppResolver:
                     if name.app_id not in best or score > best[name.app_id]:
                         best[name.app_id] = score
         return _decide(best)
+
+
+class AppSource(Protocol):
+    """Where the reflex gets the installed apps for each utterance, so the list can change."""
+
+    def current(self) -> AppResolver:
+        """The resolver to use now; it must not do blocking work."""
+        ...
+
+
+def _index_ids(apps: Sequence[AppEntry]) -> Mapping[Tokens, AppId]:
+    """Each app's id as words; two ids that read the same are left out, so neither is chosen."""
+    found: dict[Tokens, list[AppId]] = {}
+    for app in apps:
+        words = tokenize(app.app_id.value)
+        if words:
+            found.setdefault(words, []).append(app.app_id)
+    return MappingProxyType({words: ids[0] for words, ids in found.items() if len(ids) == 1})
 
 
 def _decide(scores: Mapping[AppId, Fraction]) -> AppResolution:

@@ -64,6 +64,10 @@ SPOKEN_DENIED: Final = "Sorry, I can't do that."
 SPOKEN_ASK_YES: Final = "To approve, type orvane approve, or say no."
 SPOKEN_ASK_CODE: Final = "To approve, type orvane approve and the code on the Orvane screen."
 SPOKEN_ASK_SYSTEM: Final = "To approve, type orvane approve, then enter your password when asked."
+SPOKEN_ASK_WINDOW: Final = "I've opened a window for it: click Approve or Decline."
+SPOKEN_ASK_WINDOW_SYSTEM: Final = (
+    "I've opened a window for it: click Approve, then enter your password when asked."
+)
 SPOKEN_DECLINED: Final = "Okay, I won't."
 _SPOKEN_REFUSALS: Final = MappingProxyType(
     {
@@ -75,6 +79,10 @@ _SPOKEN_REFUSALS: Final = MappingProxyType(
         "NoSuchApprovalError": "There's nothing waiting for a yes.",
         "InvalidArgumentsError": "I can't do that: it reaches outside what I'm allowed to touch.",
         "ProtectedPathError": "I won't delete that. It's protected.",
+        "NotOpenedByOrvaneError": (
+            "I didn't open that, so I won't close it. I only close apps I opened."
+        ),
+        "CloseUnavailableError": "I can't close apps politely on this desktop, so I left it open.",
         "FlowDeniedError": "I won't do that. Part of it came from something you didn't write.",
         "UnknownHandleError": "I won't do that. It referred to something I wasn't given.",
         "HandleInterpolationError": "I won't do that. Outside content was mixed into it.",
@@ -195,9 +203,12 @@ def _approval(outcome: NeedsApproval | Declined) -> str:
     if isinstance(outcome, Declined):
         return SPOKEN_DECLINED
     card = outcome.card
-    ask = {Factor.ASK: SPOKEN_ASK_YES, Factor.CODE: SPOKEN_ASK_CODE}.get(
-        card.factor, SPOKEN_ASK_SYSTEM
-    )
+    if outcome.window:
+        ask = SPOKEN_ASK_WINDOW_SYSTEM if card.factor is Factor.SYSTEM else SPOKEN_ASK_WINDOW
+    else:
+        ask = {Factor.ASK: SPOKEN_ASK_YES, Factor.CODE: SPOKEN_ASK_CODE}.get(
+            card.factor, SPOKEN_ASK_SYSTEM
+        )
     return f"{card.summary}. {card.consequence} {ask}"
 
 

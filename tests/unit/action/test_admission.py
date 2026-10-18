@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fakes.actions import Phase1Ports
 
-from orvane.action.errors import InvalidArgumentsError
+from orvane.action.errors import InvalidArgumentsError, NotOpenedByOrvaneError
 from orvane.action.registry import ToolRegistry, load_manifests
 from orvane.action.types import Args, ToolInvocation
 from orvane.glassbox.modes import ModeDefinition
@@ -30,6 +30,7 @@ ADMITTED: list[tuple[str, Args]] = [
     ("files.delete", {"path": "Old/b.txt"}),
     ("system.set_volume", {"level": 40}),
     ("apps.open", {"app_id": "firefox"}),
+    ("apps.open", {"app_id": "VLC media player"}),
     ("notes.create", {"title": "t", "body": "b"}),
     ("system.type_text", {"text": "hello"}),
 ]
@@ -49,6 +50,9 @@ REFUSED: list[tuple[str, Args]] = [
     ("system.set_volume", {"level": 400}),
     ("system.set_volume", {"level": 10, "delta": 5}),
     ("apps.open", {"app_id": "../../bin/sh"}),
+    ("apps.open", {"app_id": "vlc; rm -rf ~"}),
+    ("apps.close", {"app_id": "vlc; rm -rf ~"}),
+    ("apps.open", {"app_id": " leading space"}),
     ("notes.create", {"title": "", "body": "b"}),
     ("system.type_text", {"text": ""}),
 ]
@@ -110,3 +114,13 @@ async def test_an_impossible_delete_is_refused_without_a_card(
     assert gateway.approvals.cards() == ()
     assert ports.screen.codes == []
     assert all(e.record.event.type != "approval.requested" for e in action_ledger.iter_events())
+
+
+async def test_closing_an_app_orvane_did_not_open_is_refused_for_that_reason(
+    tmp_path: Path,
+) -> None:
+    registry = Phase1Ports(home=tmp_path).registry()
+
+    # Its own reason, not "the arguments could never run": the user is told why.
+    with pytest.raises(NotOpenedByOrvaneError):
+        await registry.admit(ToolInvocation("apps.close", {"app_id": "vlc"}))

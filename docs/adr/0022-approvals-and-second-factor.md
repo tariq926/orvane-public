@@ -1,6 +1,6 @@
 # 0022: Approvals are server-held cards with an out-of-band typed code for tier 3
 
-**Status:** accepted
+**Status:** accepted (amended by ADR 0034: the approval window)
 **Date:** 2026-10-16
 
 ## Context

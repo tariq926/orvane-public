@@ -294,3 +294,46 @@ def test_failed_authentications_count_down_and_then_close_the_approval(
 def test_only_a_code_or_the_system_password_can_be_the_strong_factor(screen: _Screen) -> None:
     with pytest.raises(ValueError, match="strong factor"):
         ApprovalBook(screen, strong=Factor.ASK)
+
+
+# A click in Orvane's own approval window
+
+
+def test_a_click_in_the_approval_window_grants_like_a_typed_yes(book: ApprovalBook) -> None:
+    card = _open(book, MOVE)
+
+    granted = book.take(card.approval, approver=Approver.DESKTOP)
+
+    assert granted.invocation == ToolInvocation(MOVE.tool, MOVE.args, confirmed=True)
+
+
+def test_a_click_never_replaces_the_system_password(system_book: ApprovalBook) -> None:
+    card = _open(system_book, DELETE)
+
+    with pytest.raises(SecondFactorRequiredError):
+        system_book.take(card.approval, approver=Approver.DESKTOP)
+    granted = system_book.take(card.approval, approver=Approver.DESKTOP, system_authenticated=True)
+
+    assert granted.invocation.confirmed
+
+
+def test_a_click_never_replaces_the_code_shown_on_screen(
+    book: ApprovalBook, screen: _Screen
+) -> None:
+    card = _open(book, DELETE)
+
+    with pytest.raises(SecondFactorRequiredError):
+        book.take(card.approval, approver=Approver.DESKTOP)
+    assert book.take(card.approval, approver=Approver.DESKTOP, code=screen.codes[-1])
+
+
+@pytest.mark.parametrize("invocation", [MOVE, DELETE])
+def test_voice_still_never_grants_anything_once_clicks_are_accepted(
+    system_book: ApprovalBook, invocation: ToolInvocation
+) -> None:
+    card = _open(system_book, invocation)
+
+    with pytest.raises(TypedApprovalRequiredError):
+        system_book.take(card.approval, approver=Approver.VOICE, system_authenticated=True)
+    with pytest.raises(TypedApprovalRequiredError):
+        system_book.ready(card.approval, approver=Approver.VOICE)

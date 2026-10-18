@@ -29,7 +29,9 @@ def unconfirmed_message(rollback: Rollback) -> str:
 
 NOTHING_TO_UNDO: Final = "There's nothing to undo."
 CANNOT_EVER_UNDO: Final = "That can't be undone."
-CANNOT_CLOSE_APPS: Final = "I can't close apps yet."
+CANNOT_CLOSE_APPS: Final = (
+    "Undo doesn't close apps. Say close and the app's name, and I'll close it."
+)
 CANNOT_UNDO_YET: Final = "I can't undo that yet."
 
 

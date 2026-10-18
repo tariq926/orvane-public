@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -22,14 +24,19 @@ from orvane.glassbox.self_audit import Status
 from orvane.kernel.bus import EventBus
 from orvane.kernel.keychain import KeyringMasterKeySource, MasterKeySource
 from orvane_daemon.api import DaemonApi
+from orvane_daemon.apps_refresh import keep_apps_current
 from orvane_daemon.auth import load_or_create_client_token
 from orvane_daemon.composition import DaemonServices, ServiceDeps, build_services
+from orvane_daemon.desktop_approval import ApprovalWindows, NotifySend
 from orvane_daemon.doctor import run_audit
 from orvane_daemon.polkit import PolkitAuthenticator, own_identity, polkit_installed
 from orvane_daemon.speech import open_speech_engines, serve_voice
 from orvane_daemon.stack import default_data_dir, home_trash_dir, new_session_id, open_ledger
+from orvane_daemon.utterance import refusal
+from orvane_daemon.voice import spoken_reply
 
 DEFAULT_HOST: Final = "127.0.0.1"
+APPROVAL_WINDOW_ENV: Final = "ORVANE_APPROVAL_WINDOW"
 DEFAULT_PORT: Final = 8741
 
 _log = get_logger(__name__)
@@ -83,6 +90,8 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         system_auth=await asyncio.to_thread(system_password),
     )
     services, http = build_services(deps)
+    services.approval_windows = windows = approval_windows(services, os.environ)
+    _log.info("approval.window", available=windows is not None)
     cancelled = await services.gateway.cancel_held()
     if cancelled:
         # Countdowns from the last run were never seen through: nothing irreversible happens.
@@ -109,11 +118,15 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
         name="voice",
     )
     voice.add_done_callback(_report_voice_failure)
+    background = {voice}
+    if services.app_catalog is not None:
+        background.add(asyncio.create_task(keep_apps_current(services.app_catalog), name="apps"))
     try:
         await server.serve_forever()
     finally:
-        voice.cancel()
-        await asyncio.wait({voice})
+        for task in background:
+            task.cancel()
+        await asyncio.wait(background)
         await services.gateway.aclose()
         if services.web_reader is not None:
             await services.web_reader.aclose()
@@ -121,10 +134,32 @@ async def run(paths: DaemonPaths, *, token: str, master_keys: MasterKeySource) -
             await services.web_searcher.aclose()
         if services.cloud_backend is not None:
             await services.cloud_backend.aclose()
+        if windows is not None:
+            await windows.aclose()
         if http is not None:
             await http.aclose()
         bus.close()
         ledger.close()
+
+
+def approval_windows(
+    services: DaemonServices, environ: Mapping[str, str]
+) -> ApprovalWindows | None:
+    """Orvane's approval window, when there is a desktop to show it on (ADR 0034).
+
+    `ORVANE_APPROVAL_WINDOW=off` keeps approvals in the terminal only.
+    """
+    if environ.get(APPROVAL_WINDOW_ENV, "on").lower() == "off":
+        return None
+    if not (environ.get("WAYLAND_DISPLAY") or environ.get("DISPLAY")):
+        return None
+    if importlib.util.find_spec("tkinter") is None:
+        return None
+    return ApprovalWindows(
+        services.gateway,
+        notifier=NotifySend(),
+        describe=lambda err: spoken_reply(refusal(err)),
+    )
 
 
 async def _audit_or_refuse(services: DaemonServices, config_dir: Path) -> None:

@@ -18,6 +18,7 @@ from fakes.scripted_backend import (
     scripted_model_client,
     sequenced_model_client,
 )
+from orvane.action.ports import NoOpenedApps, OpenedApps
 from orvane.cognition.backend import StreamChunk
 from orvane.kernel.bus import EventBus
 from orvane.online.search import SearchCache
@@ -79,6 +80,7 @@ def open_daemon_services(  # noqa: PLR0913 - a test builder; every option has a 
     search_cache: SearchCache | None = None,
     config_overrides: dict[str, str] | None = None,
     cloud: httpx.AsyncBaseTransport | None = None,
+    opened_apps: OpenedApps | None = None,
 ) -> DaemonUnderTest:
     """Build daemon services under `root` whose reasoner answers with `model`, then stops.
 
@@ -92,6 +94,7 @@ def open_daemon_services(  # noqa: PLR0913 - a test builder; every option has a 
         search_cache: The search cache, for tests that move its clock.
         config_overrides: Configuration files to replace, by name, in a copy of `config/`.
         cloud: The cloud model's API, for Cloud Router tests; none is reached otherwise.
+        opened_apps: The apps Orvane opened, for closing tests; none by default.
     """
     home = root / "home"
     home.mkdir()
@@ -111,6 +114,8 @@ def open_daemon_services(  # noqa: PLR0913 - a test builder; every option has a 
         config_dir=config_dir,
         home=home,
         applications=applications,
+        app_dirs=(applications,),
+        opened_apps=opened_apps or NoOpenedApps(),
         bus=EventBus(ledger),
         ledger=ledger,
         session=new_session_id(),

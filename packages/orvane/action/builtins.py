@@ -4,20 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from orvane.action.errors import CannotHoldError, ExecutionError, ProtectedPathError
+from orvane.action.errors import (
+    CannotHoldError,
+    CloseUnavailableError,
+    ExecutionError,
+    NotOpenedByOrvaneError,
+    ProtectedPathError,
+)
 from orvane.action.ports import (
     AppLauncher,
+    AppNames,
     FileStore,
     FolderStore,
     HoldingArea,
+    NoAppNames,
+    NoOpenedApps,
     NotesStore,
+    OpenedApp,
+    OpenedApps,
     VolumeControl,
 )
 from orvane.action.types import Args, ToolEffect, ToolInvocation
@@ -108,12 +120,36 @@ class SetVolumeArgs(BaseModel):
         return self
 
 
+_ID_WORDS: Final = re.compile(r"[\s._+-]+")
+
+
 class OpenAppArgs(BaseModel):
     """Arguments for `apps.open`."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    app_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+    app_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]*$")
+    """The app's desktop entry id, or its name as the user said it ("VLC media player"). It is
+    never run: only an installed app it resolves to is launched."""
+
+
+class CloseAppArgs(BaseModel):
+    """Arguments for `apps.close`: as for `apps.open`, the app's id or its name."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    app_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._+-]*$")
+
+
+def _opened_by_words(name: str, running: Sequence[OpenedApp]) -> str | None:
+    """The one app Orvane opened whose id holds every word of `name` ("firefox", firefox-esr).
+
+    Only the few apps Orvane opened are compared, so a loose match cannot reach anything else;
+    words that fit two of them fit neither.
+    """
+    words = set(_ID_WORDS.split(name.lower())) - {""}
+    fits = {app.app_id for app in running if words <= set(_ID_WORDS.split(app.app_id.lower()))}
+    return fits.pop() if words and len(fits) == 1 else None
 
 
 class DeleteArgs(BaseModel):
@@ -169,6 +205,10 @@ class BuiltinTools:
     notes: NotesStore
     home: Path
     holding: HoldingArea
+    app_names: AppNames = field(default_factory=NoAppNames)
+    """How `apps.open` and `apps.close` turn an app's name into its id."""
+    opened: OpenedApps = field(default_factory=NoOpenedApps)
+    """The apps Orvane opened, which are the only ones `apps.close` closes."""
 
     async def files_create_folder(self, args: Args) -> ToolEffect:
         """Create a folder under the configured home directory."""
@@ -227,8 +267,10 @@ class BuiltinTools:
     async def apps_open(self, args: Args) -> ToolEffect:
         """Launch an installed application."""
         parsed = parse_args(OpenAppArgs, args)
+        # Resolving a name can rescan the installed apps, which reads files.
+        app_id = await asyncio.to_thread(self.app_names.app_id_for, parsed.app_id) or parsed.app_id
         try:
-            receipt = self.apps.launch(parsed.app_id)
+            receipt = self.apps.launch(app_id)
         except OSError as err:
             raise ExecutionError("could not open that application") from err
         result: dict[str, object] = {
@@ -293,6 +335,41 @@ class BuiltinTools:
         await asyncio.to_thread(self.holding.purge, Path(parsed.held))
         return ToolEffect({"held": parsed.held})
 
+    async def apps_close(self, args: Args) -> ToolEffect:
+        """Close the windows of an app Orvane opened, politely; never an app the user opened.
+
+        Raises:
+            NotOpenedByOrvaneError: No running copy of that app was opened by Orvane.
+            CloseUnavailableError: The desktop cannot close it the way its close button does.
+        """
+        parsed, app_id, units = await asyncio.to_thread(self._closable, args)
+        failed = False
+        for unit in units:
+            try:
+                await asyncio.to_thread(self.opened.ask_to_close, unit)
+            except (OSError, ValueError):
+                failed = True
+                break
+        if failed:
+            raise CloseUnavailableError("the desktop could not close it politely")
+        return ToolEffect({"app_id": parsed.app_id, "desktop_entry": app_id, "units": units})
+
+    def _closable(self, args: Args) -> tuple[CloseAppArgs, str, list[str]]:
+        """The app `args` names and the scopes Orvane opened it in. Blocking.
+
+        Raises:
+            NotOpenedByOrvaneError: No running copy of it was opened by Orvane.
+        """
+        parsed = parse_args(CloseAppArgs, args)
+        running = self.opened.running()
+        app_id = self.app_names.app_id_for(parsed.app_id) or _opened_by_words(
+            parsed.app_id, running
+        )
+        units = [app.unit for app in running if app.app_id == app_id]
+        if not units:
+            raise NotOpenedByOrvaneError("Orvane did not open that app")
+        return parsed, app_id or parsed.app_id, units
+
     def admissions(self) -> dict[str, Callable[[Args], Awaitable[None]]]:
         """Each tool's admission check: the same parsing and containment its handler applies.
 
@@ -312,6 +389,8 @@ class BuiltinTools:
             "files.move": check(self._move),
             "system.set_volume": check(lambda args: parse_args(SetVolumeArgs, args)),
             "apps.open": check(lambda args: parse_args(OpenAppArgs, args)),
+            # Refused before any approval card: Orvane never asks to close what it did not open.
+            "apps.close": check(self._closable),
             "notes.create": check(lambda args: parse_args(CreateNoteArgs, args)),
             "notes.trash": check(lambda args: parse_args(TrashNoteArgs, args)),
             "files.delete": check(self._delete_target),

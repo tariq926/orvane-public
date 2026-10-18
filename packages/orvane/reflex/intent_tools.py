@@ -7,6 +7,7 @@ from typing import Final, cast
 
 from orvane.action.types import ToolInvocation
 from orvane.reflex.catalog import (
+    CloseApp,
     Intent,
     Mute,
     OpenApp,
@@ -41,6 +42,11 @@ def _open_app(intent: Intent) -> ToolInvocation:
     return ToolInvocation("apps.open", {"app_id": app_intent.app.value})
 
 
+def _close_app(intent: Intent) -> ToolInvocation:
+    app_intent = cast(CloseApp, intent)
+    return ToolInvocation("apps.close", {"app_id": app_intent.app.value})
+
+
 def _volume_delta(delta: int) -> Callable[[Intent], ToolInvocation]:
     def _build(_intent: Intent) -> ToolInvocation:
         return ToolInvocation("system.set_volume", {"delta": delta})
@@ -58,6 +64,7 @@ def _volume_muted(muted: bool) -> Callable[[Intent], ToolInvocation]:
 _INVOCATION_BUILDERS: dict[type[Intent], Callable[[Intent], ToolInvocation]] = {
     SetVolume: _volume_level,
     OpenApp: _open_app,
+    CloseApp: _close_app,
     VolumeUp: _volume_delta(VOLUME_STEP),
     VolumeDown: _volume_delta(-VOLUME_STEP),
     Mute: _volume_muted(True),

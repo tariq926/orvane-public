@@ -69,10 +69,18 @@ STRONG_FACTORS: Final = frozenset({Factor.CODE, Factor.SYSTEM})
 
 
 class Approver(StrEnum):
-    """How a grant arrives; only a typed one is ever accepted."""
+    """How a grant arrives: typed or clicked are accepted, spoken never is."""
 
     TYPED = "typed"
     VOICE = "voice"
+    DESKTOP = "desktop"
+    """A click on Approve in Orvane's own approval window, which shows the card. It is a
+    deliberate act at the computer, like typing; it never supplies the code or the system
+    password, which a strong factor still needs."""
+
+
+ACCEPTED_APPROVERS: Final = frozenset({Approver.TYPED, Approver.DESKTOP})
+"""Grants that can only come from someone at the computer; a spoken yes is never one."""
 
 
 class Decision(StrEnum):
@@ -310,8 +318,8 @@ class ApprovalBook:
         return max(entry.attempts_left, 0)
 
     def _entry(self, approval: str, *, approver: Approver) -> _Open:
-        if approver is not Approver.TYPED:
-            raise TypedApprovalRequiredError("approvals are typed, never spoken")
+        if approver not in ACCEPTED_APPROVERS:
+            raise TypedApprovalRequiredError("approvals are typed or clicked, never spoken")
         entry = self._open.get(approval)
         if entry is None:
             raise NoSuchApprovalError("there is no such approval waiting")
@@ -391,6 +399,14 @@ def _decision(value: object) -> Decision:
     return Decision(value)
 
 
+def _approver(value: object) -> Approver | None:
+    if value is None or isinstance(value, Approver):
+        return value
+    if not isinstance(value, str):
+        raise TypeError("an approver must be typed, voice or desktop")
+    return Approver(value)
+
+
 def _tier(value: object) -> RiskTier:
     if isinstance(value, RiskTier):
         return value
@@ -410,9 +426,10 @@ class ApprovalRequestedMeta(BaseModel):
 
 
 class ApprovalDecidedMeta(ApprovalRequestedMeta):
-    """Plaintext metadata of `approval.decided`."""
+    """Plaintext metadata of `approval.decided`; `approver` says how an approval was given."""
 
     outcome: Annotated[Decision, BeforeValidator(_decision)]
+    approver: Annotated[Approver | None, BeforeValidator(_approver)] = None
 
 
 APPROVAL_EVENT_SPECS: Final = (
@@ -439,21 +456,26 @@ def approval_draft(
     session: SessionId,
     outcome: Decision | None = None,
     cause: EventId | None = None,
+    approver: Approver | None = None,
 ) -> EventDraft:
-    """Record that `card` was asked for in request `cause`, or with `outcome`, how it ended."""
+    """Record that `card` was asked for in request `cause`, or with `outcome`, how it ended.
+
+    `approver`, for an approval that was granted, records whether it was typed or clicked.
+    """
     if outcome is None:
         event_type = APPROVAL_REQUESTED_EVENT_TYPE
         meta: BaseModel = ApprovalRequestedMeta(tool=card.tool, risk=card.risk, factor=card.factor)
     else:
         event_type = APPROVAL_DECIDED_EVENT_TYPE
         meta = ApprovalDecidedMeta(
-            tool=card.tool, risk=card.risk, factor=card.factor, outcome=outcome
+            tool=card.tool, risk=card.risk, factor=card.factor, outcome=outcome, approver=approver
         )
     return EventDraft(
         session=session,
         type=event_type,
         data_class=DataClass.PUBLIC,
         payload={},
-        meta=meta.model_dump(mode="json"),
+        # Decisions without an approver keep the shape they had before it was recorded.
+        meta=meta.model_dump(mode="json", exclude_none=True),
         caused_by=cause,
     )

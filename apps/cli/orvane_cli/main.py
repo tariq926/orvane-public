@@ -151,6 +151,8 @@ def cmd_chat(args: argparse.Namespace) -> None:
         _print_stopped(data)
     elif kind == "approval":
         print(_card_text(data))
+        if data.get("window"):
+            print("A window has opened on your screen to approve or decline it.")
         print("Approve with: orvane approve", data.get("approval"))
     elif kind == "declined":
         print("Declined; it will not run.")
@@ -386,6 +388,8 @@ _REFUSALS: Final = {
     "PolicyDeniedError": "The current mode does not allow it.",
     "InvalidArgumentsError": "That can never run: it is malformed or leaves your home folder.",
     "ProtectedPathError": "That is protected: Orvane's own data, settings and holding folders.",
+    "NotOpenedByOrvaneError": "Orvane did not open that app, so it did not close it.",
+    "CloseUnavailableError": "This desktop cannot close the app the way its close button does.",
     "FlowDeniedError": "Not done: part of it came from content you did not write.",
     "UnknownHandleError": "Not done: it referred to content Orvane was never given.",
     "HandleInterpolationError": "Not done: content from outside was mixed into the request.",

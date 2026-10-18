@@ -31,6 +31,7 @@ class IntentKind(StrEnum):
     MUTE = "volume.mute"
     UNMUTE = "volume.unmute"
     OPEN_APP = "apps.open"
+    CLOSE_APP = "apps.close"
 
 
 class SlotType(StrEnum):
@@ -51,6 +52,7 @@ SIGNATURES: Final[Mapping[IntentKind, Mapping[str, SlotType]]] = MappingProxyTyp
         **{kind: MappingProxyType({}) for kind in IntentKind},
         IntentKind.SET_VOLUME: MappingProxyType({"level": SlotType.PERCENT}),
         IntentKind.OPEN_APP: MappingProxyType({"app": SlotType.APP}),
+        IntentKind.CLOSE_APP: MappingProxyType({"app": SlotType.APP}),
     }
 )
 """The slots each intent takes, by name."""
@@ -193,6 +195,14 @@ class OpenApp:
     app: AppId
 
 
+@dataclass(frozen=True, slots=True)
+class CloseApp:
+    """Close an app Orvane opened."""
+
+    kind: ClassVar = IntentKind.CLOSE_APP
+    app: AppId
+
+
 Intent: TypeAlias = (
     Stop
     | Cancel
@@ -208,6 +218,7 @@ Intent: TypeAlias = (
     | Mute
     | Unmute
     | OpenApp
+    | CloseApp
 )
 
 _WITHOUT_SLOTS: Final[Mapping[IntentKind, Intent]] = MappingProxyType(
@@ -243,6 +254,8 @@ def build_intent(kind: IntentKind, values: Mapping[str, SlotValue]) -> Intent:
             return SetVolume(level=_slot(values, "level", Percent))
         case IntentKind.OPEN_APP:
             return OpenApp(app=_slot(values, "app", AppId))
+        case IntentKind.CLOSE_APP:
+            return CloseApp(app=_slot(values, "app", AppId))
         case _:
             return _WITHOUT_SLOTS[kind]
 

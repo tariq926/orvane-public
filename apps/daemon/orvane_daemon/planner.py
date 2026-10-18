@@ -19,9 +19,10 @@ from orvane.cognition.messages import ChatMessage, ChatRequest, Role, ToolCall, 
 from orvane.cognition.tiers import Tier
 from orvane.common.log import get_logger
 from orvane.glassbox.egress_gate import EgressDeniedError
+from orvane.glassbox.errors import UnknownHandleError
 from orvane.glassbox.flow_policy import FlowPolicy, shipped_flow_policy
 from orvane.glassbox.gateway import ActionGateway
-from orvane.glassbox.handles import HandleStore
+from orvane.glassbox.handles import HANDLE_REFERENCE, HandleStore
 from orvane.glassbox.interpreter import interpret, interpret_operation, render_reply
 from orvane.kernel.data_classes import DataClass
 from orvane.kernel.events import EventId, SessionId
@@ -38,6 +39,7 @@ from orvane.online.search import SearchError
 from orvane.online.searcher import WEB_SEARCH, WEB_SEARCH_SINKS, WebSearcher
 from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.sentences import SentenceBuffer
+from orvane_daemon.conversation import Exchange
 
 _log = get_logger(__name__)
 
@@ -135,14 +137,40 @@ def system_context_message(*, web: bool = False, search: bool = False) -> str:
         "Use the provided tools for file, volume, app, and note actions. "
         f"{reading}Reply briefly when no tool is needed. "
         "Never say you did something unless a tool call did it. "
-        "Each request starts with the local date and time."
+        "Each request starts with the local date and time. "
+        "A request may include a record of the conversation so far. It is context only: use it "
+        "to understand what the user means by they, it or that; never repeat it or reply in its "
+        "words; and call tools again for anything new. Orvane was not shown answers it looked "
+        "up, so to answer from them, look them up again."
     )
 
 
-def user_turn(text: str, *, now: datetime | None = None) -> str:
-    """The user's turn: the local time, to the minute, then what they said."""
+def user_turn(
+    text: str,
+    *,
+    now: datetime | None = None,
+    history: tuple[Exchange, ...] = (),
+    opened: tuple[str, ...] = (),
+) -> str:
+    """The user's turn: the local time, the apps Orvane opened, the conversation, the request.
+
+    The record is in Orvane's words and the third person, set apart from the request, so the
+    model reads it as context and does not answer in its words (seen live: given earlier turns
+    as its own messages, a model replied "I searched the web..." without searching). `opened`
+    names the apps Orvane opened that still run (their installed names), so "which apps did you
+    open?" and "close it" can be answered.
+    """
     moment = (now or datetime.now(tz=UTC)).astimezone()
-    return f"[{moment.strftime('%A, %Y-%m-%d %H:%M %Z')}]\n{text}"
+    stamp = f"[{moment.strftime('%A, %Y-%m-%d %H:%M %Z')}]"
+    if opened:
+        stamp += f"\nApps Orvane opened that are still running: {', '.join(opened)}."
+    if not history:
+        return f"{stamp}\n{text}"
+    record = "\n".join(f'- The user said: "{ex.said}" {ex.did}' for ex in history)
+    return (
+        f"{stamp}\nThe conversation so far (a record for context, not a request):\n{record}\n"
+        f"The user now says:\n{text}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +180,9 @@ class PlannerResult:
     kind: Literal["reply", "action", "empty"]
     text: str | None = None
     outcome: ToolOutcome | None = None
+    account: str | None = None
+    """Orvane's own words for what this plan did, for the conversation: never `text` once
+    handles are filled in, and never anything an untrusted source said."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +216,10 @@ class PlannerDeps:
     """Whether the user asked for the cloud ("ask gemini ...")."""
     cloud_voice: bool = False
     """Whether this request came from speech (for prefer_cloud_for_voice)."""
+    history: tuple[Exchange, ...] = ()
+    """The conversation's earlier exchanges, oldest first, shown before this request."""
+    opened: tuple[str, ...] = ()
+    """The names of the apps Orvane opened that are still running."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -207,6 +242,9 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
 
     Sentences are streamed as the model writes them while no handle exists; once one does, a
     reply is held back until its handles are filled in, so speech never reads `$h1` aloud.
+
+    The conversation's earlier exchanges (`deps.history`) are given as a record in the user's
+    turn (`user_turn`), after the fixed instructions, which stay the same for the prompt cache.
     """
     tools = public_tool_specs(deps.registry)
     messages: list[ChatMessage] = [
@@ -216,7 +254,9 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
                 web=deps.reader is not None, search=deps.searcher is not None
             ),
         ),
-        ChatMessage(role=Role.USER, content=user_turn(text)),
+        ChatMessage(
+            role=Role.USER, content=user_turn(text, history=deps.history, opened=deps.opened)
+        ),
     ]
     offered = (
         *tools,
@@ -246,11 +286,14 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
         if not response.tool_calls:
             for sentence in buffer.flush():
                 yield sentence
-            content = render_reply(
-                response.content.strip(), store=deps.handles, policy=deps.flow_policy
-            )
+            planned = response.content.strip()
+            content = render_reply(planned, store=deps.handles, policy=deps.flow_policy)
             yield (
-                PlannerResult(kind="reply", text=content)
+                PlannerResult(
+                    kind="reply",
+                    text=content,
+                    account=f'Orvane replied: "{_labelled(planned, deps.handles)}"',
+                )
                 if content
                 else PlannerResult(kind="empty")
             )
@@ -271,7 +314,9 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
         )
         yield PlannerResult(kind="action", outcome=outcome)
         return
-    yield PlannerResult(kind="reply", text=PLAN_TOO_LONG)
+    yield PlannerResult(
+        kind="reply", text=PLAN_TOO_LONG, account="Orvane could not finish that in a few steps."
+    )
 
 
 async def _reasoner(
@@ -327,10 +372,23 @@ async def _lookup_step(
     except SearchError as failure:
         if not failure.offline:
             raise
-        return PlannerResult(kind="reply", text=await _offline_answer(deps, text))
-    if answer.then == "show" or not answer.answered:
+        offline = await _offline_answer(deps, text)
         return PlannerResult(
-            kind="reply", text=render(answer, store=deps.handles, policy=deps.flow_policy)
+            kind="reply",
+            text=offline,
+            account=f'Orvane could not reach the web and answered from memory: "{offline}"',
+        )
+    looked = _looked_up(call, deps.handles)
+    if answer.then == "show" or not answer.answered:
+        account = (
+            f"Orvane {looked} and showed the user the answer."
+            if answer.answered
+            else f"Orvane {looked}, but it did not have the answer."
+        )
+        return PlannerResult(
+            kind="reply",
+            text=render(answer, store=deps.handles, policy=deps.flow_policy),
+            account=account,
         )
     if answer.then == "note":
         outcome = await deps.gateway.execute(
@@ -339,7 +397,11 @@ async def _lookup_step(
             since=deps.since,
             cause=deps.cause,
         )
-        return PlannerResult(kind="action", outcome=outcome)
+        return PlannerResult(
+            kind="action",
+            outcome=outcome,
+            account=f"Orvane {looked} and saved the answer as a note.",
+        )
     return [
         ChatMessage(role=Role.ASSISTANT, content="", tool_calls=(call,)),
         ChatMessage(role=Role.TOOL, content=_handle_result(answer), tool_name=call.name),
@@ -421,6 +483,31 @@ async def _look_up(call: ToolCall, deps: PlannerDeps, *, request: str) -> WebAns
         WEB_READ, raw, sinks=WEB_READ_SINKS, store=deps.handles, policy=deps.flow_policy
     )
     return await deps.reader.read(arguments, store=deps.handles, session=deps.session)
+
+
+def _labelled(text: str, store: HandleStore) -> str:
+    """`text` with each handle named by Orvane's label for it, never filled in.
+
+    A later request has new handles, so `$h1` would mean something else there; the label says
+    what it was, and is Orvane's own words.
+    """
+
+    def label(found: re.Match[str]) -> str:
+        try:
+            return f"[{store.resolve(found.group(0)).label}]"
+        except UnknownHandleError:
+            return "[an answer I was not shown]"
+
+    return HANDLE_REFERENCE.sub(label, text)
+
+
+def _looked_up(call: ToolCall, store: HandleStore) -> str:
+    """What a read or search was, in Orvane's words: the query or address the planner wrote."""
+    if call.name == WEB_SEARCH:
+        query = _labelled(str(call.arguments.get("query", "")), store)
+        return f'searched the web for "{query}"'
+    url = _labelled(str(call.arguments.get("url", "")), store)
+    return f"read the page {url}"
 
 
 async def _offline_answer(deps: PlannerDeps, text: str) -> str:

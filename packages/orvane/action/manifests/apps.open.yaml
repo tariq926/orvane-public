@@ -1,5 +1,5 @@
 id: apps.open
-description: Launch an installed application by its desktop entry id.
+description: Open an installed application, named as the user said it (for example VLC or the file manager).
 risk: 1
 reversibility: R0
 postcondition: the application launch was requested successfully

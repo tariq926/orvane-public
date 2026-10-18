@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import quote
 
-from orvane.action.desktop_apps import DESKTOP_DIRS
+from orvane.action.desktop_apps import application_dirs
+from orvane.action.opened_apps import scoped
 from orvane.action.ports import LaunchReceipt, Trash
 
 _VOLUME_RE: Final = re.compile(r"(\d+)%")
@@ -195,6 +196,8 @@ class GioAppLauncher:
 
     applications: Path
     run: Callable[[list[str]], None] = _run_command
+    systemd_run: str | None = field(default_factory=lambda: shutil.which("systemd-run"))
+    """Starts the app in its own scope, so Orvane knows it opened it; None starts it plainly."""
 
     def launch(self, app_id: str) -> LaunchReceipt:
         """Start the application identified by `app_id` and name the program it runs.
@@ -206,11 +209,14 @@ class GioAppLauncher:
         desktop = resolve_desktop_entry(app_id, primary=self.applications)
         if desktop is None:
             raise FileNotFoundError("no desktop entry for that app")
+        unit, command = scoped(
+            desktop.stem, ("gio", "launch", str(desktop)), systemd_run=self.systemd_run
+        )
         try:
-            self.run(["gio", "launch", str(desktop)])
+            self.run(list(command))
         except subprocess.SubprocessError as err:
             raise OSError("gio could not launch it") from err
-        return LaunchReceipt(desktop_entry=desktop.stem, programs=exec_programs(desktop))
+        return LaunchReceipt(desktop.stem, exec_programs(desktop), unit=unit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,12 +224,15 @@ class DesktopAppLauncher:
     """Launches apps by freedesktop desktop-entry id via `gtk-launch` or `xdg-open`."""
 
     applications: Path
+    systemd_run: str | None = field(default_factory=lambda: shutil.which("systemd-run"))
+    """Starts the app in its own scope, so Orvane knows it opened it; None starts it plainly."""
 
     def launch(self, app_id: str) -> LaunchReceipt:
         """Start the application identified by `app_id` and name the program it runs.
 
         Resolves planner-invented ids (``web_browser.firefox``) to a real ``.desktop`` stem
-        under the configured applications dir and the standard freedesktop locations.
+        under the configured applications dir and the standard freedesktop locations. The app
+        starts in its own systemd scope (`opened_apps.scoped`) when systemd-run is available.
 
         Raises:
             FileNotFoundError: No matching desktop entry exists.
@@ -232,18 +241,22 @@ class DesktopAppLauncher:
         desktop = resolve_desktop_entry(app_id, primary=self.applications)
         if desktop is None:
             raise FileNotFoundError(f"no desktop entry for {app_id!r}")
+        opener = (
+            ("gtk-launch", desktop.stem)
+            if shutil.which("gtk-launch")
+            else ("xdg-open", str(desktop))
+        )
+        unit, command = scoped(desktop.stem, opener, systemd_run=self.systemd_run)
         try:
             subprocess.run(  # nosec
-                ["gtk-launch", desktop.stem],
+                list(command),
                 check=True,
                 stderr=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
             )
-        except FileNotFoundError:
-            subprocess.run(["xdg-open", str(desktop)], check=True)  # nosec
         except subprocess.CalledProcessError as err:
             raise OSError(f"could not launch {desktop.stem}") from err
-        return LaunchReceipt(desktop_entry=desktop.stem, programs=exec_programs(desktop))
+        return LaunchReceipt(desktop.stem, exec_programs(desktop), unit=unit)
 
 
 def exec_programs(desktop: Path) -> frozenset[str]:
@@ -352,11 +365,9 @@ def _candidate_stems(app_id: str) -> list[str]:
 
 
 def _search_dirs(primary: Path | None) -> tuple[Path, ...]:
-    seen: list[Path] = []
-    for directory in ((primary,) if primary is not None else ()) + DESKTOP_DIRS:
-        if directory not in seen:
-            seen.append(directory)
-    return tuple(seen)
+    """`primary` first, then the folders the catalog lists apps from (Flatpak and Snap too)."""
+    standard = application_dirs(os.environ, home=Path.home())
+    return tuple(dict.fromkeys(((primary,) if primary is not None else ()) + standard))
 
 
 @dataclass(frozen=True, slots=True)

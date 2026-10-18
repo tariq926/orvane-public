@@ -67,10 +67,13 @@ class LaunchReceipt:
         desktop_entry: The desktop entry id that was launched.
         programs: Process names that show the app is running; empty when the entry starts
             through a wrapper (flatpak, snap, a shell) that names no checkable program.
+        unit: The systemd scope the app was started in, so Orvane can tell it opened it and
+            close it later; None when the app could not be started in its own scope.
     """
 
     desktop_entry: str
     programs: frozenset[str]
+    unit: str | None = None
 
 
 class AppLauncher(Protocol):
@@ -83,6 +86,73 @@ class AppLauncher(Protocol):
             OSError: If the app is unknown or cannot be started.
         """
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class OpenedApp:
+    """An app Orvane opened that is still running: its desktop id and the scope it runs in."""
+
+    app_id: str
+    unit: str
+
+
+class OpenedApps(Protocol):
+    """The apps Orvane itself opened, each in its own systemd scope, and closing them politely."""
+
+    def running(self) -> tuple[OpenedApp, ...]:
+        """The apps Orvane opened that are still running. Blocking."""
+        ...
+
+    def ask_to_close(self, unit: str, /) -> None:
+        """Ask the windows of the app in `unit` to close, as their close button does. Blocking.
+
+        Raises:
+            OSError: The desktop cannot close windows this way; nothing was closed.
+            ValueError: `unit` is not a scope Orvane opened.
+        """
+        ...
+
+    def is_running(self, unit: str, /) -> bool:
+        """Whether anything still runs in `unit`. Blocking."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class NoOpenedApps:
+    """Without systemd scopes, Orvane can tell no app it opened, so it closes none."""
+
+    def running(self) -> tuple[OpenedApp, ...]:
+        """None are known."""
+        return ()
+
+    def ask_to_close(self, _unit: str, /) -> None:
+        """Nothing can be closed here.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("no app Orvane opened can be closed here")
+
+    def is_running(self, _unit: str, /) -> bool:
+        """Nothing Orvane opened is known to run."""
+        return False
+
+
+class AppNames(Protocol):
+    """Turns what the user called an app ("VLC", "the file manager") into its desktop entry id."""
+
+    def app_id_for(self, name: str, /) -> str | None:
+        """The id of the one installed app `name` means, or None if there is not exactly one."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class NoAppNames:
+    """Knows no names: every name is passed to the launcher as the id it was given."""
+
+    def app_id_for(self, _name: str, /) -> str | None:
+        """None: no name is known."""
+        return None
 
 
 class ProcessProbe(Protocol):

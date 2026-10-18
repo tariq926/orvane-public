@@ -53,13 +53,45 @@ def test_launch_raises_file_not_found_for_unknown(tmp_path: Path) -> None:
 
 def test_launch_uses_gtk_launch_with_resolved_stem(tmp_path: Path) -> None:
     _desktop(tmp_path, "firefox-esr")
-    launcher = DesktopAppLauncher(tmp_path)
-    with patch("orvane.action.adapters.subprocess.run") as run:
+    launcher = DesktopAppLauncher(tmp_path, systemd_run=None)
+    with (
+        patch("orvane.action.adapters.shutil.which", return_value="/usr/bin/gtk-launch"),
+        patch("orvane.action.adapters.subprocess.run") as run,
+    ):
         run.return_value = None
         receipt = launcher.launch("web_browser.firefox")
     run.assert_called_once()
     assert run.call_args.args[0] == ["gtk-launch", "firefox-esr"]
     assert receipt == LaunchReceipt(desktop_entry="firefox-esr", programs=frozenset({"true"}))
+
+
+def test_a_launch_runs_in_its_own_scope_so_orvane_can_close_it_later(tmp_path: Path) -> None:
+    _desktop(tmp_path, "vlc", "VLC media player", "vlc")
+    launcher = DesktopAppLauncher(tmp_path, systemd_run="/usr/bin/systemd-run")
+    with (
+        patch("orvane.action.adapters.shutil.which", return_value="/usr/bin/gtk-launch"),
+        patch("orvane.action.adapters.subprocess.run") as run,
+    ):
+        run.return_value = None
+        receipt = launcher.launch("vlc")
+    argv = run.call_args.args[0]
+    assert argv[:3] == ["/usr/bin/systemd-run", "--user", "--scope"]
+    assert argv[-3:] == ["--", "gtk-launch", "vlc"]
+    assert receipt.unit is not None
+    assert receipt.unit.startswith("app-orvane-vlc-")
+    assert f"--unit={receipt.unit.removesuffix('.scope')}" in argv
+
+
+def test_without_gtk_launch_the_desktop_file_is_opened_instead(tmp_path: Path) -> None:
+    path = _desktop(tmp_path, "vlc", "VLC media player", "vlc")
+    launcher = DesktopAppLauncher(tmp_path, systemd_run=None)
+    with (
+        patch("orvane.action.adapters.shutil.which", return_value=None),
+        patch("orvane.action.adapters.subprocess.run") as run,
+    ):
+        run.return_value = None
+        launcher.launch("vlc")
+    assert run.call_args.args[0] == ["xdg-open", str(path)]
 
 
 @pytest.mark.parametrize(
@@ -141,3 +173,37 @@ async def test_apps_open_maps_launch_failure_to_execution_error(tmp_path: Path) 
     )
     with pytest.raises(ExecutionError, match="could not open"):
         await tools.apps_open({"app_id": "web_browser.firefox"})
+
+
+@pytest.mark.asyncio
+async def test_apps_open_turns_a_name_into_the_app_id_it_launches(tmp_path: Path) -> None:
+    launched: list[str] = []
+
+    class RecordingApps:
+        def launch(self, app_id: str) -> LaunchReceipt:
+            launched.append(app_id)
+            return LaunchReceipt(desktop_entry=app_id, programs=frozenset({"vlc"}))
+
+    class Names:
+        def app_id_for(self, name: str) -> str | None:
+            return {"VLC media player": "vlc"}.get(name)
+
+    tools = BuiltinTools(
+        FakeFolders(),
+        FakeFiles(),
+        FakeVolume(),
+        RecordingApps(),
+        FakeNotes(tmp_path),
+        home=tmp_path,
+        holding=FakeHolding(tmp_path),
+        app_names=Names(),
+    )
+
+    effect = await tools.apps_open({"app_id": "VLC media player"})
+
+    assert launched == ["vlc"]
+    assert effect.result == {
+        "app_id": "VLC media player",
+        "desktop_entry": "vlc",
+        "programs": ["vlc"],
+    }

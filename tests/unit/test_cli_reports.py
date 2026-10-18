@@ -48,7 +48,10 @@ def test_every_rollback_has_a_message() -> None:
     ("data", "said"),
     [
         ({"tool": None, "reversibility": None}, "There's nothing to undo."),
-        ({"tool": "apps.open", "reversibility": "R0"}, "I can't close apps yet."),
+        (
+            {"tool": "apps.open", "reversibility": "R0"},
+            "Undo doesn't close apps. Say close and the app's name, and I'll close it.",
+        ),
         ({"tool": "system.type_text", "reversibility": "R3"}, "That can't be undone."),
         ({"tool": "files.move", "reversibility": "bogus"}, "I can't undo that yet."),
     ],

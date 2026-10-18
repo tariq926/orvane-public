@@ -80,7 +80,7 @@ def test_gio_launches_the_resolved_desktop_file(tmp_path: Path) -> None:
     desktop.write_text("[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox-esr %u\n")
     commands = _Commands()
 
-    receipt = GioAppLauncher(tmp_path, run=commands.run).launch("firefox-esr")
+    receipt = GioAppLauncher(tmp_path, run=commands.run, systemd_run=None).launch("firefox-esr")
 
     assert commands.argvs == [["gio", "launch", str(desktop)]]
     assert receipt.programs == frozenset({"firefox-esr"})
@@ -90,5 +90,22 @@ def test_gio_refuses_an_app_with_no_desktop_entry(tmp_path: Path) -> None:
     commands = _Commands()
 
     with pytest.raises(FileNotFoundError):
-        GioAppLauncher(tmp_path, run=commands.run).launch("no-such-app-anywhere-zz")
+        GioAppLauncher(tmp_path, run=commands.run, systemd_run=None).launch(
+            "no-such-app-anywhere-zz"
+        )
     assert commands.argvs == []
+
+
+def test_gio_launches_in_its_own_scope_too(tmp_path: Path) -> None:
+    desktop = tmp_path / "vlc.desktop"
+    desktop.write_text("[Desktop Entry]\nType=Application\nName=VLC\nExec=vlc %U\n")
+    commands = _Commands()
+
+    receipt = GioAppLauncher(tmp_path, run=commands.run, systemd_run="/usr/bin/systemd-run").launch(
+        "vlc"
+    )
+
+    (argv,) = commands.argvs
+    assert argv[:3] == ["/usr/bin/systemd-run", "--user", "--scope"]
+    assert argv[-4:] == ["--", "gio", "launch", str(desktop)]
+    assert receipt.unit is not None

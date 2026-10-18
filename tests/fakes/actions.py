@@ -16,7 +16,7 @@ from orvane.action.adapters import LocalHoldingArea
 from orvane.action.builtins import BuiltinTools
 from orvane.action.ladder import Fallbacks, ToolMethod
 from orvane.action.manifest import ToolManifest
-from orvane.action.ports import LaunchReceipt
+from orvane.action.ports import LaunchReceipt, OpenedApp
 from orvane.action.postconditions import PendingCheck
 from orvane.action.registry import ToolRegistry, build_registry, load_manifests
 from orvane.action.runner import ActionRunner
@@ -159,6 +159,26 @@ class FakeApps:
         if not self.skip_effect:
             self.processes.running_programs |= self.programs
         return LaunchReceipt(desktop_entry=app_id, programs=self.programs)
+
+
+@dataclass
+class FakeOpenedApps:
+    """The apps Orvane opened, as scopes; with `skip_effect` an app asked to close stays open."""
+
+    apps: list[OpenedApp] = field(default_factory=list)
+    skip_effect: bool = False
+    asked: list[str] = field(default_factory=list)
+
+    def running(self) -> tuple[OpenedApp, ...]:
+        return tuple(self.apps)
+
+    def ask_to_close(self, unit: str, /) -> None:
+        self.asked.append(unit)
+        if not self.skip_effect:
+            self.apps = [app for app in self.apps if app.unit != unit]
+
+    def is_running(self, unit: str, /) -> bool:
+        return any(app.unit == unit for app in self.apps)
 
 
 @dataclass
@@ -316,6 +336,7 @@ class Phase1Ports:
     fallbacks: Fallbacks = field(default_factory=Fallbacks)
     """Second methods for volume and apps (U4 ladder); none by default."""
     apps: FakeApps = field(init=False)
+    opened: FakeOpenedApps = field(default_factory=FakeOpenedApps)
     notes: FakeNotes = field(init=False)
     holding: FakeHolding = field(init=False)
 
@@ -326,7 +347,8 @@ class Phase1Ports:
 
     def skip_every_effect(self) -> None:
         """Make every port report success without doing anything."""
-        for port in (self.folders, self.files, self.volume, self.apps, self.notes, self.holding):
+        ports = (self.folders, self.files, self.volume, self.apps, self.opened, self.notes)
+        for port in (*ports, self.holding):
             port.skip_effect = True
 
     def registry(
@@ -341,6 +363,7 @@ class Phase1Ports:
             self.notes,
             home=self.home,
             holding=self.holding,
+            opened=self.opened,
         )
         registry = build_registry(
             builtins,

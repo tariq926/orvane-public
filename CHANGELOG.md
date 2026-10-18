@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- **Fix: "close firefox" on Debian/Parrot.** Firefox is `firefox-esr` there, and Parrot adds a
+  `firefox-selector` entry also called "Firefox", so "firefox" named no single app. A phrase that
+  is exactly an app's id now names that app; short names drop release channels (`firefox-esr` is
+  "firefox", `google-chrome-stable` is "google chrome"); and closing also matches the words of an
+  opened app's id, among only the apps Orvane opened.
+
+- **Approvals pop up on the screen** (ADR 0034). An action waiting for approval opens Orvane's own
+  window showing what will happen, its risk and whether it can be undone, with Decline as the
+  default and Approve only clickable, after a 1.5-second arming delay. For a tier 3 action your
+  system password follows in the desktop's own dialog. The window closes if you answer in the
+  terminal instead, and a notification says how it ended. A voice still never approves, and
+  `ORVANE_APPROVAL_WINDOW=off` keeps approvals in the terminal.
+
+- **Closing apps Orvane opened** (ADR 0033). Each app Orvane opens runs in its own systemd scope
+  (`app-orvane-...`), so Orvane knows exactly what it started. `apps.close` ("close VLC",
+  "quit the calculator") closes only those, after asking (tier 2), and politely through KWin,
+  as the window's close button does, so an app can ask about unsaved work; an app Orvane did
+  not open is refused before any card. The planner is told which apps Orvane opened, so "which
+  apps did you open?" and "close it" work. Undo after opening an app now says how to close it.
+
+- **Fix: Orvane knew only the first 256 installed apps** (alphabetically), so on a machine with
+  more (Parrot OS lists about 560) VLC, System Settings and everything after "parrot-i..."
+  could not be opened. Apps are now read from every freedesktop folder (`XDG_DATA_HOME`,
+  `XDG_DATA_DIRS`, Flatpak and Snap), refreshed in the background when one is installed, and
+  known by their name, their kind ("file manager") and a short name from their id ("vlc",
+  "burpsuite"). `apps.open` takes the app's name as the user said it and resolves it against
+  every installed app, so the planner no longer has to guess ids. The instant path keeps up to
+  640 apps, the most its work budget is checked for, graphical apps first.
+
+- **Conversation memory** (ADR 0032). Orvane now follows a conversation: "Why are they shutting
+  down?" is understood from the turn before. The last 8 exchanges of the session are kept in
+  memory (a quiet 15 minutes, a new session, `orvane forget` or a restart starts afresh), and
+  given to the planner as a third-person record of what the user said and what Orvane did, in
+  Orvane's own words. Web content never enters it: a looked-up answer is remembered only as
+  "Orvane searched the web for ... and showed the user the answer" (U7).
+
 - **A new voice: Kokoro, speaker am_michael** (ADR 0031). Far more natural than Piper's
   LJSpeech, and the only voice tested that read a time, an ordinal, numbers and names all
   correctly. It runs in its own worker program (`apps/tts_kokoro`, GPL-3.0, like the Piper
