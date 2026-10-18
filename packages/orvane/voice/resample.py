@@ -1,9 +1,9 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
 """Band-limited resampling of 16-bit mono speech to the wire's 16 kHz.
 
-Piper voices produce 22,050 Hz audio. Each output sample is a windowed-sinc interpolation of the
-input around its position, with the cut-off below the lower of the two Nyquist frequencies, so
-downsampling does not fold high frequencies back into the speech band.
+Voice workers produce their model's own rate (Piper 22,050 Hz, Kokoro 24,000 Hz). Each output
+sample is a windowed-sinc interpolation of the input around its position, with the cut-off below
+the lower of the two Nyquist frequencies, so downsampling does not fold high frequencies back
+into the speech band.
 """
 
 from __future__ import annotations

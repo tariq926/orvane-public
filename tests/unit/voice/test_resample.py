@@ -1,11 +1,12 @@
-"""Resampling Piper's 22,050 Hz speech to 16 kHz keeps the speech band and drops what aliases."""
+"""Resampling a voice's own rate to 16 kHz keeps the speech band and drops what aliases."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
-from orvane_tts_piper.resample import resample
+
+from orvane.voice.resample import resample
 
 _PIPER_RATE = 22_050
 _WIRE_RATE = 16_000
