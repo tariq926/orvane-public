@@ -1,6 +1,6 @@
 # 0012: Speech to text runs Whisper (preferred) or Moonshine through sherpa-onnx
 
-**Status:** accepted (amended 2026-10-16)  
+**Status:** accepted (amended 2026-10-16)   (amended by ADR 0030: Whisper large-v3-turbo, opt-in, preferred when installed)
 **Date:** 2026-10-15
 
 ## Context

@@ -25,6 +25,7 @@ from orvane.voice.errors import SpeechEngineError
 from orvane.voice.speech_to_text import (
     MOONSHINE_MODEL_ID,
     WHISPER_MODEL_ID,
+    WHISPER_TURBO_MODEL_ID,
     MoonshineRecognizer,
     OfflineSpeechToText,
     WhisperRecognizer,
@@ -360,6 +361,50 @@ def test_whisper_is_loaded_from_the_verified_files(whisper: VerifiedModel) -> No
         "num_threads": 2,
     }
     assert recognizer.recognize([0.1], 16_000) == "lamps light up"
+
+
+_TURBO_FILES = {
+    "turbo-encoder.int8.onnx": ONNX_BYTES,
+    "turbo-decoder.int8.onnx": ONNX_BYTES,
+    "turbo-tokens.txt": TEXT_BYTES,
+}
+
+
+def test_whisper_turbo_is_loaded_from_its_own_files_in_english(tmp_path: Path) -> None:
+    turbo = verified_stand_in(tmp_path, _TURBO_FILES, WHISPER_TURBO_MODEL_ID)
+    received: dict[str, object] = {}
+
+    def factory(**kwargs: object) -> _FakeOfflineRecognizer:
+        received.update(kwargs)
+        return _FakeOfflineRecognizer()
+
+    WhisperRecognizer.load(turbo, factory=factory)
+
+    assert received == {
+        "encoder": str(turbo.path("turbo-encoder.int8.onnx")),
+        "decoder": str(turbo.path("turbo-decoder.int8.onnx")),
+        "tokens": str(turbo.path("turbo-tokens.txt")),
+        # Turbo is multilingual; English is forced so it never transcribes into another language.
+        "language": "en",
+        "task": "transcribe",
+        "num_threads": 4,
+    }
+
+
+def test_each_whisper_decodes_with_its_own_thread_count_by_default(
+    tmp_path: Path, whisper: VerifiedModel
+) -> None:
+    turbo = verified_stand_in(tmp_path, _TURBO_FILES, WHISPER_TURBO_MODEL_ID)
+    threads: list[object] = []
+
+    def factory(**kwargs: object) -> _FakeOfflineRecognizer:
+        threads.append(kwargs["num_threads"])
+        return _FakeOfflineRecognizer()
+
+    WhisperRecognizer.load(whisper, factory=factory)
+    WhisperRecognizer.load(turbo, factory=factory)
+
+    assert threads == [2, 4]
 
 
 def test_only_the_whisper_model_is_accepted(tmp_path: Path) -> None:

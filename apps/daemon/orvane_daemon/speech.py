@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from orvane.common.clock import MonotonicClock
 from orvane.common.log import get_logger
@@ -24,6 +24,7 @@ from orvane.voice.errors import SpeechEngineError
 from orvane.voice.speech_to_text import (
     MOONSHINE_MODEL_ID,
     WHISPER_MODEL_ID,
+    WHISPER_TURBO_MODEL_ID,
     MoonshineRecognizer,
     OfflineSpeechToText,
     Recognizer,
@@ -140,15 +141,26 @@ def _store(config_dir: Path, data_dir: Path) -> ModelStore:
     return ModelStore(data_dir / MODELS_DIRNAME, load_manifest(config_dir / MANIFEST_FILENAME))
 
 
+_WHISPERS: Final = (
+    (WHISPER_TURBO_MODEL_ID, "whisper-large-v3-turbo"),
+    (WHISPER_MODEL_ID, "whisper-small-en"),
+)
+"""Most accurate first. A model that is not downloaded (or not listed) is skipped; one that fails
+its pins is not, so a tampered model switches voice off instead of being quietly replaced."""
+
+
 def _recognizer(store: ModelStore, loaders: SpeechLoaders) -> Recognizer:
-    """Prefer Whisper small.en for accuracy; fall back to Moonshine when it is missing."""
-    try:
-        recognizer = loaders.whisper(store.verify(WHISPER_MODEL_ID))
-    except (ModelMissingError, UnknownModelError):
-        _log.info("voice.stt_engine", engine="moonshine", reason="whisper_missing")
-        return loaders.moonshine(store.verify(MOONSHINE_MODEL_ID))
-    _log.info("voice.stt_engine", engine="whisper-small-en")
-    return recognizer
+    """Prefer Whisper large-v3-turbo, then small.en; fall back to Moonshine without either."""
+    for model_id, engine in _WHISPERS:
+        try:
+            model = store.verify(model_id)
+        except (ModelMissingError, UnknownModelError):
+            continue
+        recognizer = loaders.whisper(model)
+        _log.info("voice.stt_engine", engine=engine)
+        return recognizer
+    _log.info("voice.stt_engine", engine="moonshine", reason="whisper_missing")
+    return loaders.moonshine(store.verify(MOONSHINE_MODEL_ID))
 
 
 def _streaming_optional(store: ModelStore, loaders: SpeechLoaders) -> OnlineEngine | None:

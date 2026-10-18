@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Whisper large-v3-turbo, an opt-in, more accurate recognizer** (ADR 0030). Much better with
+  accents and connected speech than small.en ("and read today's news" instead of "Android 2D
+  News"), about 2 s slower per turn on a 4-core laptop, about 1 GB. Get it with
+  `orvane models download whisper-large-v3-turbo-int8`; once installed the daemon prefers it
+  (then small.en, then Moonshine). A tampered model switches voice off instead of falling back.
+  Manifest entries can now be `optional`: a bare download skips them, and a bare verify checks
+  them only when installed.
+
 - **Fix: Gemini refused every request, so the cloud never answered.** Translating tool schemas
   for Gemini dropped the JSON-schema keyword `title` at every level, including inside
   `properties`, where `title` is the name of `notes.create`'s argument. `required` then named a

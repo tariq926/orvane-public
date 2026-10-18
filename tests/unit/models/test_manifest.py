@@ -18,6 +18,7 @@ from orvane.models.manifest import (
     ModelManifest,
     load_manifest,
 )
+from orvane.voice.speech_to_text import WHISPER_TURBO_MODEL_ID
 from orvane.voice.text_to_speech import (
     PIPER_CONFIG_FILE,
     PIPER_VOICE_FILE,
@@ -211,3 +212,23 @@ def test_the_shipped_manifest_has_the_text_to_speech_voice() -> None:
 
     assert entry.license == "MIT"
     assert {pinned.path for pinned in entry.files} == {PIPER_VOICE_FILE, PIPER_CONFIG_FILE}
+
+
+def test_a_model_is_downloaded_by_default_unless_marked_optional() -> None:
+    assert not _parse(_VALID).entry("voice-1").optional
+    assert _parse(_with("models.0.optional", True)).entry("voice-1").optional
+
+
+def test_the_shipped_manifest_offers_the_accurate_recognizer_as_an_opt_in() -> None:
+    manifest = load_manifest(SHIPPED)
+    entry = manifest.entry(WHISPER_TURBO_MODEL_ID)
+
+    assert entry.license == "MIT"
+    assert entry.optional
+    assert [(pinned.path, pinned.format) for pinned in entry.files] == [
+        ("turbo-encoder.int8.onnx", FileFormat.ONNX),
+        ("turbo-decoder.int8.onnx", FileFormat.ONNX),
+        ("turbo-tokens.txt", FileFormat.TEXT),
+    ]
+    # Everything else is part of a default install, so a bare download still gives voice.
+    assert [model.id for model in manifest.models if model.optional] == [WHISPER_TURBO_MODEL_ID]

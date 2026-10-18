@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
@@ -23,7 +23,12 @@ from fakes.model_files import (
 from orvane.models.manifest import MANIFEST_FILENAME, ModelManifest
 from orvane.models.store import MODELS_DIRNAME, VerifiedModel
 from orvane.voice.errors import SpeechEngineError
-from orvane.voice.speech_to_text import MOONSHINE_MODEL_ID, OfflineSpeechToText
+from orvane.voice.speech_to_text import (
+    MOONSHINE_MODEL_ID,
+    WHISPER_MODEL_ID,
+    WHISPER_TURBO_MODEL_ID,
+    OfflineSpeechToText,
+)
 from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess
 from orvane.voice.transport import SOCKET_NAME, VOICE_DIRECTORY_NAME
 from orvane_daemon.speech import (
@@ -44,6 +49,20 @@ _MODELS = {
     PIPER_VOICE_MODEL_ID: {
         "en_US-ljspeech-medium.onnx": ONNX_BYTES,
         "en_US-ljspeech-medium.onnx.json": TEXT_BYTES,
+    },
+}
+
+
+_WHISPERS = {
+    WHISPER_TURBO_MODEL_ID: {
+        "turbo-encoder.int8.onnx": ONNX_BYTES,
+        "turbo-decoder.int8.onnx": ONNX_BYTES,
+        "turbo-tokens.txt": TEXT_BYTES,
+    },
+    WHISPER_MODEL_ID: {
+        "small.en-encoder.int8.onnx": ONNX_BYTES,
+        "small.en-decoder.int8.onnx": ONNX_BYTES,
+        "small.en-tokens.txt": TEXT_BYTES,
     },
 }
 
@@ -102,20 +121,25 @@ class _Loaders:
         )
 
 
-def _install(tmp_path: Path, *, model_ids: Sequence[str] = tuple(_MODELS)) -> tuple[Path, Path]:
-    """Write a manifest pinning both models, and the files of `model_ids`; return the dirs."""
+def _install(
+    tmp_path: Path,
+    *,
+    model_ids: Sequence[str] = tuple(_MODELS),
+    catalog: Mapping[str, Mapping[str, bytes]] = _MODELS,
+) -> tuple[Path, Path]:
+    """Write a manifest pinning every model in `catalog`, and the files of `model_ids`."""
     config_dir, data_dir = tmp_path / "config", tmp_path / "data"
     config_dir.mkdir()
     entries = [
         manifest_of(*(pin(name, data) for name, data in files.items()), model_id=model_id).models[0]
-        for model_id, files in _MODELS.items()
+        for model_id, files in catalog.items()
     ]
     manifest = ModelManifest(version=1, models=tuple(entries))
     (config_dir / MANIFEST_FILENAME).write_text(manifest.model_dump_json())
     root = data_dir / MODELS_DIRNAME
     root.mkdir(mode=0o700, parents=True)
     for model_id in model_ids:
-        write_model(root, _MODELS[model_id], model_id=model_id)
+        write_model(root, dict(catalog[model_id]), model_id=model_id)
     return config_dir, data_dir
 
 
@@ -316,3 +340,45 @@ async def test_voice_without_a_runtime_dir_returns_and_closes_the_engines(
 
     assert synthesizer.started
     assert synthesizer.closed
+
+
+_EVERY_MODEL = {**_MODELS, **_WHISPERS}
+
+
+async def test_whisper_turbo_is_preferred_when_it_is_downloaded(tmp_path: Path) -> None:
+    config_dir, data_dir = _install(tmp_path, model_ids=tuple(_EVERY_MODEL), catalog=_EVERY_MODEL)
+    loaders = _Loaders(_Synthesizer())
+
+    async with open_speech_engines(config_dir, data_dir, loaders=loaders.as_loaders()) as engines:
+        assert engines is not None
+
+    assert loaders.loaded == [WHISPER_TURBO_MODEL_ID, PIPER_VOICE_MODEL_ID]
+
+
+async def test_whisper_small_is_used_while_turbo_is_not_downloaded(tmp_path: Path) -> None:
+    installed = (WHISPER_MODEL_ID, MOONSHINE_MODEL_ID, PIPER_VOICE_MODEL_ID)
+    config_dir, data_dir = _install(tmp_path, model_ids=installed, catalog=_EVERY_MODEL)
+    loaders = _Loaders(_Synthesizer())
+
+    async with open_speech_engines(config_dir, data_dir, loaders=loaders.as_loaders()) as engines:
+        assert engines is not None
+
+    assert loaders.loaded == [WHISPER_MODEL_ID, PIPER_VOICE_MODEL_ID]
+
+
+async def test_a_tampered_turbo_switches_voice_off_instead_of_falling_back(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config_dir, data_dir = _install(tmp_path, model_ids=tuple(_EVERY_MODEL), catalog=_EVERY_MODEL)
+    tokens = data_dir / MODELS_DIRNAME / WHISPER_TURBO_MODEL_ID / "turbo-tokens.txt"
+    tokens.write_bytes(TEXT_BYTES.replace(b"<unk>", b"<bad>"))
+    loaders = _Loaders(_Synthesizer())
+
+    with caplog.at_level(logging.INFO):
+        async with open_speech_engines(
+            config_dir, data_dir, loaders=loaders.as_loaders()
+        ) as engines:
+            assert engines is None
+
+    assert loaders.loaded == []
+    assert "ModelIntegrityError" in caplog.text

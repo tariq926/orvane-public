@@ -24,6 +24,30 @@ models:
         size: 835554
         format: text
 
+  # Most accurate speech to text: Whisper large-v3-turbo int8 via sherpa-onnx, decoding English.
+  # Much better with accents and connected speech than small.en, about 2 s slower per turn on a
+  # 4-core laptop, and about 1 GB, so it is optional: `orvane models download
+  # whisper-large-v3-turbo-int8`. Used instead of small.en once installed. MIT (OpenAI Whisper).
+  - id: whisper-large-v3-turbo-int8
+    license: MIT
+    optional: true
+    files:
+      - path: turbo-encoder.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-encoder.int8.onnx
+        sha256: b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b
+        size: 674716297
+        format: onnx
+      - path: turbo-decoder.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-decoder.int8.onnx
+        sha256: 20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547
+        size: 361080764
+        format: onnx
+      - path: turbo-tokens.txt
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-tokens.txt
+        sha256: b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126
+        size: 816730
+        format: text
+
   # Lightweight STT fallback when Whisper is not downloaded. Moonshine base, English, int8.
   # Weights: MIT, Useful Sensors (https://github.com/usefulsensors/moonshine).
   - id: moonshine-base-en-int8
