@@ -34,6 +34,13 @@ class TierDisabledError(ModelError):
 class ModelUnavailableError(ModelError):
     """The model runtime cannot be reached, or the connection failed mid-response."""
 
+    http_status: int | None
+
+    def __init__(self, message: str, *, http_status: int | None = None) -> None:
+        """Hold `message`; `http_status` is set when an HTTP peer refused the call."""
+        super().__init__(message)
+        self.http_status = http_status
+
 
 class ModelTimeoutError(ModelError):
     """The model runtime did not answer in time."""
