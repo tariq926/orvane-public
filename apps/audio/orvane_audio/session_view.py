@@ -41,6 +41,9 @@ _ALT_ON: Final = "\x1b[?1049h"
 _ALT_OFF: Final = "\x1b[?1049l"
 _CLEAR: Final = "\x1b[2J"
 _HOME: Final = "\x1b[H"
+# Erase from the cursor to the end of the line only — never CSI 2 K, which would wipe
+# the portrait on the left of the same row.
+_ERASE_RIGHT: Final = "\x1b[K"
 _STATUS_COLOR: Final = (110, 200, 255)
 _YOU_COLOR: Final = (240, 220, 120)
 _NAME: Final = "O R V A N E"
@@ -265,8 +268,8 @@ class SessionView:
         left = self._chat_left()
         title = paint(_NAME, (_STATUS_COLOR,) * len(_NAME), self._color)
         status = paint(self._status.value, (_STATUS_COLOR,) * len(self._status.value), self._color)
-        self._write(f"\x1b[1;{left}H\x1b[2K{title}")
-        self._write(f"\x1b[2;{left}H\x1b[2K{status}")
+        self._write(f"\x1b[1;{left}H{_ERASE_RIGHT}{title}")
+        self._write(f"\x1b[2;{left}H{_ERASE_RIGHT}{status}")
 
     def _draw_chat(self) -> None:
         left = self._chat_left()
@@ -275,13 +278,13 @@ class SessionView:
         visible = list(self._lines)[-height:]
         for offset in range(height):
             row = top + offset
-            self._write(f"\x1b[{row};{left}H\x1b[2K")
+            self._write(f"\x1b[{row};{left}H{_ERASE_RIGHT}")
             if offset >= len(visible):
                 continue
             entry = visible[offset]
             shown = entry.prefix + entry.text
             body = paint(shown, (entry.color,) * len(shown), self._color)
-            self._write(f"\x1b[{row};{left}H{body}")
+            self._write(f"\x1b[{row};{left}H{body}{_ERASE_RIGHT}")
 
 
 def open_session_view(

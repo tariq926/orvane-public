@@ -86,3 +86,14 @@ def test_hostile_reply_text_is_sanitized_before_paint() -> None:
     view.close()
     assert "\x1b[2Jgotcha" not in screen.text
     assert "gotcha" in screen.text or "[2Jgotcha" in screen.text
+
+
+def test_chat_redraw_does_not_clear_the_whole_line() -> None:
+    """CSI 2 K would erase the portrait on the left of the same row (dogfood)."""
+    view, screen = _view()
+    view.open()
+    screen.writes.clear()
+    view.final("hello")
+    joined = screen.text
+    assert "\x1b[2K" not in joined
+    assert "\x1b[K" in joined
