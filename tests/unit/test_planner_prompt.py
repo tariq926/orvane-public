@@ -26,3 +26,14 @@ def test_the_clock_is_given_to_the_minute_only() -> None:
     b = user_turn("x", now=datetime(2026, 10, 17, 22, 5, 59, tzinfo=UTC))
 
     assert a == b
+
+
+def test_the_apps_orvane_opened_are_named_so_close_it_can_be_understood() -> None:
+    turn = user_turn("close it", opened=("VLC media player", "KCalc"))
+
+    assert "Apps Orvane opened that are still running: VLC media player, KCalc." in turn
+    assert turn.endswith("close it")
+
+
+def test_without_apps_orvane_opened_nothing_is_said_about_them() -> None:
+    assert "Apps Orvane opened" not in user_turn("hello")

@@ -33,7 +33,7 @@ from orvane.action.builtins import (
     resolve_under,
 )
 from orvane.action.errors import ExecutionError, VerificationError
-from orvane.action.ports import ProcessProbe, VolumeControl
+from orvane.action.ports import NoOpenedApps, OpenedApps, ProcessProbe, VolumeControl
 from orvane.action.types import Args
 from orvane.action.typing import parse_type_text_args
 
@@ -43,6 +43,8 @@ Sleep = Callable[[float], Awaitable[None]]
 APP_START_POLL_S: Final = 0.1
 APP_START_POLLS: Final = 30
 """How often `apps.open` looks for the started process: 30 looks over about 3 seconds."""
+APP_CLOSE_POLLS: Final = 50
+"""How often `apps.close` looks for the app to have gone: 50 looks over about 5 seconds."""
 _NOTE_READ_LIMIT: Final = 1 << 20
 """Notes hold at most 32 KiB of body; reading 1 MiB covers any note Orvane wrote."""
 
@@ -309,6 +311,37 @@ class AppRunning:
         raise VerificationError("the application is not running")
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class AppClosed:
+    """`apps.close`: nothing still runs in any scope the close was asked of.
+
+    A polite close lets an app ask first ("save changes?"), so the check waits a bounded time;
+    an app still open after it is reported as not closed, never as closed.
+    """
+
+    opened: OpenedApps
+    sleep: Sleep = asyncio.sleep
+    polls: int = APP_CLOSE_POLLS
+    interval_s: float = APP_START_POLL_S
+
+    async def prepare(self, args: Args) -> PendingCheck:
+        """See `Postcondition.prepare`; nothing is needed from before."""
+        return _AfterOnly(self._check, args)
+
+    async def _check(self, _args: Args, result: Result) -> None:
+        units = result.get("units")
+        if not isinstance(units, list) or not units or not all(isinstance(u, str) for u in units):
+            raise VerificationError("the close named no scope to watch")
+        for attempt in range(self.polls):
+            still = [u for u in units if await asyncio.to_thread(self.opened.is_running, str(u))]
+            if not still:
+                return
+            if attempt + 1 < self.polls:
+                await self.sleep(self.interval_s)
+        raise VerificationError("the application is still open")
+
+
 def _programs(result: Result) -> frozenset[str]:
     raw = result.get("programs")
     if not isinstance(raw, list) or not raw or not all(isinstance(p, str) and p for p in raw):
@@ -389,6 +422,7 @@ def phase1_postconditions(
     home: Path,
     volume: VolumeControl,
     processes: ProcessProbe,
+    opened: OpenedApps | None = None,
     sleep: Sleep = asyncio.sleep,
 ) -> dict[str, Postcondition]:
     """Return the postcondition of every shipped tool, bound to the same ports as its handler."""
@@ -398,6 +432,7 @@ def phase1_postconditions(
         "files.move": PathMoved(home),
         "system.set_volume": VolumeApplied(volume),
         "apps.open": AppRunning(processes, sleep=sleep),
+        "apps.close": AppClosed(opened or NoOpenedApps(), sleep=sleep),
         "notes.create": NoteWritten(),
         "notes.trash": NoteTrashed(),
         "files.delete": PathHeld(home),

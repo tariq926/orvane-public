@@ -5,6 +5,7 @@ from orvane.reflex.catalog import (
     SIGNATURES,
     SLOT_WIDTHS,
     AppId,
+    CloseApp,
     IntentKind,
     OpenApp,
     Percent,
@@ -30,6 +31,7 @@ def test_stop_cancel_and_panic_are_the_control_intents_and_take_no_slots() -> No
 def test_build_intent_fills_slots() -> None:
     assert build_intent(IntentKind.SET_VOLUME, {"level": Percent(40)}) == SetVolume(Percent(40))
     assert build_intent(IntentKind.OPEN_APP, {"app": AppId("firefox")}) == OpenApp(AppId("firefox"))
+    assert build_intent(IntentKind.CLOSE_APP, {"app": AppId("vlc")}) == CloseApp(AppId("vlc"))
     assert build_intent(IntentKind.STOP, {}) == Stop()
     assert build_intent(IntentKind.VOLUME_UP, {}).kind is IntentKind.VOLUME_UP
     assert build_intent(IntentKind.VOLUME_UP, {}) == VolumeUp()

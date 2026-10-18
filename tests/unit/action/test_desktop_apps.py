@@ -218,3 +218,11 @@ def test_a_name_finds_an_app_installed_since_the_last_scan(tmp_path: Path) -> No
     os.utime(tmp_path, (2, 2))
 
     assert catalog.app_id_for("image editor") == "gimp"
+
+
+def test_an_app_is_shown_by_its_own_name(tmp_path: Path) -> None:
+    _app(tmp_path, "vlc", "VLC media player", "GenericName=Media player")
+    catalog = AppCatalog((tmp_path,))
+
+    assert catalog.name_of("vlc") == "VLC media player"
+    assert catalog.name_of("not-installed") == "not-installed"

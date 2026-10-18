@@ -1,0 +1,12 @@
+id: apps.close
+description: Close an app Orvane opened, named as the user said it (for example VLC). Apps the user opened are never closed.
+# Tier 2: closing ends whatever runs in the app (a terminal's commands, unsaved text in apps that
+# do not ask first). R1: the app can be opened again, though not as it was.
+risk: 2
+reversibility: R1
+postcondition: every window of that app that Orvane opened has closed
+spend:
+  kind: none
+# Where each argument goes, for the flow policy (ADR 0029).
+arguments:
+  app_id: app

@@ -25,6 +25,7 @@ import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final, final
 
 from orvane.reflex.apps import (
@@ -149,6 +150,7 @@ class _Snapshot:
     every: AppResolver
     quick: AppResolver
     stamps: tuple[float | None, ...]
+    names: Mapping[str, str]
 
 
 @final
@@ -171,6 +173,10 @@ class AppCatalog:
     def every(self) -> AppResolver:
         """Every installed app."""
         return self._snapshot.every
+
+    def name_of(self, app_id: str) -> str:
+        """The app's own name for display ("VLC media player"), or `app_id` if it is not known."""
+        return self._snapshot.names.get(app_id, app_id)
 
     def refresh(self) -> bool:
         """Rescan if any folder changed since the last scan; return whether it did. Blocking."""
@@ -215,7 +221,8 @@ class AppCatalog:
         useful = sorted(apps, key=lambda app: (app.terminal, app.app_id.value))[:MAX_APPS]
         quick = [AppEntry(app.app_id, app.names) for app in useful]
         every = AppResolver(entries, capacity=MAX_CATALOG_APPS)
-        return _Snapshot(every, AppResolver(quick), stamps)
+        names = MappingProxyType({app.app_id.value: app.names[0] for app in apps})
+        return _Snapshot(every, AppResolver(quick), stamps, names)
 
     def _stamps(self) -> tuple[float | None, ...]:
         """Each folder's modification time, or None if it does not exist."""

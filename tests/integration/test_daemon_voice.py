@@ -327,7 +327,10 @@ def test_the_socket_gets_its_own_directory_in_the_runtime_dir(runtime_dir: Path)
             "Safe mode is on, so I won't do that. Type orvane resume to continue.",
         ),
         (Denied("StoppedError"), "Stopped."),
-        (CannotUndo("apps.open", Reversibility.REVERSIBLE), "I can't close apps yet."),
+        (
+            CannotUndo("apps.open", Reversibility.REVERSIBLE),
+            "Undo doesn't close apps. Say close and the app's name, and I'll close it.",
+        ),
         (CannotUndo("system.type_text", Reversibility.IRREVERSIBLE), "That can't be undone."),
         (CannotUndo("files.move", Reversibility.REVERSIBLE), "I can't undo that yet."),
     ],

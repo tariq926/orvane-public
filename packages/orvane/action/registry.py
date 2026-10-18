@@ -13,6 +13,7 @@ from orvane.action.errors import (
     ExecutionError,
     InvalidArgumentsError,
     ManifestError,
+    RefusalError,
     UnknownToolError,
 )
 from orvane.action.ladder import Fallbacks, ToolMethod
@@ -136,10 +137,13 @@ class ToolRegistry:
             UnknownToolError: If the tool is not registered.
             InvalidArgumentsError: The arguments are malformed or reach outside what the tool
                 may touch.
+            RefusalError: The tool refuses for a reason of its own, kept so the user hears it.
         """
         check = self.admission(invocation.tool)
         try:
             await check(invocation.args)
+        except RefusalError:
+            raise
         except ExecutionError as err:
             raise InvalidArgumentsError("these arguments can never run") from err
 
@@ -207,6 +211,7 @@ def build_registry(
         "files.move": builtins.files_move,
         "system.set_volume": builtins.system_set_volume,
         "apps.open": builtins.apps_open,
+        "apps.close": builtins.apps_close,
         "notes.create": builtins.notes_create,
         "notes.trash": builtins.notes_trash,
         "files.delete": builtins.files_delete,
@@ -219,7 +224,11 @@ def build_registry(
         parse_type_text_args(args)
 
     postconditions = phase1_postconditions(
-        home=builtins.home, volume=builtins.volume, processes=processes, sleep=sleep
+        home=builtins.home,
+        volume=builtins.volume,
+        processes=processes,
+        opened=builtins.opened,
+        sleep=sleep,
     )
     admissions = {**builtins.admissions(), "system.type_text": admit_type_text}
     alternates = _alternates(builtins, fallbacks or Fallbacks(), processes=processes, sleep=sleep)
