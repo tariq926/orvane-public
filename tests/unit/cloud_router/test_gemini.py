@@ -9,11 +9,14 @@ import httpx
 import pytest
 from pydantic import JsonValue
 
-from orvane.cloud_router.gemini import GeminiBackend, Usage
+from orvane.action.tool_specs import parameters_for
+from orvane.cloud_router.gemini import GeminiBackend, Usage, _request
 from orvane.cognition.backend import StreamChunk
 from orvane.cognition.errors import ModelProtocolError, ModelUnavailableError
-from orvane.cognition.messages import StopReason, ToolCall
+from orvane.cognition.messages import StopReason, ToolCall, ToolSpec
 from orvane.glassbox.egress_gate import Purpose, async_client
+from orvane.glassbox.public_tools import PUBLIC_TOOLS
+from orvane_daemon.planner import WEB_READ_SPEC, WEB_SEARCH_SPEC
 
 KEY = "AIza-test-key-0123456789abcdefghijklmnopqrstu"
 BODY: dict[str, JsonValue] = {
@@ -164,3 +167,91 @@ async def test_structured_output_is_not_sent_to_the_cloud() -> None:
         await _chunks(
             _backend(_Gemini(_answer([{"text": "{}"}]))), {**BODY, "format": {"type": "object"}}
         )
+
+
+def _declarations_of(tools: list[JsonValue]) -> list[dict[str, JsonValue]]:
+    declared = _request({"messages": [], "tools": tools})["tools"]
+    assert isinstance(declared, list)
+    (group,) = declared
+    assert isinstance(group, dict)
+    functions = group["functionDeclarations"]
+    assert isinstance(functions, list)
+    return [function for function in functions if isinstance(function, dict)]
+
+
+def _schema_keywords(schema: JsonValue) -> set[str]:
+    """Every schema keyword used, at every level, skipping the names of properties."""
+    if not isinstance(schema, dict):
+        return set()
+    found = set(schema)
+    for key, value in schema.items():
+        if key == "properties" and isinstance(value, dict):
+            for nested in value.values():
+                found |= _schema_keywords(nested)
+        elif isinstance(value, dict):
+            found |= _schema_keywords(value)
+    return found
+
+
+def test_a_property_named_like_a_schema_keyword_is_kept() -> None:
+    # A note's "title" is an argument, not the JSON-schema keyword "title": dropping it left
+    # `required` naming a missing property, and Gemini refused every request (HTTP 400).
+    (declaration,) = _declarations_of(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "notes.create",
+                    "description": "Create a note.",
+                    "parameters": {
+                        "type": "object",
+                        "title": "NoteArgs",
+                        "properties": {
+                            "title": {"type": "string", "title": "Title"},
+                            "body": {"type": "string"},
+                        },
+                        "required": ["title", "body"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        ]
+    )
+
+    assert declaration["parameters"] == {
+        "type": "object",
+        "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
+        "required": ["title", "body"],
+    }
+
+
+def test_every_tool_the_planner_offers_translates_into_a_valid_declaration() -> None:
+    specs = [
+        *(
+            ToolSpec(name=tool_id, description=tool_id, parameters=parameters_for(tool_id))
+            for tool_id in sorted(PUBLIC_TOOLS)
+        ),
+        WEB_READ_SPEC,
+        WEB_SEARCH_SPEC,
+    ]
+    tools: list[JsonValue] = [
+        {
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": json.loads(json.dumps(dict(spec.parameters))),
+            },
+        }
+        for spec in specs
+    ]
+
+    for declaration in _declarations_of(tools):
+        parameters = declaration["parameters"]
+        assert isinstance(parameters, dict), declaration["name"]
+        properties = parameters.get("properties", {})
+        assert isinstance(properties, dict)
+        required = parameters.get("required", [])
+        assert isinstance(required, list)
+        assert set(map(str, required)) <= set(properties), declaration["name"]
+        assert not _schema_keywords(parameters) & {"additionalProperties", "$schema", "title"}

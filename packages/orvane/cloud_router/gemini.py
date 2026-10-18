@@ -165,13 +165,22 @@ def _declarations(tools: JsonValue) -> list[JsonValue]:
 
 
 def _clean_schema(schema: JsonValue) -> JsonValue:
-    """Drop JSON-schema keys Gemini's function declarations do not accept, at every level."""
+    """Drop JSON-schema keywords Gemini's function declarations do not accept, at every level.
+
+    The keys of `properties` are argument names, not keywords: an argument called "title" is
+    kept (only its own schema is cleaned), or `required` would name a missing property and
+    Gemini would refuse the whole request.
+    """
     if isinstance(schema, dict):
-        return {
-            key: _clean_schema(value)
-            for key, value in schema.items()
-            if key not in _UNSUPPORTED_SCHEMA_KEYS
-        }
+        cleaned: dict[str, JsonValue] = {}
+        for key, value in schema.items():
+            if key in _UNSUPPORTED_SCHEMA_KEYS:
+                continue
+            if key == "properties" and isinstance(value, dict):
+                cleaned[key] = {name: _clean_schema(nested) for name, nested in value.items()}
+            else:
+                cleaned[key] = _clean_schema(value)
+        return cleaned
     if isinstance(schema, list):
         return [_clean_schema(item) for item in schema]
     return schema

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fix: Gemini refused every request, so the cloud never answered.** Translating tool schemas
+  for Gemini dropped the JSON-schema keyword `title` at every level, including inside
+  `properties`, where `title` is the name of `notes.create`'s argument. `required` then named a
+  missing property and Gemini answered HTTP 400 to every call, so every cloud request silently
+  fell back to the local model. Property names are now kept; a test translates every tool the
+  planner offers and checks each declaration is valid. Verified live: 0 fallbacks.
+- `orvane cloud status` now describes voice-first (`prefer_cloud_for_voice`) correctly.
+
 - **Voice-first cloud and open-mic default** (local convenience, still off in the shipped config).
   - `prefer_cloud_for_voice` in the Cloud Router: when set, a spoken request goes to Gemini
     first (faster) without needing "ask gemini", and falls back to the local model on any
