@@ -71,6 +71,7 @@ from orvane_daemon.approval_display import TerminalCodeDisplay
 from orvane_daemon.auth import PasswordStore
 from orvane_daemon.cognition_wiring import build_model_client
 from orvane_daemon.conversation import Conversation
+from orvane_daemon.desktop_approval import ApprovalOffers
 
 _log = get_logger(__name__)
 WEB_READ_TIMEOUT_S: Final = 20.0
@@ -159,6 +160,8 @@ class DaemonServices:
     """The installed apps, which the daemon refreshes in the background."""
     opened_apps: OpenedApps = field(default_factory=NoOpenedApps)
     """The apps Orvane opened, named to the planner so "close it" can be understood."""
+    approval_windows: ApprovalOffers | None = None
+    """Opens Orvane's approval window for each approval that waits; None without a desktop."""
 
 
 def _wall_clock() -> datetime:

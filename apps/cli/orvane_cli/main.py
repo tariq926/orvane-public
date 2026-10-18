@@ -151,6 +151,8 @@ def cmd_chat(args: argparse.Namespace) -> None:
         _print_stopped(data)
     elif kind == "approval":
         print(_card_text(data))
+        if data.get("window"):
+            print("A window has opened on your screen to approve or decline it.")
         print("Approve with: orvane approve", data.get("approval"))
     elif kind == "declined":
         print("Declined; it will not run.")
