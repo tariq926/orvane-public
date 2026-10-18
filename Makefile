@@ -4,7 +4,7 @@ BIN := $(if $(wildcard .venv/bin/python),.venv/bin/,)
 .PHONY: install lint format types test security check exposure safety rust
 
 install:
-	$(BIN)pip install -e ".[dev]" -e apps/tts_piper
+	$(BIN)pip install -e ".[dev]" -e apps/tts_piper -e apps/tts_kokoro
 	$(BIN)pre-commit install
 
 lint:

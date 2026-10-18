@@ -1,7 +1,8 @@
-"""Text to speech through the Piper worker process (ADR 0013).
+"""Text to speech through a voice worker process (ADR 0013, ADR 0031).
 
-Piper is GPL-licensed, so it never runs inside the daemon. `PiperProcess` starts the worker
-(`orvane_tts_piper`, a separately licensed program) with an argument vector and no shell,
+The voices (Kokoro, preferred, and Piper) phonemise with GPL-licensed espeak-ng, so they never run
+inside the daemon. `SpeechWorker` starts a worker (`orvane_tts_kokoro` or `orvane_tts_piper`,
+separately licensed programs) with an argument vector and no shell,
 exchanges `tts_pipe` frames with it, and treats it as untrusted for availability: every wait
 has a timeout, every frame and sentence a size limit, and any misbehaviour kills the worker. The
 next sentence starts a fresh one.
@@ -25,10 +26,19 @@ from orvane.voice.errors import ProtocolError, SpeechEngineError
 from orvane.voice.protocol import BYTES_PER_SECOND
 from orvane.voice.tts_pipe import MAX_SENTENCE_BYTES, PipeKind, encode_pipe_frame, read_pipe_frame
 
+KOKORO_VOICE_MODEL_ID: Final = "kokoro-en-v1.0"
+KOKORO_SPEAKER_ID: Final = 16
+"""`am_michael`: a US male voice, the clearest on numbers, dates and names in a side-by-side
+listen, and the one the user chose. Pinned by a real-model test of the model's speaker table."""
+KOKORO_THREADS: Final = 4
+"""Measured on a 4-core laptop: 1.7x faster than real time at 4 threads, 1.4x at 2, so a reply
+is ready before the previous sentence finishes playing."""
+KOKORO_DATA_DIR: Final = "espeak-ng-data"
 PIPER_VOICE_MODEL_ID: Final = "piper-en-us-ljspeech-medium"
 PIPER_VOICE_FILE: Final = "en_US-ljspeech-medium.onnx"
 PIPER_CONFIG_FILE: Final = "en_US-ljspeech-medium.onnx.json"
-WORKER_MODULE: Final = "orvane_tts_piper"
+KOKORO_WORKER_MODULE: Final = "orvane_tts_kokoro"
+PIPER_WORKER_MODULE: Final = "orvane_tts_piper"
 START_TIMEOUT_S: Final = 30.0
 """Loading a voice takes a second or two; a worker silent for this long is broken."""
 SENTENCE_TIMEOUT_S: Final = 20.0
@@ -42,26 +52,50 @@ Spawn = Callable[..., Awaitable[asyncio.subprocess.Process]]
 
 
 def worker_command(voice: VerifiedModel, *, python: str = sys.executable) -> tuple[str, ...]:
-    """Return the argument vector that runs the worker on `voice`.
+    """Return the argument vector that runs `voice`'s worker on its verified files.
 
     Raises:
-        SpeechEngineError: `voice` is not the Piper voice.
+        SpeechEngineError: `voice` is neither the Kokoro nor the Piper voice.
     """
-    if voice.entry.id != PIPER_VOICE_MODEL_ID:
-        raise SpeechEngineError(f"text to speech needs {PIPER_VOICE_MODEL_ID}")
-    return (
-        python,
-        "-m",
-        WORKER_MODULE,
-        "--model",
-        str(voice.path(PIPER_VOICE_FILE)),
-        "--config",
-        str(voice.path(PIPER_CONFIG_FILE)),
+    if voice.entry.id == KOKORO_VOICE_MODEL_ID:
+        # The phoneme tables' folder, taken from a verified file, so it is the checked one.
+        data_dir = voice.path(f"{KOKORO_DATA_DIR}/phontab").parent
+        return (
+            python,
+            "-m",
+            KOKORO_WORKER_MODULE,
+            "--model",
+            str(voice.path("model.onnx")),
+            "--voices",
+            str(voice.path("voices.bin")),
+            "--tokens",
+            str(voice.path("tokens.txt")),
+            "--lexicon",
+            str(voice.path("lexicon-us-en.txt")),
+            "--data-dir",
+            str(data_dir),
+            "--speaker",
+            str(KOKORO_SPEAKER_ID),
+            "--threads",
+            str(KOKORO_THREADS),
+        )
+    if voice.entry.id == PIPER_VOICE_MODEL_ID:
+        return (
+            python,
+            "-m",
+            PIPER_WORKER_MODULE,
+            "--model",
+            str(voice.path(PIPER_VOICE_FILE)),
+            "--config",
+            str(voice.path(PIPER_CONFIG_FILE)),
+        )
+    raise SpeechEngineError(
+        f"text to speech needs {KOKORO_VOICE_MODEL_ID} or {PIPER_VOICE_MODEL_ID}"
     )
 
 
 @final
-class PiperProcess:
+class SpeechWorker:
     """A `TextToSpeech` backed by one worker process, restarted after any failure."""
 
     def __init__(

@@ -6,6 +6,7 @@ import os
 import stat
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fakes.model_files import (
     GGUF_BYTES,
@@ -117,6 +118,15 @@ def test_a_file_that_differs_from_its_pin_is_refused(root: Path, stored: bytes) 
         ("model.safetensors", bytes(8), FileFormat.SAFETENSORS),
         ("tokens.txt", b"tok\x00en", FileFormat.TEXT),
         ("tokens.txt", b"\xff\xfe not utf-8", FileFormat.TEXT),
+        ("voices.bin", _PICKLE, FileFormat.DATA),
+        ("voices.bin", b"\x80\x02" + bytes(32), FileFormat.DATA),
+        ("voices.bin", _ZIP, FileFormat.DATA),
+        ("voices.bin", b"PK\x05\x06" + bytes(32), FileFormat.DATA),
+        ("phontab", b"\x1f\x8b\x08" + bytes(32), FileFormat.DATA),
+        ("phontab", b"BZh9" + bytes(32), FileFormat.DATA),
+        ("phontab", b"\xfd7zXZ\x00" + bytes(32), FileFormat.DATA),
+        ("phontab", b"\x7fELF" + bytes(32), FileFormat.DATA),
+        ("phontab", b"#!/bin/sh\n" + bytes(32), FileFormat.DATA),
     ],
     ids=[
         "pickle-as-onnx",
@@ -127,6 +137,15 @@ def test_a_file_that_differs_from_its_pin_is_refused(root: Path, stored: bytes) 
         "safetensors-headless",
         "text-with-nul",
         "text-not-utf8",
+        "pickle-as-data",
+        "pickle-protocol-2-as-data",
+        "zip-as-data",
+        "empty-zip-as-data",
+        "gzip-as-data",
+        "bzip2-as-data",
+        "xz-as-data",
+        "executable-as-data",
+        "script-as-data",
     ],
 )
 def test_a_pinned_file_of_the_wrong_format_is_refused(
@@ -137,6 +156,23 @@ def test_a_pinned_file_of_the_wrong_format_is_refused(
 
     with pytest.raises(ModelFormatError):
         store.verify(MODEL_ID)
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("voices.bin", np.linspace(-1, 1, 64, dtype="<f4").tobytes()),
+        # espeak-ng's phoneme table starts with 0x80 0x00: the pickle opcode byte, but not a pickle.
+        ("phontab", b"\x80\x00\x00\x00#\x00\x00\x00" + bytes(32)),
+        ("espeak/lang/en-US", b"name English (America)\nlanguage en-us 2\n"),
+    ],
+    ids=["voice-table", "phoneme-table", "language-file"],
+)
+def test_raw_data_tables_are_accepted(root: Path, name: str, data: bytes) -> None:
+    write_model(root, {name: data})
+    store = ModelStore(root, manifest_of(pin(name, data, file_format=FileFormat.DATA)))
+
+    assert store.verify(MODEL_ID).path(name).read_bytes() == data
 
 
 # Who can reach the files

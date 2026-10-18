@@ -99,7 +99,7 @@ python_version = "3.11"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-mypy_path = "typings:packages:apps/daemon:apps/cli:apps/tts_piper:apps/audio"
+mypy_path = "typings:packages:apps/daemon:apps/cli:apps/tts_piper:apps/tts_kokoro:apps/audio"
 explicit_package_bases = true
 
 [tool.pytest.ini_options]

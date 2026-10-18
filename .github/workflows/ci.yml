@@ -22,7 +22,7 @@ jobs:
           python-version: ${{ matrix.python }}
       # The runner's Python bundles an old setuptools with known advisories, which pip-audit reports.
       - run: python -m pip install --upgrade pip setuptools
-      - run: pip install -e ".[dev]" -e apps/tts_piper
+      - run: pip install -e ".[dev]" -e apps/tts_piper -e apps/tts_kokoro
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy packages apps

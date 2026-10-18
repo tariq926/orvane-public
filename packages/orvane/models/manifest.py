@@ -40,6 +40,10 @@ class FileFormat(StrEnum):
     SAFETENSORS = "safetensors"
     TEXT = "text"
     """UTF-8 tokenizer, vocabulary or configuration data (`.txt` or `.json`)."""
+    DATA = "data"
+    """Raw tables a runtime reads with its own parser (a voice table, phoneme data): `.bin` or
+    no suffix. Never unpickled, unpacked or executed; pickle, archive and executable content is
+    refused (ADR 0031)."""
 
 
 SUFFIXES: Final[dict[FileFormat, frozenset[str]]] = {
@@ -47,6 +51,7 @@ SUFFIXES: Final[dict[FileFormat, frozenset[str]]] = {
     FileFormat.GGUF: frozenset({".gguf"}),
     FileFormat.SAFETENSORS: frozenset({".safetensors"}),
     FileFormat.TEXT: frozenset({".txt", ".json"}),
+    FileFormat.DATA: frozenset({".bin", ""}),
 }
 """The file name suffixes each format must use, so a file's name never contradicts its pin."""
 

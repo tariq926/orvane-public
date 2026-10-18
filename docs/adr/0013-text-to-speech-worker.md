@@ -1,6 +1,6 @@
 # 0013: Text to speech runs Piper in a separate GPL worker process
 
-**Status:** accepted  
+**Status:** accepted (amended by ADR 0031 on 2026-10-18: Kokoro is the voice; `PiperProcess` is `SpeechWorker`)  
 **Date:** 2026-10-15
 
 ## Context

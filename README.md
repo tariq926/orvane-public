@@ -37,7 +37,7 @@ make check     # lint, format, types, tests with coverage, security scan
 
 ```bash
 sudo apt install libportaudio2      # the microphone and speaker library
-orvane models download whisper-small-en-int8 piper-en-us-ljspeech-medium silero-vad-v6
+orvane models download whisper-small-en-int8 kokoro-en-v1.0 silero-vad-v6
 # optional streaming partials + Moonshine fallback:
 # orvane models download zipformer-en-streaming-int8 moonshine-base-en-int8
 # optional, most accurate recognizer (~1 GB, ~2 s slower per turn; used once installed, ADR 0030):

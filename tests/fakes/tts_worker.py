@@ -1,4 +1,4 @@
-"""A stand-in text to speech worker, run as a real subprocess by the `PiperProcess` tests.
+"""A stand-in text to speech worker, run as a real subprocess by the `SpeechWorker` tests.
 
 `python tts_worker.py MODE [STATE_FILE]`. `ok` runs the real worker loop with a fake voice that
 says each character as one sample of value 7 and refuses the sentence "fail"; every other mode

@@ -35,7 +35,12 @@ from orvane.voice.streaming_stt import (
     OnlineEngine,
     ZipformerOnlineEngine,
 )
-from orvane.voice.text_to_speech import PIPER_VOICE_MODEL_ID, PiperProcess, worker_command
+from orvane.voice.text_to_speech import (
+    KOKORO_VOICE_MODEL_ID,
+    PIPER_VOICE_MODEL_ID,
+    SpeechWorker,
+    worker_command,
+)
 from orvane_daemon.composition import DaemonServices
 from orvane_daemon.voice import SpeechEngines, start_voice
 
@@ -58,8 +63,8 @@ class Synthesizer(Protocol):
         ...
 
 
-def _piper(voice: VerifiedModel) -> Synthesizer:
-    return PiperProcess(worker_command(voice))
+def _voice_worker(voice: VerifiedModel) -> Synthesizer:
+    return SpeechWorker(worker_command(voice))
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +74,7 @@ class SpeechLoaders:
     whisper: Callable[[VerifiedModel], Recognizer] = field(default=WhisperRecognizer.load)
     moonshine: Callable[[VerifiedModel], Recognizer] = field(default=MoonshineRecognizer.load)
     streaming: Callable[[VerifiedModel], OnlineEngine] = field(default=ZipformerOnlineEngine.load)
-    synthesizer: Callable[[VerifiedModel], Synthesizer] = field(default=_piper)
+    synthesizer: Callable[[VerifiedModel], Synthesizer] = field(default=_voice_worker)
 
 
 @asynccontextmanager
@@ -92,9 +97,7 @@ async def open_speech_engines(
         try:
             store = await asyncio.to_thread(_store, config_dir, data_dir)
             recognizer = await asyncio.to_thread(_recognizer, store, chosen)
-            synthesizer = chosen.synthesizer(
-                await asyncio.to_thread(store.verify, PIPER_VOICE_MODEL_ID)
-            )
+            synthesizer = chosen.synthesizer(await asyncio.to_thread(_voice, store))
             cleanup.push_async_callback(synthesizer.aclose)
             await synthesizer.start()
             streaming = await asyncio.to_thread(_streaming_optional, store, chosen)
@@ -147,6 +150,29 @@ _WHISPERS: Final = (
 )
 """Most accurate first. A model that is not downloaded (or not listed) is skipped; one that fails
 its pins is not, so a tampered model switches voice off instead of being quietly replaced."""
+
+
+_VOICES: Final = (KOKORO_VOICE_MODEL_ID, PIPER_VOICE_MODEL_ID)
+"""Most natural first. As with the recognizers, a voice that is not downloaded is skipped and one
+that fails its pins is not."""
+
+
+def _voice(store: ModelStore) -> VerifiedModel:
+    """The verified voice to speak with: Kokoro, else Piper.
+
+    Raises:
+        ModelMissingError: Neither voice is downloaded.
+        ModelSupplyError: The chosen voice failed its pins.
+    """
+    for model_id in _VOICES[:-1]:
+        try:
+            voice = store.verify(model_id)
+        except (ModelMissingError, UnknownModelError):
+            continue
+        _log.info("voice.tts_engine", engine=model_id)
+        return voice
+    _log.info("voice.tts_engine", engine=_VOICES[-1])
+    return store.verify(_VOICES[-1])
 
 
 def _recognizer(store: ModelStore, loaders: SpeechLoaders) -> Recognizer:
