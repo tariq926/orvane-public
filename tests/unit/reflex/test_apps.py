@@ -206,3 +206,19 @@ def test_an_app_needs_one_to_a_few_names() -> None:
 def test_a_single_string_is_not_mistaken_for_several_names() -> None:
     with pytest.raises(TypeError, match="tuple"):
         AppEntry(AppId("a"), "Terminal")
+
+
+def test_a_phrase_that_is_exactly_an_apps_id_names_that_app() -> None:
+    # Parrot ships firefox-selector and the user added firefox, both named "Firefox".
+    resolver = AppResolver(
+        (
+            AppEntry(AppId("firefox"), ("Firefox", "Web Browser")),
+            AppEntry(AppId("firefox-selector"), ("Firefox", "Web Browser")),
+            AppEntry(AppId("firefox-esr"), ("Firefox ESR", "Web Browser", "firefox")),
+        )
+    )
+
+    assert resolver.resolve_exact(tokenize("firefox")) == ResolvedApp(AppId("firefox"))
+    assert resolver.resolve_exact(tokenize("Firefox")) == ResolvedApp(AppId("firefox"))
+    # A shared name that is no app's id stays ambiguous: the resolver never guesses.
+    assert resolver.resolve_exact(tokenize("web browser")) is AppResolutionFailure.AMBIGUOUS

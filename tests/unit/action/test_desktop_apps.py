@@ -126,6 +126,10 @@ def test_an_app_is_known_by_its_name_its_kind_and_its_short_name(tmp_path: Path)
         ("libreoffice-writer", "libreoffice writer"),
         ("vlc", "vlc"),
         ("com.github.some_app", "some app"),
+        # A release channel is not part of what people call the app.
+        ("firefox-esr", "firefox"),
+        ("google-chrome-stable", "google chrome"),
+        ("thunderbird-beta", "thunderbird"),
     ],
 )
 def test_the_short_name_is_what_people_call_the_app(app_id: str, short: str) -> None:
@@ -226,3 +230,10 @@ def test_an_app_is_shown_by_its_own_name(tmp_path: Path) -> None:
 
     assert catalog.name_of("vlc") == "VLC media player"
     assert catalog.name_of("not-installed") == "not-installed"
+
+
+def test_firefox_esr_is_found_as_firefox(tmp_path: Path) -> None:
+    _app(tmp_path, "firefox-esr", "Firefox ESR", "GenericName=Web Browser")
+    catalog = AppCatalog((tmp_path,))
+
+    assert catalog.app_id_for("firefox") == "firefox-esr"

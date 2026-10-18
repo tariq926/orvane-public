@@ -142,6 +142,7 @@ class AppResolver:
         if len({app.app_id for app in apps}) != len(apps):
             raise ValueError("app ids must be unique")
         self._installed = frozenset(app.app_id for app in apps)
+        self._ids = _index_ids(apps)
         self._names = tuple(_Name.of(app.app_id, words) for app in apps for words in _names(app))
         self._aliases = _index_aliases(aliases)
         exact: dict[Tokens, list[_Name]] = {}
@@ -167,14 +168,19 @@ class AppResolver:
         return self
 
     def resolve_exact(self, phrase: Tokens) -> AppResolution:
-        """Return the app `phrase` names by alias or exact name, or why there is none.
+        """Return the app `phrase` names by alias, id or exact name, or why there is none.
 
         An alias whose app is not installed is unknown, even if an installed app has that name:
-        the alias records which app the user means, and opening another would be a guess.
+        the alias records which app the user means, and opening another would be a guess. A phrase
+        that is exactly an app's id names that app, even if others share its display name ("open
+        firefox" with firefox and firefox-selector both called "Firefox").
         """
         alias = self._aliases.get(phrase)
         if alias is not None:
             return ResolvedApp(alias) if alias in self._installed else AppResolutionFailure.UNKNOWN
+        by_id = self._ids.get(phrase)
+        if by_id is not None:
+            return ResolvedApp(by_id)
         exact = {name.app_id for name in self._exact.get(phrase, ())}
         if not exact:
             return AppResolutionFailure.UNKNOWN
@@ -219,6 +225,16 @@ class AppSource(Protocol):
     def current(self) -> AppResolver:
         """The resolver to use now; it must not do blocking work."""
         ...
+
+
+def _index_ids(apps: Sequence[AppEntry]) -> Mapping[Tokens, AppId]:
+    """Each app's id as words; two ids that read the same are left out, so neither is chosen."""
+    found: dict[Tokens, list[AppId]] = {}
+    for app in apps:
+        words = tokenize(app.app_id.value)
+        if words:
+            found.setdefault(words, []).append(app.app_id)
+    return MappingProxyType({words: ids[0] for words, ids in found.items() if len(ids) == 1})
 
 
 def _decide(scores: Mapping[AppId, Fraction]) -> AppResolution:
