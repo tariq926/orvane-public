@@ -1,6 +1,6 @@
 # 0025: The system password through polkit, where installed, is the strong approval factor
 
-**Status:** accepted
+**Status:** accepted (amended by ADR 0034: the approval window)
 **Date:** 2026-10-17
 
 ## Context

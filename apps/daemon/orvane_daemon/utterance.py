@@ -94,9 +94,13 @@ class Stopped:
 
 @dataclass(frozen=True, slots=True)
 class NeedsApproval:
-    """The action is previewed and waits for a grant: a yes, or the code shown on screen."""
+    """The action is previewed and waits for a grant: a yes, or the code shown on screen.
+
+    `window` says whether Orvane's approval window opened for it (ADR 0034).
+    """
 
     card: ApprovalCard
+    window: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,9 +199,11 @@ async def stream_utterance(  # noqa: PLR0913 - the request's parts, passed down 
     async for item in _carry_out(
         services, text, principal=principal, marker=marker, since=since, cause=cause
     ):
+        shown = item
         if cause is None and not isinstance(item, str):
-            services.conversation.remember(services.session, said=said, did=account_of(item))
-        yield item
+            shown = _offer_window(services, item, principal=principal)
+            services.conversation.remember(services.session, said=said, did=account_of(shown))
+        yield shown
 
 
 async def _carry_out(  # noqa: PLR0913 - the request's parts, passed down to macro steps
@@ -322,8 +328,8 @@ def _control_body(outcome: Stopped | NeedsApproval | Declined) -> dict[str, Json
     match outcome:
         case Stopped(cancelled=cancelled, safe_mode=safe_mode):
             return {"kind": "stopped", "cancelled": cancelled, "safe_mode": safe_mode}
-        case NeedsApproval(card=card):
-            return {"kind": "approval", **card_body(card)}
+        case NeedsApproval(card=card, window=window):
+            return {"kind": "approval", **card_body(card), "window": window}
         case Declined():
             return {"kind": "declined"}
 
@@ -454,6 +460,16 @@ async def _stream_plan(
             yield _outcome_from_plan(item, reason=reason, hold_s=services.gateway.hold_s)
     except OrvaneError as err:
         yield refusal(err)
+
+
+def _offer_window(
+    services: DaemonServices, outcome: UtteranceOutcome, *, principal: str
+) -> UtteranceOutcome:
+    """`outcome`, with Orvane's approval window opened for it if it waits for approval."""
+    if not isinstance(outcome, NeedsApproval) or services.approval_windows is None:
+        return outcome
+    opened = services.approval_windows.offer(outcome.card, principal=principal)
+    return replace(outcome, window=opened)
 
 
 def _opened_names(services: DaemonServices) -> tuple[str, ...]:

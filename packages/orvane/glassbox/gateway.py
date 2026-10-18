@@ -200,7 +200,7 @@ class ActionGateway:
             if opened is not None and err.attempts_left == 0:
                 await self._record_decision(*opened, Decision.WRONG_CODE)
             raise
-        await self._record_decision(granted.card, granted.cause, Decision.APPROVED)
+        await self._record_decision(granted.card, granted.cause, Decision.APPROVED, approver)
         return await self.execute(granted.invocation, principal=principal, cause=granted.cause)
 
     async def explain(self, action: EventId | None) -> str:
@@ -319,9 +319,15 @@ class ActionGateway:
         raise ConfirmationRequiredError("this action needs confirmation", card=card)
 
     async def _record_decision(
-        self, card: ApprovalCard, cause: EventId | None, outcome: Decision
+        self,
+        card: ApprovalCard,
+        cause: EventId | None,
+        outcome: Decision,
+        approver: Approver | None = None,
     ) -> None:
-        draft = approval_draft(card, session=self.session, outcome=outcome, cause=cause)
+        draft = approval_draft(
+            card, session=self.session, outcome=outcome, cause=cause, approver=approver
+        )
         await self.writer.append(draft)
 
     async def commit_held(self, action: EventId) -> None:

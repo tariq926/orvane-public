@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Approvals pop up on the screen** (ADR 0034). An action waiting for approval opens Orvane's own
+  window showing what will happen, its risk and whether it can be undone, with Decline as the
+  default and Approve only clickable, after a 1.5-second arming delay. For a tier 3 action your
+  system password follows in the desktop's own dialog. The window closes if you answer in the
+  terminal instead, and a notification says how it ended. A voice still never approves, and
+  `ORVANE_APPROVAL_WINDOW=off` keeps approvals in the terminal.
+
 - **Closing apps Orvane opened** (ADR 0033). Each app Orvane opens runs in its own systemd scope
   (`app-orvane-...`), so Orvane knows exactly what it started. `apps.close` ("close VLC",
   "quit the calculator") closes only those, after asking (tier 2), and politely through KWin,
