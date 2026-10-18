@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import Final, NoReturn, TextIO
@@ -126,7 +127,10 @@ def _post(
 def cmd_chat(args: argparse.Namespace) -> None:
     """Send one utterance to the daemon."""
     text = args.text or sys.stdin.read().strip()
-    data = _post("/v1/utterance", {"text": text}, timeout=_chat_timeout())
+    payload: dict[str, object] = {"text": text}
+    if args.cloud:
+        payload["cloud"] = True
+    data = _post("/v1/utterance", payload, timeout=_chat_timeout())
     if args.json:
         print(json.dumps(data, allow_nan=False))
         return
@@ -543,6 +547,52 @@ def cmd_models_pin(_: argparse.Namespace) -> None:
         print(change)
 
 
+def cmd_cloud_key(args: argparse.Namespace) -> None:
+    """Store the cloud model's key in the OS keychain (typed, hidden), or delete it."""
+    from orvane.cloud_router.keys import CLOUD_KEY_ENTRY
+    from orvane.kernel.keychain import SERVICE_NAME
+
+    if args.delete:
+        with suppress(keyring.errors.PasswordDeleteError):
+            keyring.delete_password(SERVICE_NAME, CLOUD_KEY_ENTRY)
+        print("The cloud key is deleted.")
+        return
+    if not sys.stdin.isatty():
+        print("Type the key in a terminal: it is never read from a pipe.", file=sys.stderr)
+        raise SystemExit(1)
+    try:
+        key = getpass.getpass("Gemini API key (from aistudio.google.com): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nNo key was stored.", file=sys.stderr)
+        raise SystemExit(1) from None
+    if not key:
+        print("No key was stored.", file=sys.stderr)
+        raise SystemExit(1)
+    keyring.set_password(SERVICE_NAME, CLOUD_KEY_ENTRY, key)
+    print("Stored in your keychain. Restart orvane-daemon to use it.")
+
+
+def cmd_cloud_status(_: argparse.Namespace) -> None:
+    """Say whether the cloud is on, what may leave, and whether a key is set."""
+    from orvane.cloud_router.keys import CLOUD_KEY_ENTRY
+    from orvane.cloud_router.settings import CLOUD_SETTINGS_FILENAME, load_cloud_settings
+    from orvane.kernel.keychain import SERVICE_NAME
+
+    config_dir = Path(os.environ.get("ORVANE_CONFIG", "config"))
+    settings = load_cloud_settings(config_dir / CLOUD_SETTINGS_FILENAME)
+    has_key = bool(keyring.get_password(SERVICE_NAME, CLOUD_KEY_ENTRY))
+    if not settings.enabled:
+        print("Cloud: off. Nothing is sent to a cloud model (config/cloud.yaml).")
+    elif settings.allow_personal:
+        print(f"Cloud: ON ({settings.provider} {settings.model}). Planning, including what you")
+        print("say, may be sent; Sensitive and Secret data never are.")
+    else:
+        print(f"Cloud: ON ({settings.provider} {settings.model}), only for requests you mark")
+        print('("ask gemini ...", orvane chat --cloud), carrying Public data only.')
+    print(f"Key: {'set' if has_key else 'not set (orvane cloud key)'}.")
+    print(f"Daily cap: {settings.daily_request_cap} requests.")
+
+
 def cmd_models_verify(args: argparse.Namespace) -> None:
     """Check stored models against their pins (all of them unless ids are given)."""
     from orvane.models.errors import ModelSupplyError
@@ -607,6 +657,9 @@ def main() -> NoReturn:
     chat = sub.add_parser("chat", help="Send one utterance to the daemon")
     chat.add_argument("text", nargs="?", help="Utterance text (otherwise stdin)")
     chat.add_argument("--json", action="store_true", help="Print the raw JSON response")
+    chat.add_argument(
+        "--cloud", action="store_true", help="Ask your cloud model (needs config/cloud.yaml on)"
+    )
     chat.set_defaults(func=cmd_chat)
     undo = sub.add_parser("undo", help="Undo the most recent action, or one listed by id")
     undo.add_argument("action", nargs="?", help="Id of an action from `orvane undo --list`")
@@ -638,6 +691,13 @@ def main() -> NoReturn:
     check.set_defaults(func=cmd_models_verify)
     pin = models_sub.add_parser("pin", help="Pin the runtime's models by digest (Ollama)")
     pin.set_defaults(func=cmd_models_pin)
+    cloud = sub.add_parser("cloud", help="Your own cloud model (off by default)")
+    cloud_sub = cloud.add_subparsers(dest="cloud_cmd", required=True)
+    key = cloud_sub.add_parser("key", help="Store or delete the cloud model's key")
+    key.add_argument("--delete", action="store_true", help="Delete the stored key")
+    key.set_defaults(func=cmd_cloud_key)
+    status = cloud_sub.add_parser("status", help="What may leave, and whether a key is set")
+    status.set_defaults(func=cmd_cloud_status)
     args = parser.parse_args()
     args.func(args)
     raise SystemExit(0)

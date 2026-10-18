@@ -495,3 +495,19 @@ async def test_replay_refuses_a_recording_that_is_not_a_model_response():
     tape = ReplayTape([ModelCall(request=body, response={"content": 5})])
     with pytest.raises(ModelProtocolError, match="router tier: the recorded answer is not"):
         await client_with(ReplayBackend(tape)).complete(Tier.ROUTER, REQUEST, CONTEXT)
+
+
+async def test_a_sibling_client_answers_through_another_backend_under_its_model():
+    local = ScriptedBackend(StreamChunk("local"), STOP)
+    cloud = ScriptedBackend(StreamChunk("cloud"), STOP)
+    sink = RecordingSink()
+    client = client_with(local, sink)
+
+    sibling = client.with_backend(cloud, model="gemini-3.5-flash")
+    completion = await sibling.complete(Tier.REASONER, REQUEST, CONTEXT)
+
+    assert completion.response.content == "cloud"
+    assert cloud.bodies[0]["model"] == "gemini-3.5-flash"
+    assert local.bodies == []
+    (event,) = sink.events
+    assert event.actor == "model:reasoner"

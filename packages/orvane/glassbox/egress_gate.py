@@ -59,6 +59,10 @@ class Purpose(StrEnum):
     WEB_BROWSE = "web_browse"
     """Requests a read-only browser makes while rendering a page the user asked for (4.5)."""
     WEB_SEARCH = "web_search"
+    CLOUD_PUBLIC = "cloud_public"
+    """The user's own cloud model, carrying Public data only (Cloud Router, 4.7)."""
+    CLOUD_PERSONAL = "cloud_personal"
+    """The user's own cloud model, allowed Personal data because the user chose so (4.7)."""
     """The local search service (SearXNG), which forwards each query to search engines (4.4)."""
 
 
@@ -88,6 +92,8 @@ ROUTES: Final = MappingProxyType(
         Purpose.MODEL_DOWNLOAD: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
         Purpose.WEB_FETCH: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
         Purpose.WEB_BROWSE: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
+        Purpose.CLOUD_PUBLIC: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PUBLIC),
+        Purpose.CLOUD_PERSONAL: Route(Reach.INTERNET, frozenset({"https"}), DataClass.PERSONAL),
         Purpose.WEB_SEARCH: Route(
             Reach.LOOPBACK, frozenset({"http"}), DataClass.PUBLIC, forwards=True
         ),

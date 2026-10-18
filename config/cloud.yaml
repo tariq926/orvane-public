@@ -1,0 +1,16 @@
+# The Cloud Router (Phase 4.7): your own cloud model, OFF by default.
+#
+# Gemini's free tier needs no payment: create a key at https://aistudio.google.com with your
+# Google account, then run `orvane cloud key` (it is kept in your OS keychain, never here).
+# On the free tier, Google may use what you send to improve its products.
+#
+# With `enabled: true`, only requests you mark ("ask gemini ...", `orvane chat --cloud`) go to
+# Gemini, carrying Public data only. With `allow_personal: true` as well, every planning call
+# goes there, including what you say. Sensitive and Secret data never leave this computer.
+enabled: false
+provider: gemini
+model: gemini-3.5-flash
+allow_personal: false
+daily_request_cap: 200
+price_per_million_input_minor: 0
+price_per_million_output_minor: 0

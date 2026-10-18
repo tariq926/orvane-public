@@ -37,7 +37,7 @@ from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.macros import VoiceMacro, match_macro
 from orvane.voice.sentences import split_sentences
 from orvane_daemon.composition import DaemonServices
-from orvane_daemon.planner import PlannerDeps, PlannerResult, stream_plan_utterance
+from orvane_daemon.planner import PlannerDeps, PlannerResult, cloud_request, stream_plan_utterance
 
 TIME_REPLY_FORMAT: Final = "It is %H:%M on %A, %B %d, %Y."
 VOICE_PRINCIPAL: Final = "user:voice"
@@ -381,6 +381,7 @@ class _Request:
 async def _stream_plan(
     services: DaemonServices, text: str, request: _Request, *, reason: str
 ) -> AsyncIterator[str | UtteranceOutcome]:
+    text, cloud_requested = cloud_request(text)
     client = services.model_client
     if client is None:
         yield NoMatch(reason)
@@ -397,6 +398,9 @@ async def _stream_plan(
         flow_policy=services.flow_policy,
         reader=services.web_reader,
         searcher=services.web_searcher,
+        cloud=services.cloud_router,
+        cloud_client=services.cloud_client,
+        cloud_requested=cloud_requested,
     )
     try:
         async for item in stream_plan_utterance(deps, text):

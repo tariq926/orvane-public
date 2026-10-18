@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,13 +70,15 @@ def _public(_host: str) -> Sequence[str]:
     return ["93.184.215.14"]
 
 
-def open_daemon_services(
+def open_daemon_services(  # noqa: PLR0913 - a test builder; every option has a safe default
     root: Path,
     *model: StreamChunk,
     sequenced: SequencedBackend | None = None,
     web: httpx.AsyncBaseTransport | None = None,
     searxng: httpx.AsyncBaseTransport | None = None,
     search_cache: SearchCache | None = None,
+    config_overrides: dict[str, str] | None = None,
+    cloud: httpx.AsyncBaseTransport | None = None,
 ) -> DaemonUnderTest:
     """Build daemon services under `root` whose reasoner answers with `model`, then stops.
 
@@ -87,6 +90,8 @@ def open_daemon_services(
             reaches the real network.
         searxng: The local search service, for searches; none is reached otherwise.
         search_cache: The search cache, for tests that move its clock.
+        config_overrides: Configuration files to replace, by name, in a copy of `config/`.
+        cloud: The cloud model's API, for Cloud Router tests; none is reached otherwise.
     """
     home = root / "home"
     home.mkdir()
@@ -95,9 +100,15 @@ def open_daemon_services(
     applications = root / "applications"
     applications.mkdir()
     ledger = open_ledger(data_dir=data_dir, master_keys=StaticMasterKeySource())
+    config_dir = CONFIG_DIR
+    if config_overrides:
+        config_dir = root / "config"
+        shutil.copytree(CONFIG_DIR, config_dir)
+        for name, text in config_overrides.items():
+            (config_dir / name).write_text(text, encoding="utf-8")
     screen = FakeScreen()
     deps = ServiceDeps(
-        config_dir=CONFIG_DIR,
+        config_dir=config_dir,
         home=home,
         applications=applications,
         bus=EventBus(ledger),
@@ -117,6 +128,8 @@ def open_daemon_services(
         search_transport=searxng or httpx.MockTransport(_no_web),
         search_cache=search_cache,
         browser=False,
+        cloud_transport=cloud or httpx.MockTransport(_no_web),
+        cloud_resolver=_public,
     )
     services, _http = build_services(deps)
     return DaemonUnderTest(services, home, screen)

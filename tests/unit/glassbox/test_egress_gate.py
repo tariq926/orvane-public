@@ -399,3 +399,31 @@ async def test_admit_records_what_it_decided() -> None:
         )
 
     assert [(r.host, r.allowed) for r in records] == [("news.example", True), ("10.0.0.1", False)]
+
+
+def _cloud_post(purpose: Purpose, body: bytes) -> DenialReason | None:
+    with client(
+        purpose, transport=httpx.MockTransport(_ok), resolver=_resolver(PUBLIC_IP)
+    ) as gated:
+        try:
+            gated.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/m:generateContent",
+                content=body,
+            )
+        except EgressDeniedError as refusal:
+            return refusal.reason
+    return None
+
+
+def test_the_public_cloud_route_carries_public_data_only() -> None:
+    assert _cloud_post(Purpose.CLOUD_PUBLIC, b'{"text": "what is the capital of Peru?"}') is None
+    assert (
+        _cloud_post(Purpose.CLOUD_PUBLIC, b'{"text": "mail me@example.org"}')
+        is DenialReason.DATA_CLASS
+    )
+
+
+def test_the_personal_cloud_route_carries_personal_data_but_never_secrets() -> None:
+    assert _cloud_post(Purpose.CLOUD_PERSONAL, b'{"text": "mail me@example.org"}') is None
+    secret = b'{"text": "my token is ghp_' + b"a" * 36 + b'"}'
+    assert _cloud_post(Purpose.CLOUD_PERSONAL, secret) is DenialReason.DATA_CLASS
