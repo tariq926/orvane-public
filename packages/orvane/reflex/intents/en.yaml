@@ -62,3 +62,6 @@ phrases:
   apps.open:
     - "open [the] {app} [app]"
     - "(launch|start) [the] {app} [app]"
+  apps.close:
+    - "close [the] {app} [app]"
+    - "(quit|exit) [the] {app} [app]"

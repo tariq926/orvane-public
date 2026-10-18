@@ -8,6 +8,7 @@ authorizing tier 2 and 3 actions (AGENTS.md invariant 8).
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
@@ -443,6 +444,7 @@ async def _stream_plan(
         cloud_requested=cloud_requested,
         cloud_voice=request.principal == VOICE_PRINCIPAL,
         history=services.conversation.recall(services.session),
+        opened=await asyncio.to_thread(_opened_names, services),
     )
     try:
         async for item in stream_plan_utterance(deps, text):
@@ -452,6 +454,16 @@ async def _stream_plan(
             yield _outcome_from_plan(item, reason=reason, hold_s=services.gateway.hold_s)
     except OrvaneError as err:
         yield refusal(err)
+
+
+def _opened_names(services: DaemonServices) -> tuple[str, ...]:
+    """The installed names of the apps Orvane opened that still run, each once. Blocking."""
+    catalog = services.app_catalog
+    names = (
+        catalog.name_of(app.app_id) if catalog is not None else app.app_id
+        for app in services.opened_apps.running()
+    )
+    return tuple(dict.fromkeys(names))
 
 
 def _outcome_from_plan(planned: PlannerResult, *, reason: str, hold_s: float) -> UtteranceOutcome:

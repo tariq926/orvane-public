@@ -29,6 +29,8 @@ from orvane.action.adapters import (
 from orvane.action.builtins import BuiltinTools
 from orvane.action.desktop_apps import AppCatalog, application_dirs
 from orvane.action.ladder import Fallbacks
+from orvane.action.opened_apps import SystemdOpenedApps
+from orvane.action.ports import NoOpenedApps, OpenedApps
 from orvane.action.registry import ToolRegistry, build_registry
 from orvane.action.runner import ActionRunner
 from orvane.cloud_router.gemini import GeminiBackend, Usage
@@ -109,6 +111,8 @@ class ServiceDeps:
     cloud_transport: httpx.AsyncBaseTransport | None = None
     """Replaces the cloud model's API, in tests; it is gated all the same."""
     cloud_resolver: Resolver | None = None
+    opened_apps: OpenedApps | None = None
+    """The apps Orvane opened; by default from the user's systemd (tests pass a fake)."""
     app_dirs: tuple[Path, ...] | None = None
     """Where installed apps are listed from; by default `applications`, then the standard
     folders (`application_dirs`). Tests pass their own, so no machine's apps leak in."""
@@ -153,6 +157,8 @@ class DaemonServices:
     """The current session's recent exchanges, so follow-ups are understood (U7-safe)."""
     app_catalog: AppCatalog | None = None
     """The installed apps, which the daemon refreshes in the background."""
+    opened_apps: OpenedApps = field(default_factory=NoOpenedApps)
+    """The apps Orvane opened, named to the planner so "close it" can be understood."""
 
 
 def _wall_clock() -> datetime:
@@ -165,6 +171,11 @@ def _app_dirs(deps: ServiceDeps) -> tuple[Path, ...]:
         return deps.app_dirs
     standard = application_dirs(os.environ, home=deps.home)
     return tuple(dict.fromkeys((deps.applications, *standard)))
+
+
+def _opened_apps() -> OpenedApps:
+    """The user's systemd scopes, or none when there is no systemd to start apps in."""
+    return SystemdOpenedApps() if shutil.which("systemctl") else NoOpenedApps()
 
 
 def _fallbacks(applications: Path) -> Fallbacks:
@@ -188,7 +199,15 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         deps.data_dir / "outbox", protected=(deps.data_dir, deps.config_dir), home=deps.home
     )
     builtins = BuiltinTools(
-        folders, files, volume, apps, notes, deps.home, holding, app_names=app_catalog
+        folders,
+        files,
+        volume,
+        apps,
+        notes,
+        deps.home,
+        holding,
+        app_names=app_catalog,
+        opened=deps.opened_apps or _opened_apps(),
     )
     registry = build_registry(
         builtins, processes=ProcProcessProbe(), fallbacks=_fallbacks(deps.applications)
@@ -247,6 +266,7 @@ def build_services(deps: ServiceDeps) -> tuple[DaemonServices, OllamaHttpClient 
         web_reader=_web_reader(deps, model_client, session=lambda: gateway.session),
         web_searcher=_web_searcher(deps, model_client, session=lambda: gateway.session),
         app_catalog=app_catalog,
+        opened_apps=builtins.opened,
     )
     services.cloud_router, services.cloud_backend = _cloud(
         deps, model_client, session=lambda: gateway.session

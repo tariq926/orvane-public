@@ -10,6 +10,7 @@ from orvane.reflex.apps import MAX_APPS, MAX_NAMES_PER_APP, AppEntry, AppResolve
 from orvane.reflex.catalog import (
     AppId,
     Cancel,
+    CloseApp,
     Intent,
     Mute,
     OpenApp,
@@ -87,6 +88,9 @@ def english() -> Reflex:
         ("mute the sound", Mute()),
         ("unmute audio", Unmute()),
         ("open firefox", OpenApp(FIREFOX.app_id)),
+        ("close firefox", CloseApp(FIREFOX.app_id)),
+        ("quit the terminal app", CloseApp(TERMINAL.app_id)),
+        ("exit visual studio code", CloseApp(CODE.app_id)),
         ("open the terminal app", OpenApp(TERMINAL.app_id)),
         ("launch visual studio code", OpenApp(CODE.app_id)),
         ("open my editor", OpenApp(CODE.app_id)),

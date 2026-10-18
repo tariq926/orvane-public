@@ -133,6 +133,7 @@ _SUMMARIES: Final[Mapping[str, Callable[[_Values], str]]] = MappingProxyType(
         "files.delete": lambda v: f"Delete {v.path('path')} for good",
         "system.set_volume": _volume,
         "apps.open": lambda v: f"Open {v.text('app_id')}",
+        "apps.close": lambda v: f"Close {v.text('app_id')} (only the copy Orvane opened)",
         "notes.create": lambda v: f'Write the note "{v.text("title")}"',
         "system.type_text": lambda v: f'Type "{v.text("text")}" into the focused window',
         "files.remove_empty_folder": lambda v: f"Remove the empty folder {v.path('path')}",

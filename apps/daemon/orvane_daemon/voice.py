@@ -75,6 +75,10 @@ _SPOKEN_REFUSALS: Final = MappingProxyType(
         "NoSuchApprovalError": "There's nothing waiting for a yes.",
         "InvalidArgumentsError": "I can't do that: it reaches outside what I'm allowed to touch.",
         "ProtectedPathError": "I won't delete that. It's protected.",
+        "NotOpenedByOrvaneError": (
+            "I didn't open that, so I won't close it. I only close apps I opened."
+        ),
+        "CloseUnavailableError": "I can't close apps politely on this desktop, so I left it open.",
         "FlowDeniedError": "I won't do that. Part of it came from something you didn't write.",
         "UnknownHandleError": "I won't do that. It referred to something I wasn't given.",
         "HandleInterpolationError": "I won't do that. Outside content was mixed into it.",

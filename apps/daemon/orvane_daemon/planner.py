@@ -145,15 +145,25 @@ def system_context_message(*, web: bool = False, search: bool = False) -> str:
     )
 
 
-def user_turn(text: str, *, now: datetime | None = None, history: tuple[Exchange, ...] = ()) -> str:
-    """The user's turn: the local time, to the minute, a record of the conversation, the request.
+def user_turn(
+    text: str,
+    *,
+    now: datetime | None = None,
+    history: tuple[Exchange, ...] = (),
+    opened: tuple[str, ...] = (),
+) -> str:
+    """The user's turn: the local time, the apps Orvane opened, the conversation, the request.
 
     The record is in Orvane's words and the third person, set apart from the request, so the
     model reads it as context and does not answer in its words (seen live: given earlier turns
-    as its own messages, a model replied "I searched the web..." without searching).
+    as its own messages, a model replied "I searched the web..." without searching). `opened`
+    names the apps Orvane opened that still run (their installed names), so "which apps did you
+    open?" and "close it" can be answered.
     """
     moment = (now or datetime.now(tz=UTC)).astimezone()
     stamp = f"[{moment.strftime('%A, %Y-%m-%d %H:%M %Z')}]"
+    if opened:
+        stamp += f"\nApps Orvane opened that are still running: {', '.join(opened)}."
     if not history:
         return f"{stamp}\n{text}"
     record = "\n".join(f'- The user said: "{ex.said}" {ex.did}' for ex in history)
@@ -208,6 +218,8 @@ class PlannerDeps:
     """Whether this request came from speech (for prefer_cloud_for_voice)."""
     history: tuple[Exchange, ...] = ()
     """The conversation's earlier exchanges, oldest first, shown before this request."""
+    opened: tuple[str, ...] = ()
+    """The names of the apps Orvane opened that are still running."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -242,7 +254,9 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
                 web=deps.reader is not None, search=deps.searcher is not None
             ),
         ),
-        ChatMessage(role=Role.USER, content=user_turn(text, history=deps.history)),
+        ChatMessage(
+            role=Role.USER, content=user_turn(text, history=deps.history, opened=deps.opened)
+        ),
     ]
     offered = (
         *tools,

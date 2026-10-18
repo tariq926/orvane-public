@@ -43,6 +43,21 @@ class CannotHoldError(ExecutionError):
     """The path could not be held for undo (a read-only disk, say), so it was not deleted."""
 
 
+class RefusalError(ExecutionError):
+    """A refusal whose type tells the user why.
+
+    Admission keeps it as it is, rather than reporting the arguments as malformed.
+    """
+
+
+class NotOpenedByOrvaneError(RefusalError):
+    """Orvane did not open that app, so it will not close it: only apps it started are closed."""
+
+
+class CloseUnavailableError(ExecutionError):
+    """The desktop cannot close the app the way its close button does, so nothing was closed."""
+
+
 class VerificationError(ActionError):
     """The postcondition did not hold after the tool ran."""
 

@@ -74,6 +74,18 @@ def parameters_for(tool_id: str) -> dict[str, object]:  # noqa: PLR0911 - one sc
             "required": ["app_id"],
             "additionalProperties": False,
         }
+    if tool_id == "apps.close":
+        return {
+            **_OBJECT,
+            "properties": {
+                "app_id": {
+                    "type": "string",
+                    "description": "The app's name as the user said it, such as VLC",
+                }
+            },
+            "required": ["app_id"],
+            "additionalProperties": False,
+        }
     if tool_id == "notes.create":
         return {
             **_OBJECT,

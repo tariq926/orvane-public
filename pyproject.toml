@@ -91,6 +91,7 @@ convention = "google"
 "tests/**" = ["S101", "D", "ANN", "PLR2004", "ARG", "PLC0415"]
 "apps/cli/**" = ["T201", "PLC0415"]
 "packages/orvane/action/adapters.py" = ["S603", "S607"]
+"packages/orvane/action/opened_apps.py" = ["S603", "S607"]
 "apps/daemon/orvane_daemon/auth.py" = ["S105"]
 "typings/**" = ["A002", "N801", "N802", "D"]
 

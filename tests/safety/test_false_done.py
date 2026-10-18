@@ -13,6 +13,7 @@ import pytest
 from fakes.actions import Phase1Ports
 
 from orvane.action.errors import ActionError, ActionNotVerifiedError, ExecutionError
+from orvane.action.ports import OpenedApp
 from orvane.action.types import Args, ToolInvocation
 from orvane.glassbox.approvals import Approver
 from orvane.glassbox.errors import ConfirmationRequiredError
@@ -32,6 +33,8 @@ _PROCESS_LEVEL_ONLY = frozenset({"system.type_text"})
 """Tools whose effect cannot be observed yet (typed text needs screen reading, Phase 6)."""
 _TIER_3 = frozenset({"files.delete"})
 """Tools the Phase 1 mode refuses; their false-done case runs in a mode that allows tier 3."""
+_TIER_2 = frozenset({"apps.close"})
+"""Likewise refused by the Phase 1 mode, and checked in the same mode below."""
 UP_TO_TIER_3 = ModeDefinition(
     allow_tiers=(RiskTier.OBSERVE, RiskTier.REVERSIBLE, RiskTier.IMPACTFUL, RiskTier.DESTRUCTIVE)
 )
@@ -46,7 +49,7 @@ def _silently_failing(home: Path, args: Args) -> Phase1Ports:
 
 
 def test_every_public_tool_has_a_false_done_case() -> None:
-    assert set(_CASES) | _PROCESS_LEVEL_ONLY | _TIER_3 == PUBLIC_TOOLS
+    assert set(_CASES) | _PROCESS_LEVEL_ONLY | _TIER_3 | _TIER_2 == PUBLIC_TOOLS
 
 
 @pytest.mark.parametrize(
@@ -104,3 +107,18 @@ async def test_a_delete_that_held_nothing_is_never_reported_held(
     with pytest.raises(ActionNotVerifiedError):
         await gateway.execute(ToolInvocation("files.delete", {"path": "a.txt"}), principal="u")
     assert await ports.timer.waiting() == 0
+
+
+async def test_an_app_asked_to_close_that_stays_open_is_never_reported_closed(
+    tmp_path: Path, action_ledger: Ledger
+) -> None:
+    ports = Phase1Ports(home=tmp_path)
+    vlc = OpenedApp(app_id="vlc", unit="app-orvane-vlc-1.scope")
+    ports.opened.apps.append(vlc)
+    ports.skip_every_effect()  # asked to close, it stays open (asking to save, say)
+    gateway = ports.gateway(action_ledger, mode=UP_TO_TIER_3)
+
+    with pytest.raises(ActionNotVerifiedError):
+        await gateway.execute(ToolInvocation("apps.close", {"app_id": "vlc"}), principal="u")
+    assert ports.opened.asked == [vlc.unit]
+    assert ports.opened.running() == (vlc,)

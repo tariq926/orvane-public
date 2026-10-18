@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Closing apps Orvane opened** (ADR 0033). Each app Orvane opens runs in its own systemd scope
+  (`app-orvane-...`), so Orvane knows exactly what it started. `apps.close` ("close VLC",
+  "quit the calculator") closes only those, after asking (tier 2), and politely through KWin,
+  as the window's close button does, so an app can ask about unsaved work; an app Orvane did
+  not open is refused before any card. The planner is told which apps Orvane opened, so "which
+  apps did you open?" and "close it" work. Undo after opening an app now says how to close it.
+
 - **Fix: Orvane knew only the first 256 installed apps** (alphabetically), so on a machine with
   more (Parrot OS lists about 560) VLC, System Settings and everything after "parrot-i..."
   could not be opened. Apps are now read from every freedesktop folder (`XDG_DATA_HOME`,
