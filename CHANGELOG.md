@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Conversation memory** (ADR 0032). Orvane now follows a conversation: "Why are they shutting
+  down?" is understood from the turn before. The last 8 exchanges of the session are kept in
+  memory (a quiet 15 minutes, a new session, `orvane forget` or a restart starts afresh), and
+  given to the planner as a third-person record of what the user said and what Orvane did, in
+  Orvane's own words. Web content never enters it: a looked-up answer is remembered only as
+  "Orvane searched the web for ... and showed the user the answer" (U7).
+
 - **A new voice: Kokoro, speaker am_michael** (ADR 0031). Far more natural than Piper's
   LJSpeech, and the only voice tested that read a time, an ordinal, numbers and names all
   correctly. It runs in its own worker program (`apps/tts_kokoro`, GPL-3.0, like the Piper

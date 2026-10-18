@@ -6,6 +6,7 @@ import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -66,6 +67,7 @@ from orvane.voice.macros import MacroConfigError, VoiceMacro, load_voice_macros
 from orvane_daemon.approval_display import TerminalCodeDisplay
 from orvane_daemon.auth import PasswordStore
 from orvane_daemon.cognition_wiring import build_model_client
+from orvane_daemon.conversation import Conversation
 
 _log = get_logger(__name__)
 WEB_READ_TIMEOUT_S: Final = 20.0
@@ -143,6 +145,12 @@ class DaemonServices:
     """The user's cloud model (Gemini), as a model client; None when the cloud is off."""
     cloud_backend: GeminiBackend | None = None
     """The cloud backend, kept so its connection is closed at shutdown."""
+    conversation: Conversation = field(default_factory=lambda: Conversation(_wall_clock))
+    """The current session's recent exchanges, so follow-ups are understood (U7-safe)."""
+
+
+def _wall_clock() -> datetime:
+    return datetime.now(tz=UTC)
 
 
 def _fallbacks(applications: Path) -> Fallbacks:

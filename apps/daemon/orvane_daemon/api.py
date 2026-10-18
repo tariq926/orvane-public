@@ -249,6 +249,8 @@ class DaemonApi:
             keys = await asyncio.to_thread(_forget_sync)
         except OrvaneError as err:
             return Response.json(200, {"kind": "denied", "reason": type(err).__name__})
+        # What was said in that session is not kept in memory either.
+        self.services.conversation.forget(SessionId(session_raw))
         return Response.json(
             200,
             {"kind": "forgotten", "session": session_raw, "keys_shredded": keys},
