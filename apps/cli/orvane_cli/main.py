@@ -575,11 +575,11 @@ def cmd_cloud_key(args: argparse.Namespace) -> None:
 def cmd_cloud_status(_: argparse.Namespace) -> None:
     """Say whether the cloud is on, what may leave, and whether a key is set."""
     from orvane.cloud_router.keys import CLOUD_KEY_ENTRY
-    from orvane.cloud_router.settings import CLOUD_SETTINGS_FILENAME, load_cloud_settings
+    from orvane.cloud_router.settings import resolve_cloud_settings
     from orvane.kernel.keychain import SERVICE_NAME
 
     config_dir = Path(os.environ.get("ORVANE_CONFIG", "config"))
-    settings = load_cloud_settings(config_dir / CLOUD_SETTINGS_FILENAME)
+    settings = resolve_cloud_settings(config_dir)
     has_key = bool(keyring.get_password(SERVICE_NAME, CLOUD_KEY_ENTRY))
     if not settings.enabled:
         print("Cloud: off. Nothing is sent to a cloud model (config/cloud.yaml).")

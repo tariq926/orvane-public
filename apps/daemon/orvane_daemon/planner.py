@@ -183,6 +183,8 @@ class PlannerDeps:
     """The cloud model, behind the same client interface; None when the cloud is off."""
     cloud_requested: bool = False
     """Whether the user asked for the cloud ("ask gemini ...")."""
+    cloud_voice: bool = False
+    """Whether this request came from speech (for prefer_cloud_for_voice)."""
 
 
 async def plan_utterance(deps: PlannerDeps, text: str) -> PlannerResult:
@@ -282,7 +284,7 @@ async def _reasoner(
     """
     route = None
     if deps.cloud is not None and deps.cloud_client is not None:
-        route = deps.cloud.route(requested=deps.cloud_requested)
+        route = deps.cloud.route(requested=deps.cloud_requested, voice=deps.cloud_voice)
     if route is None or deps.cloud_client is None:
         async for event in deps.client.chat(Tier.REASONER, request, context):
             yield event

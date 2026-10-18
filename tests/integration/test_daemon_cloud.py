@@ -122,3 +122,69 @@ async def test_personal_data_in_a_public_cloud_request_never_leaves(tmp_path: Pa
 
     assert outcome == Replied("Answered locally.")
     assert gemini.bodies == []
+
+
+VOICE_FIRST = ON + "prefer_cloud_for_voice: true\n"
+
+
+async def test_voice_first_sends_a_spoken_request_to_gemini_without_asking(tmp_path: Path) -> None:
+    gemini = _Gemini(text="Lima, from the cloud.")
+    local = SequencedBackend((StreamChunk("Lima, locally."),))
+    daemon = open_daemon_services(
+        tmp_path,
+        sequenced=local,
+        config_overrides={"cloud.yaml": VOICE_FIRST},
+        cloud=gemini.transport(),
+    )
+    try:
+        outcome = await handle_utterance(
+            daemon.services, "what is the capital of Peru?", principal="user:voice"
+        )
+        events = [e.record.event for e in daemon.services.ledger.iter_events()]
+    finally:
+        daemon.close()
+
+    assert outcome == Replied("Lima, from the cloud.")
+    assert local.bodies == []
+    (call,) = [e for e in events if e.type == CLOUD_CALL_EVENT_TYPE]
+    assert call.meta["route"] == "cloud_personal"
+
+
+async def test_voice_first_still_keeps_typed_requests_local(tmp_path: Path) -> None:
+    gemini = _Gemini()
+    local = SequencedBackend((StreamChunk("Lima, locally."),))
+    daemon = open_daemon_services(
+        tmp_path,
+        sequenced=local,
+        config_overrides={"cloud.yaml": VOICE_FIRST},
+        cloud=gemini.transport(),
+    )
+    try:
+        outcome = await handle_utterance(
+            daemon.services, "what is the capital of Peru?", principal="user:local"
+        )
+    finally:
+        daemon.close()
+
+    assert outcome == Replied("Lima, locally.")
+    assert gemini.bodies == []
+
+
+async def test_voice_first_falls_back_to_local_when_gemini_fails(tmp_path: Path) -> None:
+    gemini = _Gemini(status=503)
+    local = SequencedBackend((StreamChunk("Lima, locally."),))
+    daemon = open_daemon_services(
+        tmp_path,
+        sequenced=local,
+        config_overrides={"cloud.yaml": VOICE_FIRST},
+        cloud=gemini.transport(),
+    )
+    try:
+        outcome = await handle_utterance(
+            daemon.services, "capital of Peru?", principal="user:voice"
+        )
+    finally:
+        daemon.close()
+
+    assert outcome == Replied("Lima, locally.")
+    assert len(gemini.bodies) == 1

@@ -20,3 +20,6 @@ node_modules/
 *.onnx
 /kit/
 /orvane-cursor-kit.zip
+
+# Per-machine Cloud Router settings (your key stays in the keychain; this file never has it)
+/config/cloud.local.yaml
