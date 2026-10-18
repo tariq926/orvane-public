@@ -42,7 +42,7 @@ from orvane_audio.aec_devices import AecMicrophone, AecSpeaker
 from orvane_audio.client import AudioClient, AudioDevices
 from orvane_audio.devices import SoundDeviceMicrophone, SoundDevicePlayer
 from orvane_audio.display import ConsoleWriter, TerminalDisplay
-from orvane_audio.echo_cancel import echo_cancel_route
+from orvane_audio.echo_cancel import AudioRoute, echo_cancel_route
 from orvane_audio.endpoint import endpoint_config
 from orvane_audio.mouth import MouthSpeaker
 from orvane_audio.session_view import SessionView, open_session_view
@@ -173,6 +173,7 @@ async def run(
                             mode=mode,
                             data_dir=data_dir,
                             has_keys=shortcuts is not None,
+                            route=route,
                         )
                         display: TerminalDisplay | SessionView = TerminalDisplay(
                             writer.write, live=console.isatty(), width=_columns
@@ -188,6 +189,7 @@ async def run(
                             data_dir=str(data_dir),
                             keys=shortcuts is not None,
                             display="session_view",
+                            echo_cancel=_echo_cancel_label(route),
                         )
                         display = view
 
@@ -236,7 +238,23 @@ def _divert_logs_to_file(data_dir: Path) -> None:
     root.setLevel(logging.INFO)
 
 
-def _announce(console: TextIO, *, mode: MicMode, data_dir: Path, has_keys: bool) -> None:
+def _echo_cancel_label(route: AudioRoute) -> str:
+    """Short label for logs and the ready line: how speaker echo is kept out of the mic."""
+    if not route.echo_cancelled:
+        return "off"
+    if route.software_aec:
+        return "software"
+    return "pipewire"
+
+
+def _announce(
+    console: TextIO,
+    *,
+    mode: MicMode,
+    data_dir: Path,
+    has_keys: bool,
+    route: AudioRoute,
+) -> None:
     """Tell the operator how to talk; INFO logs alone are easy to miss in a quiet terminal."""
     if mode is MicMode.PTT and has_keys:
         how = "focus this terminal, press Space to start, talk, Space again to send; Esc stops"
@@ -244,10 +262,22 @@ def _announce(console: TextIO, *, mode: MicMode, data_dir: Path, has_keys: bool)
         how = "push-to-talk has no keys; set ORVANE_MIC_MODE=open or ORVANE_SHORTCUTS=terminal"
     else:
         how = "open mic — speak and pause; Esc stops if keys are bound"
-    line = f"orvane-audio ready ({mode.value}): {how}\n"
+    echo = _echo_cancel_label(route)
+    echo_hint = (
+        "echo cancel on (speakers OK)"
+        if echo != "off"
+        else "no echo cancel — use headphones on speakers"
+    )
+    line = f"orvane-audio ready ({mode.value}): {how}\n  {echo_hint}\n"
     console.write(line)
     console.flush()
-    _log.info("audio.ready", mode=mode.value, data_dir=str(data_dir), keys=has_keys)
+    _log.info(
+        "audio.ready",
+        mode=mode.value,
+        data_dir=str(data_dir),
+        keys=has_keys,
+        echo_cancel=echo,
+    )
 
 
 def _load_detector(config_dir: Path, data_dir: Path) -> SileroVad:

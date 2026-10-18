@@ -160,6 +160,7 @@ async def test_a_refused_call_is_unavailable_and_never_quotes_the_key(status: in
 
     assert KEY not in str(caught.value)
     assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert caught.value.http_status == status
 
 
 async def test_structured_output_is_not_sent_to_the_cloud() -> None:

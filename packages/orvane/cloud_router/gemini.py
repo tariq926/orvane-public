@@ -87,7 +87,8 @@ class GeminiBackend:
             raise ModelUnavailableError(failure)
         if response.status_code >= httpx.codes.BAD_REQUEST:
             raise ModelUnavailableError(
-                f"the cloud model refused the call ({response.status_code})"
+                f"the cloud model refused the call ({response.status_code})",
+                http_status=response.status_code,
             )
         chunk, usage = _answer(response)
         await self._on_usage(usage)

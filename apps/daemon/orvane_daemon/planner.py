@@ -14,7 +14,7 @@ from orvane.action.tool_specs import public_tool_specs
 from orvane.action.types import ToolInvocation, ToolOutcome
 from orvane.cloud_router.router import CloudRouter
 from orvane.cognition.client import CallContext, Completion, ModelClient, StreamEvent, TextDelta
-from orvane.cognition.errors import ModelError
+from orvane.cognition.errors import ModelError, ModelUnavailableError
 from orvane.cognition.messages import ChatMessage, ChatRequest, Role, ToolCall, ToolSpec
 from orvane.cognition.tiers import Tier
 from orvane.common.log import get_logger
@@ -319,6 +319,14 @@ async def stream_plan_utterance(deps: PlannerDeps, text: str) -> AsyncIterator[s
     )
 
 
+def _cloud_fallback_log_fields(failure: ModelError | EgressDeniedError) -> dict[str, object]:
+    """Structured fields for a cloud failure before local fallback; never quotes secrets."""
+    fields: dict[str, object] = {"reason": type(failure).__name__}
+    if isinstance(failure, ModelUnavailableError) and failure.http_status is not None:
+        fields["http_status"] = failure.http_status
+    return fields
+
+
 async def _reasoner(
     deps: PlannerDeps, request: ChatRequest, context: CallContext
 ) -> AsyncIterator[StreamEvent]:
@@ -340,7 +348,7 @@ async def _reasoner(
         async for event in deps.cloud_client.chat(Tier.REASONER, request, context):
             answered.append(event)
     except (ModelError, EgressDeniedError) as failure:
-        _log.warning("cloud.fell_back_to_local", reason=type(failure).__name__)
+        _log.warning("cloud.fell_back_to_local", **_cloud_fallback_log_fields(failure))
         failed = True
     if failed:
         async for event in deps.client.chat(Tier.REASONER, request, context):
