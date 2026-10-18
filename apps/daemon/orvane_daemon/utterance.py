@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Final
 
@@ -37,7 +37,12 @@ from orvane.voice.latency import Stage, StageMarker
 from orvane.voice.macros import VoiceMacro, match_macro
 from orvane.voice.sentences import split_sentences
 from orvane_daemon.composition import DaemonServices
-from orvane_daemon.planner import PlannerDeps, PlannerResult, cloud_request, stream_plan_utterance
+from orvane_daemon.planner import (
+    PlannerDeps,
+    PlannerResult,
+    cloud_request,
+    stream_plan_utterance,
+)
 
 TIME_REPLY_FORMAT: Final = "It is %H:%M on %A, %B %d, %Y."
 VOICE_PRINCIPAL: Final = "user:voice"
@@ -51,9 +56,14 @@ NOTHING_TO_EXPLAIN: Final = "I haven't done anything to explain yet."
 
 @dataclass(frozen=True, slots=True)
 class Replied:
-    """The assistant answered in words."""
+    """The assistant answered in words.
+
+    `account` is Orvane's own words for the turn, for the conversation; it is not part of the
+    outcome's value, and it never repeats a `text` that holds untrusted content.
+    """
 
     text: str
+    account: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +72,7 @@ class Acted:
 
     tool: str
     result: JsonValue
+    account: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +186,30 @@ async def stream_utterance(  # noqa: PLR0913 - the request's parts, passed down 
 ) -> AsyncIterator[str | UtteranceOutcome]:
     """Carry out one utterance, yielding reply sentences as they become speakable.
 
+    A request (not a routine's step, which comes with its routine's `cause`) is remembered in
+    the conversation with Orvane's own account of it, before its outcome is yielded, so the next
+    request can follow on from it. See `_carry_out` for the rest.
+    """
+    said = cloud_request(text)[0]
+    async for item in _carry_out(
+        services, text, principal=principal, marker=marker, since=since, cause=cause
+    ):
+        if cause is None and not isinstance(item, str):
+            services.conversation.remember(services.session, said=said, did=account_of(item))
+        yield item
+
+
+async def _carry_out(  # noqa: PLR0913 - the request's parts, passed down to macro steps
+    services: DaemonServices,
+    text: str,
+    *,
+    principal: str,
+    marker: StageMarker | None,
+    since: int | None,
+    cause: EventId | None,
+) -> AsyncIterator[str | UtteranceOutcome]:
+    """Carry out one utterance, yielding reply sentences as they become speakable.
+
     Reflex and tool outcomes yield a single final `UtteranceOutcome` (no prior sentences).
     Model text replies yield each sentence as soon as it is complete, then a final `Replied`.
     Action completions yield `Acted` after the tool runs (any speculative sentences already
@@ -243,7 +278,7 @@ async def _stream_macro(
         )
         async for item in steps:
             yield item
-    finished = Replied(text=f"Finished {macro.id}.")
+    finished = Replied(text=f"Finished {macro.id}.", account=f"Orvane ran the routine {macro.id}.")
     for sentence in split_sentences(finished.text):
         yield sentence
     yield finished
@@ -253,10 +288,15 @@ async def _answer_here(services: DaemonServices, intent: Intent) -> Replied:
     """Answer what needs no action and no model: the time, or why the last action happened."""
     if intent.kind is IntentKind.WHY:
         try:
-            return Replied(await services.gateway.explain(None))
+            # The explanation can quote an action's arguments, so it is not remembered.
+            return Replied(
+                await services.gateway.explain(None),
+                account="Orvane explained why the last action happened.",
+            )
         except NothingToExplainError:
-            return Replied(NOTHING_TO_EXPLAIN)
-    return Replied(datetime.now(tz=UTC).astimezone().strftime(TIME_REPLY_FORMAT))
+            return Replied(NOTHING_TO_EXPLAIN, account="Orvane had nothing to explain.")
+    told = datetime.now(tz=UTC).astimezone().strftime(TIME_REPLY_FORMAT)
+    return Replied(told, account=f"Orvane told the user the time: {told}")
 
 
 def outcome_body(outcome: UtteranceOutcome) -> dict[str, JsonValue]:
@@ -402,6 +442,7 @@ async def _stream_plan(
         cloud_client=services.cloud_client,
         cloud_requested=cloud_requested,
         cloud_voice=request.principal == VOICE_PRINCIPAL,
+        history=services.conversation.recall(services.session),
     )
     try:
         async for item in stream_plan_utterance(deps, text):
@@ -415,10 +456,47 @@ async def _stream_plan(
 
 def _outcome_from_plan(planned: PlannerResult, *, reason: str, hold_s: float) -> UtteranceOutcome:
     if planned.kind == "action" and planned.outcome is not None:
-        return acted(planned.outcome, hold_s=hold_s)
+        done = acted(planned.outcome, hold_s=hold_s)
+        if isinstance(done, Acted) and planned.account is not None:
+            return replace(done, account=planned.account)
+        return done
     if planned.kind == "reply" and planned.text:
-        return Replied(planned.text)
+        return Replied(planned.text, account=planned.account)
     return NoMatch(reason)
+
+
+def account_of(outcome: UtteranceOutcome) -> str:  # noqa: PLR0911 - one sentence per outcome
+    """Orvane's own words for what a turn did, for the conversation.
+
+    A reply or action carries its account when Orvane wrote one. Otherwise the account is a fixed
+    sentence naming only the tool and how it ended: never an argument or a preview, which can
+    hold content from an untrusted source.
+    """
+    match outcome:
+        case Replied(account=str() as told) | Acted(account=str() as told):
+            return told
+        case Replied():
+            return "Orvane replied."
+        case Acted(tool=tool):
+            return f"Orvane ran {tool}: done."
+        case Held(tool=tool, seconds=seconds):
+            return f"Orvane ran {tool}; it happens in {seconds} seconds unless the user undoes it."
+        case Stopped(safe_mode=safe_mode):
+            return "Orvane stopped everything" + (" and entered safe mode." if safe_mode else ".")
+        case NeedsApproval(card=card):
+            return f"Orvane asked the user to approve {card.tool}; it has not run."
+        case Declined():
+            return "The user declined the waiting action, so it did not run."
+        case NoMatch():
+            return "Orvane could not help with that."
+        case Denied(reason=reason):
+            return f"Orvane did not do it ({reason})."
+        case Unconfirmed(tool=tool):
+            return f"Orvane ran {tool}, but could not confirm that it worked."
+        case CannotUndo(tool=None):
+            return "There was nothing to undo."
+        case CannotUndo(tool=tool):
+            return f"Orvane could not undo {tool}."
 
 
 def card_body(card: ApprovalCard) -> dict[str, JsonValue]:
