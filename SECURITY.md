@@ -13,7 +13,7 @@ Report privately to the maintainer. Do not open a public issue. A private report
 ## Design commitments
 
 - **The model never touches the OS directly.** Every action passes the policy engine, a capability token, verification and the Ledger.
-- **Safety never depends on the model refusing.** Development uses a model with refusals removed; every control is enforced in code.
+- **Safety never depends on the model refusing.** The development model is uncensored, and Orvane deliberately does not rely on the model's refusals. Its own safety layer keeps actions safe: preview before acting, undo, the secrets shield and permission gates. Every control is enforced in code, and the model is swappable.
 - **Untrusted content enters the planner only as handles** and is read only by a quarantined model with no tools.
 - **Voice never authorizes tier 3 actions.** They need a real second factor.
 - **Network listeners bind to loopback only.** There is no option to expose them.

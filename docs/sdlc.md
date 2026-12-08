@@ -76,14 +76,14 @@ The founding decisions are listed here. From now on, any decision that changes a
 
 ### 3.1 What the development model does and does not do
 
-The development model is an **abliterated** model: its refusal training was removed. It **does not refuse**; it will attempt anything it is asked. That is acceptable for development because Orvane's design never relies on refusals. The blueprint's safety rules stay exactly as written:
+The development model is an **uncensored** ("abliterated") model. Orvane deliberately does not rely on the model's own refusals for safety. Instead, its own safety layer is what keeps actions safe: every action is previewed before it runs, can be undone, passes through the secrets shield, and goes through permission gates. The model is configuration, so it can be swapped at any time (Section 3.2). The blueprint's safety rules stay exactly as written:
 
 - The model only **proposes**; the policy engine decides (blueprint 5.3).
 - Risk tiers, previews, the Outbox and the second factor apply no matter what the model says.
 - Tier 4 actions are blocked in code, not by asking the model nicely.
 - Untrusted text never reaches the model that can act (quarantine, U7).
 
-A model that refuses is a nice extra, never a control. Developing against a model that never refuses is the stricter test: if the Glass Box holds with this model, it holds with any model.
+A model's own refusals are a nice extra, never a control. Developing against an uncensored model is the stricter test: if the Glass Box holds with this model, it holds with any model.
 
 ### 3.2 Swapping the model for release
 

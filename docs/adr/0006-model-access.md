@@ -6,7 +6,7 @@
 ## Context
 
 The planner, router and quarantine reader all need local models (U3). Models are untrusted
-producers of text: the development model does not refuse anything, and any model can be steered by
+producers of text: the development model is uncensored, and any model can be steered by
 content it reads. Prompts hold the user's private data and must not leave the machine. The local
 runtime (Ollama) is permissive: it accepts unknown message roles, generates until told to stop,
 and httpx, our HTTP client, honours proxy environment variables by default.
