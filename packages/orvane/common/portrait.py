@@ -1,9 +1,9 @@
-"""Orvane's portrait: a face drawn in coloured characters, with frames for a talking mouth.
+"""Orvane's portrait: a generic ORVANE logo drawn in coloured characters, with level-meter frames.
 
-The portrait ships as `portrait.json`, made by `scripts/make_portrait.py` from a source picture,
-so no image library is needed at run time. It holds the face at several widths (characters
-cannot be resampled, so each width was drawn on its own), and for each width a few mouth
-openings, stored as the rows that differ from the closed face.
+The portrait ships as `portrait.json`, made by `scripts/make_portrait.py` from built-in block
+letters (no source picture), so no image library is needed at run time. It holds the logo at
+several widths, and for each width a few level-meter openings that stand in for a talking mouth,
+stored as the rows that differ from the closed frame.
 
 The data is written straight to a terminal, so it is validated before use: glyphs must be
 printable ASCII (an escape or control character hidden in the art would reach the terminal),
